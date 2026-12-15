@@ -35,7 +35,7 @@ print("Verified Marck Script font and OFL license")
 workflow = yaml.load(Path(".github/workflows/ipa.yml").read_text(), Loader=yaml.BaseLoader)
 assert list(workflow["on"]) == ["workflow_dispatch"]
 assert workflow["permissions"] == {"contents":"read"}
-assert workflow["jobs"]["build"]["runs-on"] == "macos-26"
+assert workflow["jobs"]["build"]["runs-on"] in {"macos-26", "macos-26-intel"}
 files = Path("InkMind.xcodeproj/project.pbxproj").read_text()
 project = OpenStepDecoder.ParseFromString(files)
 objects = project["objects"]

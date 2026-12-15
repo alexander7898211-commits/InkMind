@@ -34,7 +34,7 @@
 
 ## Сборка IPA без своего Mac
 
-Сценарий `.github/workflows/ipa.yml` запускается вручную. Он использует стандартный [macos-26](https://github.com/actions/runner-images), собирает тесты ядра, затем Xcode компилирует ARM64 и создаёт неподписанный IPA. Ключи ИИ и данные Apple для этого не нужны.
+Сценарий `.github/workflows/ipa.yml` запускается вручную. Он использует стандартный [macos-26-intel](https://github.com/actions/runner-images), собирает тесты ядра, затем Xcode компилирует приложение для ARM64 и создаёт неподписанный IPA. Ключи ИИ и данные Apple для этого не нужны.
 
 1. В закрытом репозитории проверьте **Settings → Actions → General**, если вкладка Actions недоступна. В настройках личного аккаунта откройте **Billing and licensing**. Потребление в закрытых репозиториях расходует общую [включённую квоту](https://docs.github.com/en/billing/concepts/product-billing/github-actions). При наличии платёжного метода проверьте [бюджет Actions](https://docs.github.com/en/billing/how-tos/set-up-budgets) и блокировку расходов по достижении лимита. При отсутствии доступной квоты не запускайте платную сборку.
 2. Откройте **Actions → InkMind IPA → Run workflow** и выберите основную ветку проекта. Сборка ограничена 10 минутами. В случае ошибки откройте шаг с красным значком.
