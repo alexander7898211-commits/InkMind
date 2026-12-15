@@ -229,7 +229,7 @@ private final class InkOverlay: UIView {
         let tap = UITapGestureRecognizer(target: self, action: #selector(doubleTap(_:)))
         tap.numberOfTapsRequired = 2
         addGestureRecognizer(tap)
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(draw(_:)))
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(trackStroke(_:)))
         pan.maximumNumberOfTouches = 1
         addGestureRecognizer(pan)
     }
@@ -237,7 +237,7 @@ private final class InkOverlay: UIView {
 
     @objc private func doubleTap(_ tap: UITapGestureRecognizer) { completed?([tap.location(in: self)]) }
 
-    @objc private func draw(_ pan: UIPanGestureRecognizer) {
+    @objc private func trackStroke(_ pan: UIPanGestureRecognizer) {
         let point = pan.location(in: self)
         switch pan.state {
         case .began:

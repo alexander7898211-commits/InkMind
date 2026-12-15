@@ -100,7 +100,7 @@ private final class InkSheet: UIView {
     private var sizeCategory: DynamicTypeSize?
     private var width: CGFloat = 0
     private var fullHeight: CGFloat = 0
-    private var mask: InkMask?
+    private var inkMask: InkMask?
     private var attemptedMask = false
     var fraction: Double = 0
 
@@ -129,7 +129,7 @@ private final class InkSheet: UIView {
             .foregroundColor: Self.ink, .paragraphStyle: paragraph
         ]))
         width = 0
-        mask = nil
+        inkMask = nil
         attemptedMask = false
         invalidateIntrinsicContentSize()
     }
@@ -140,7 +140,7 @@ private final class InkSheet: UIView {
             column.size = CGSize(width: width, height: .greatestFiniteMagnitude)
             layout.ensureLayout(for: column)
             fullHeight = ceil(layout.usedRect(for: column).height) + 8
-            mask = nil
+            inkMask = nil
             attemptedMask = false
         }
         return fullHeight
@@ -179,16 +179,16 @@ private final class InkSheet: UIView {
         guard let cg = UIGraphicsGetCurrentContext(), bounds.width > 0, fraction > 0 else { return }
         _ = measure(bounds.width)
         if fraction >= 1 {
-            mask = nil
+            inkMask = nil
             attemptedMask = false
             drawText()
             return
         }
         if !attemptedMask {
             attemptedMask = true
-            mask = prepareMask()
+            inkMask = prepareMask()
         }
-        guard let mask,
+        guard let mask = inkMask,
               let data = CGDataProvider(data: mask.stencil(at: fraction) as CFData),
               let image = CGImage(maskWidth: mask.width, height: mask.height, bitsPerComponent: 8,
                                   bitsPerPixel: 8, bytesPerRow: mask.width, provider: data,
