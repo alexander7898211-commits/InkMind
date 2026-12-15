@@ -13,7 +13,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   build:
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v6
@@ -58,11 +58,11 @@ jobs:
         run: |
           set -euo pipefail
           device=$(xcrun simctl list -j devices available | python3 -c 'import json,sys; print(next(device["udid"] for os,items in json.load(sys.stdin)["devices"].items() if "iOS" in os for device in items if device["name"].startswith("iPad")))')
-          xcrun simctl boot "$device"
           cp Tests/SimulatorCheck.swift InkMind.swiftpm/Sources/
           xcodebuild -project InkMind.xcodeproj -target InkMind -configuration Release -sdk iphonesimulator \
-            ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO SWIFT_ACTIVE_COMPILATION_CONDITIONS=INK_CHECK \
+            ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=NO SWIFT_OPTIMIZATION_LEVEL=-Onone SWIFT_ACTIVE_COMPILATION_CONDITIONS=INK_CHECK \
             CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR="$PWD/build/sim" build
+          trap 'xcrun simctl shutdown "$device" || true' EXIT
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" build/sim/InkMind.app
           xcrun simctl launch "$device" app.inkmind.reader

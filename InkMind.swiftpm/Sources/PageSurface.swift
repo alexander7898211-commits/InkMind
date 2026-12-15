@@ -127,9 +127,6 @@ private final class Leaf: UIScrollView {
     private(set) var source = NSAttributedString(string: "")
     private(set) var span = NSRange(location: 0, length: 0)
     private var padding: CGFloat = 0
-    private var replacement: String?
-    private var offsetY: CGFloat = 0
-
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
@@ -145,24 +142,14 @@ private final class Leaf: UIScrollView {
         self.span = span
         self.padding = padding
         source = story.attributedSubstring(from: span)
-        offsetY = 0
-        restore()
-    }
-
-    func restore() {
-        replacement = nil
         sheet.show(source, range: NSRange(location: 0, length: 0), phase: .still)
-        fit(source)
-        setContentOffset(CGPoint(x: 0, y: offsetY), animated: false)
-    }
-
-    private func fit(_ text: NSAttributedString) {
         let width = max(1, bounds.width - 2 * padding)
         let height = sheet.measure(width)
         sheet.frame = CGRect(x: padding, y: 14, width: width, height: height)
-        sheet.accessibilityLabel = text.string
+        sheet.accessibilityLabel = source.string
         contentSize = CGSize(width: bounds.width, height: height + 28)
         isScrollEnabled = contentSize.height > bounds.height + 1
+        contentOffset = .zero
     }
 
     func words(_ text: String, in overlay: UIView) -> [WordBox] {
@@ -175,38 +162,11 @@ private final class Leaf: UIScrollView {
         }
     }
 
-    func absorb(_ range: NSRange, finish: @escaping () -> Void) {
-        offsetY = contentOffset.y
+    func selectionRect(_ range: NSRange) -> CGRect {
         let local = NSRange(location: range.location - span.location, length: range.length)
-        sheet.show(source, range: local, phase: .absorb, finished: finish)
-        fit(source)
-    }
-
-    func replace(_ selection: NSRange, with answer: String, config: PageSurface) {
-        guard replacement != answer else { return }
-        let local = NSRange(location: selection.location - span.location, length: selection.length)
-        let page = NSMutableAttributedString(attributedString: source)
-        var attributes = source.attributes(at: local.location, effectiveRange: nil)
-        if config.script {
-            let script = InkSheet.handwriting(size: max(23, config.style.size * 1.17))
-            attributes[.font] = script[.font]
-            attributes[.foregroundColor] = InkSheet.ink
-        }
-        let insert = NSAttributedString(string: answer, attributes: attributes)
-        page.replaceCharacters(in: local, with: insert)
-        let focus = NSRange(location: local.location, length: insert.length)
-        let first = replacement == nil
-        sheet.show(page, range: focus, phase: config.animated ? .reveal : .still,
-                   extending: replacement.map { answer.hasPrefix($0) } ?? false)
-        replacement = answer
-        fit(page)
-        if first {
-            let top = sheet.focusBounds.minY + sheet.frame.minY
-            let shift = min(contentSize.height - bounds.height, top - bounds.height * 0.55)
-            if shift > contentOffset.y {
-                setContentOffset(CGPoint(x: 0, y: shift), animated: false)
-            }
-        }
+        let glyphs = sheet.layout.glyphRange(forCharacterRange: local, actualCharacterRange: nil)
+        let rect = sheet.layout.boundingRect(forGlyphRange: glyphs, in: sheet.column)
+        return rect.offsetBy(dx: sheet.frame.minX, dy: sheet.frame.minY + 4 - contentOffset.y)
     }
 }
 
@@ -214,7 +174,7 @@ final class ReadingSurface: UIView {
     private let leaves = [Leaf(frame: .zero), Leaf(frame: .zero)]
     private let gutter = UIView()
     private let pdfView = PDFView()
-    private let pdfInk = PDFInsertion()
+    private let clearing = InkClearing(frame: .zero)
     private let overlay = InkOverlay()
     private let marginalia = Marginalia()
     private let pageTap = UITapGestureRecognizer()
@@ -228,8 +188,6 @@ final class ReadingSurface: UIView {
     private var lastSize: CGSize = .zero
     private var needsPages = true
     private var currentID: UUID?
-    private var absorbed = false
-    private var answerLeaf: Leaf?
     private var canShow = true
     private var strokes = [(id: UUID, path: [CGPoint])]()
     private var strokeTime: TimeInterval = 0
@@ -262,7 +220,7 @@ final class ReadingSurface: UIView {
         message.numberOfLines = 0
         message.isHidden = true
         leaves.forEach { addSubview($0) }
-        [gutter, pdfView, pdfInk, message, marginalia, overlay].forEach { addSubview($0) }
+        [gutter, pdfView, message, marginalia, clearing, overlay].forEach { addSubview($0) }
         overlay.completed = { [weak self] path in self?.select(path) }
         marginalia.isUserInteractionEnabled = false
         marginalia.backgroundColor = .clear
@@ -350,8 +308,12 @@ final class ReadingSurface: UIView {
         overlay.setInk(next.tool == nil ? next.circle.dye
                        : next.pigment.color(!next.book.isPDF && next.style.paper == .night))
         marginalia.isHidden = next.passage != nil
-        if redraw && !needsPages { repaint() }
-        if needsPages { setNeedsLayout() } else { showInk() }
+        if needsPages { setNeedsLayout() }
+        else {
+            // Restore the book's ranges before projecting its annotations again.
+            showInk()
+            if redraw { repaint() }
+        }
     }
 
     override func layoutSubviews() {
@@ -421,11 +383,8 @@ final class ReadingSurface: UIView {
     }
 
     private func clearInk() {
-        if let answerLeaf { answerLeaf.restore() }
-        answerLeaf = nil
-        pdfInk.reset()
+        clearing.reset()
         currentID = nil
-        absorbed = false
     }
 
     private func showInk() {
@@ -438,29 +397,20 @@ final class ReadingSurface: UIView {
         if currentID != id {
             clearInk()
             currentID = id
-            let finish: () -> Void = { [weak self] in
-                guard let self, self.currentID == id else { return }
-                self.absorbed = true
-                self.showInk()
-            }
-            if config.book.isPDF {
-                pdfInk.prepare(pdfView, index: config.index, span: passage.range, animated: config.animated, finish: finish)
+            if config.book.isPDF, let page = pdfView.document?.page(at: config.index),
+               let hit = page.selection(for: passage.range) {
+                let box = pdfView.convert(hit.bounds(for: page), from: page).intersection(bounds)
+                clearing.begin(frame: bounds, focus: box.isEmpty ? bounds : box, config: config)
+            } else if let leaf = leaves.first(where: { !$0.isHidden && NSIntersectionRange($0.span, passage.range) == passage.range }) {
+                clearing.begin(frame: leaf.frame, focus: leaf.selectionRect(passage.range), config: config)
             } else {
-                answerLeaf = leaves.first { !$0.isHidden && NSIntersectionRange($0.span, passage.range) == passage.range }
-                if let answerLeaf, config.animated {
-                    answerLeaf.absorb(passage.range, finish: finish)
-                } else if answerLeaf == nil {
-                    DispatchQueue.main.async { [weak self] in
-                        if self?.currentID == id { config.onRestore() }
-                    }
-                    return
+                DispatchQueue.main.async { [weak self] in
+                    if self?.currentID == id { config.onRestore() }
                 }
+                return
             }
-            if !config.animated { absorbed = true }
         }
-        guard absorbed, let answer = config.reply else { return }
-        if config.book.isPDF { pdfInk.write(answer, config: config) }
-        else { answerLeaf?.replace(passage.range, with: answer, config: config) }
+        clearing.receive(config.reply, config: config)
     }
 
     @objc private func repaint() {

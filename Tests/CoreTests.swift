@@ -4,6 +4,18 @@ import CoreGraphics
 @main
 struct CoreTests {
     static func testInk() {
+        let field = ClearingField(size: CGSize(width: 720, height: 900),
+                                  core: CGRect(x: 150, y: 300, width: 420, height: 190),
+                                  origin: CGPoint(x: 230, y: 410))
+        let blank = field.stencil(0), erasing = field.stencil(0.55), clear = field.stencil(1)
+        precondition(blank.allSatisfy { $0 == 255 })
+        precondition(clear.indices.allSatisfy { clear[$0] <= erasing[$0] })
+        precondition(clear[0] == 255 && clear.last == 255 && clear.contains(0))
+        precondition(erasing != blank && erasing != clear)
+        precondition(clear.contains { $0 > 0 && $0 < 255 })
+        for y in 120...180 {
+            for x in 65...210 { precondition(clear[y * field.width + x] == 0) }
+        }
         var prompt = InkPlayback(.absorb)
         prompt.tick(200)
         precondition(prompt.fraction == 1 && !prompt.finished)
@@ -37,6 +49,10 @@ struct CoreTests {
             }
         }
         let mask = InkMask(coverage: coverage, width: width, height: height)
+        let pen = InkMask(coverage: coverage, width: width, height: height, lines: 2)
+        let half = pen.stencil(at: 0.45)
+        precondition(half.prefix(25 * width).reduce(0) { $0 + Int($1) } < half.suffix(25 * width).reduce(0) { $0 + Int($1) })
+        precondition(pen.stencil(at: 1) == mask.stencil(at: 1))
         var previous = mask.stencil(at: 0)
         precondition(previous.allSatisfy { $0 == 255 })
         for frame in 1...30 {

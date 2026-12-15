@@ -10,9 +10,9 @@ struct InkPlayback {
     private let duration: Double
     private let pause: Double
 
-    init(_ phase: Phase) {
+    init(_ phase: Phase, length: Int = 0) {
         self.phase = phase
-        duration = phase == .absorb ? 0.88 : 2.4
+        duration = phase == .absorb ? 0.88 : 2.4 + min(2.4, Double(length) * 0.012)
         pause = phase == .absorb ? 0.13 : 0
     }
 
@@ -42,7 +42,7 @@ struct InkMask {
     private var samples: [Sample] = []
 
     init(coverage: [UInt8], width: Int, height: Int,
-         continuing previous: InkMask? = nil, progress: Double = 0) {
+         continuing previous: InkMask? = nil, progress: Double = 0, lines: Int = 0) {
         precondition(width > 0 && height > 0 && coverage.count == width * height)
         self.width = width
         self.height = height
@@ -91,7 +91,13 @@ struct InkMask {
             let patch = Self.pool(x, y)
             let fiber = Self.grain(x, y) % 17
             let wave = x * 18 / width + y * 12 / height
-            let delay = edge + patch + fiber + wave + (255 - Int(coverage[i])) / 16
+            let wet = edge + patch + fiber + wave + (255 - Int(coverage[i])) / 16
+            var delay = wet
+            if lines > 0 {
+                let row = min(lines - 1, y * lines / height)
+                let travel = (row * width + x) * 139 / (lines * width)
+                delay = travel + wet / 3
+            }
             samples.append(Sample(index: Int32(i), arrival: Int16(delay), amount: coverage[i]))
         }
     }
@@ -125,6 +131,61 @@ struct InkMask {
             for pixel in samples {
                 let opacity = density[Int(pixel.arrival) + 92] * Int(pixel.amount) / 255
                 bytes[Int(pixel.index)] = UInt8(255 - opacity)
+            }
+        }
+        return result
+    }
+}
+
+/// A low-resolution field for the irregular area of paper cleared before writing.
+/// Within the handwriting bounds all print must vanish. Beyond it the edge
+/// feathers, and distant pixels of the page stay untouched.
+struct ClearingField {
+    let width: Int
+    let height: Int
+    private var start: [UInt8]
+    private var amount: [UInt8]
+
+    init(size: CGSize, core: CGRect, origin: CGPoint) {
+        width = min(500, max(1, Int(ceil(size.width * 0.38))))
+        height = min(550, max(1, Int(ceil(size.height * 0.38))))
+        start = Array(repeating: 0, count: width * height)
+        amount = start
+        let cx = min(core.maxX, max(core.minX, origin.x))
+        let cy = min(core.maxY, max(core.minY, origin.y))
+        for j in 0..<height {
+            let y = (CGFloat(j) + 0.5) * size.height / CGFloat(height)
+            let v = abs(y - cy) / max(56, y < cy ? cy - core.minY : core.maxY - cy)
+            let dy = max(0, abs(y - core.midY) - core.height * 0.5)
+            for i in 0..<width {
+                let x = (CGFloat(i) + 0.5) * size.width / CGFloat(width)
+                let dx = max(0, abs(x - core.midX) - core.width * 0.5)
+                let d = hypot(dx, dy)
+                if d > 85 { continue }
+                let u = abs(x - cx) / max(70, x < cx ? cx - core.minX : core.maxX - cx)
+                // Coherent scallops of several sizes, fixed in paper coordinates.
+                let a = sin(0.048 * x + 0.031 * y) + cos(0.094 * y - 0.015 * x)
+                let b = cos(0.093 * x - 0.047 * y) + sin(0.215 * x + 0.104 * y)
+                let rim = 24 + 6 * a + 3 * b
+                let t = min(1, max(0, (d - rim) / 34))
+                let k = j * width + i
+                amount[k] = UInt8(255 * (1 - t * t * (3 - 2 * t)))
+                let radial = hypot(min(1.25, u), min(1.25, v))
+                start[k] = UInt8(min(174, max(0, 98 * radial + 14 * a + 8 * b)))
+            }
+        }
+    }
+
+    func stencil(_ progress: Double) -> Data {
+        let front = Int(min(1, max(0, progress)) * 256)
+        let levels: [Int] = (0...174).map {
+            let t = min(1, max(0, Double(front - $0) / 82))
+            return Int(255 * t * t * (3 - 2 * t))
+        }
+        var result = Data(repeating: 255, count: amount.count)
+        result.withUnsafeMutableBytes { (bytes: UnsafeMutableRawBufferPointer) in
+            for i in amount.indices where amount[i] != 0 {
+                bytes[i] = UInt8(255 - levels[Int(start[i])] * Int(amount[i]) / 255)
             }
         }
         return result

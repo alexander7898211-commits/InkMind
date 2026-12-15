@@ -80,6 +80,9 @@ final class InkSheet: UIView {
     let layout = NSLayoutManager()
     let column = NSTextContainer(size: .zero)
     private var sizeCategory: DynamicTypeSize?
+    private var hand = false
+    private var rows = 0
+    private var runs = [(NSRange, CGPoint)]()
     private var width: CGFloat = 0
     private var fullHeight: CGFloat = 0
     private var inkMask: InkMask?
@@ -157,7 +160,8 @@ final class InkSheet: UIView {
     static func handwriting(size: CGFloat) -> [NSAttributedString.Key: Any] {
         _ = registered
         let paragraph = NSMutableParagraphStyle()
-        paragraph.lineSpacing = 4
+        paragraph.lineSpacing = 7
+        paragraph.lineBreakStrategy = []
         let face = UIFont(name: "MarckScript-Regular", size: size)
             ?? UIFont(name: "Palatino-Italic", size: size * 0.86) ?? .italicSystemFont(ofSize: size)
         return [.font: UIFontMetrics(forTextStyle: .body).scaledFont(for: face),
@@ -182,7 +186,8 @@ final class InkSheet: UIView {
         if range.length > 0 {
             tone = text.attribute(.foregroundColor, at: range.location, effectiveRange: nil) as? UIColor ?? Self.ink
         }
-        playback = InkPlayback(phase)
+        hand = range.length > 0 && tone.isEqual(Self.ink) && range.length == text.length
+        playback = InkPlayback(phase, length: hand ? range.length : 0)
         onFinish = phase == .still ? nil : finished
         storage.setAttributedString(text)
         width = 0
@@ -202,9 +207,11 @@ final class InkSheet: UIView {
     func measure(_ requestedWidth: CGFloat) -> CGFloat {
         if requestedWidth != width {
             width = requestedWidth
+            column.lineFragmentPadding = hand ? 12 : 0
             column.size = CGSize(width: width, height: .greatestFiniteMagnitude)
             layout.ensureLayout(for: column)
-            fullHeight = ceil(layout.usedRect(for: column).height) + 8
+            fullHeight = ceil(layout.usedRect(for: column).height) + (hand ? 18 : 8)
+            if hand { placeWords() }
             inkMask = nil
             attemptedMask = false
         }
@@ -213,8 +220,50 @@ final class InkSheet: UIView {
 
     private let origin = CGPoint(x: 0, y: 4)
 
+    // Vary the baseline as a continuous curve, keeping joined letters together.
+    // These offsets are used for both the emerging ink and the final text.
+    private func placeWords() {
+        runs.removeAll(keepingCapacity: true)
+        rows = 0
+        let text = storage.string as NSString
+        let all = layout.glyphRange(for: column)
+        layout.enumerateLineFragments(forGlyphRange: all) { [self] _, _, _, line, _ in
+            let row = CGFloat(rows)
+            rows += 1
+            let characters = layout.characterRange(forGlyphRange: line, actualGlyphRange: nil)
+            var cursor = characters.location
+            while cursor < NSMaxRange(characters) {
+                let start = cursor
+                while cursor < NSMaxRange(characters) {
+                    let unit = text.character(at: cursor)
+                    cursor += 1
+                    if unit == 32 || unit == 10 { break }
+                }
+                let span = NSRange(location: start, length: cursor - start)
+                let glyphs = layout.glyphRange(forCharacterRange: span, actualCharacterRange: nil)
+                let box = layout.boundingRect(forGlyphRange: glyphs, in: column)
+                guard !box.isInfinite, !box.isNull else { continue }
+                let u = box.midX / max(1, width)
+                let slope = (u - 0.5) * (4.4 * cos(row * 2.45) - 2.4)
+                let drift = 1.35 * sin(u * 5.3 + row * 1.7) + 0.43 * sin(CGFloat(start) * 1.8)
+                let dx = 5.5 * sin(row * 2.1 + 0.35) + 0.67 * cos(CGFloat(start) * 0.5)
+                runs.append((glyphs, CGPoint(x: dx, y: 8 + slope + drift)))
+            }
+        }
+    }
+
+    private func lettering(_ range: NSRange) {
+        if hand {
+            for (glyphs, offset) in runs {
+                let visible = NSIntersectionRange(glyphs, range)
+                if visible.length > 0 { layout.drawGlyphs(forGlyphRange: visible, at: offset) }
+            }
+        } else { layout.drawGlyphs(forGlyphRange: range, at: origin) }
+    }
+
     private func prepareMask(_ glyphs: NSRange) -> InkMask? {
-        let box = focusBounds.insetBy(dx: 0, dy: -4).integral
+        let box = hand ? CGRect(x: 0, y: 0, width: width, height: fullHeight)
+                       : focusBounds.insetBy(dx: 0, dy: -4).integral
         plateRect = CGRect(x: 0, y: box.minY, width: width, height: box.height)
         let pixels = max(1, width * box.height)
         let scale = min(2, max(1, traitCollection.displayScale), sqrt(1_185_000 / pixels))
@@ -230,14 +279,14 @@ final class InkSheet: UIView {
             plate.translateBy(x: 0, y: -box.minY)
             UIGraphicsPushContext(plate)
             storage.addAttribute(.foregroundColor, value: UIColor.white, range: focus)
-            layout.drawGlyphs(forGlyphRange: glyphs, at: origin)
+            lettering(glyphs)
             storage.addAttribute(.foregroundColor, value: tone, range: focus)
             UIGraphicsPopContext()
             return true
         }
         guard valid, coverage.contains(where: { $0 > 0 }) else { return nil }
         return InkMask(coverage: coverage, width: w, height: h,
-                       continuing: previousMask, progress: previousFraction)
+                       continuing: previousMask, progress: previousFraction, lines: hand ? rows : 0)
     }
 
     override func draw(_ rect: CGRect) {
@@ -258,7 +307,7 @@ final class InkSheet: UIView {
             }
         }
         if fraction >= 1 || focus.length == 0 {
-            layout.drawGlyphs(forGlyphRange: entire, at: origin)
+            lettering(entire)
             return
         }
         let glyphs = layout.glyphRange(forCharacterRange: focus, actualCharacterRange: nil)
@@ -282,11 +331,11 @@ final class InkSheet: UIView {
                                   decode: nil, shouldInterpolate: true) else {
             let prefix = layout.glyphRange(forCharacterRange: NSRange(location: focus.location, length: prefixLength),
                                            actualCharacterRange: nil)
-            if prefix.length > 0 { layout.drawGlyphs(forGlyphRange: prefix, at: origin) }
+            if prefix.length > 0 { lettering(prefix) }
             cg.setAlpha(CGFloat(fraction))
             let start = prefixLength == 0 ? glyphs.location : NSMaxRange(prefix)
             if start < tail {
-                layout.drawGlyphs(forGlyphRange: NSRange(location: start, length: tail - start), at: origin)
+                lettering(NSRange(location: start, length: tail - start))
             }
             return
         }
