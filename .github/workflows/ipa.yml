@@ -35,7 +35,7 @@ jobs:
           test -s "$app/MarckScript-Regular.ttf"
           test -s "$app/OFL.txt"
           plutil -lint "$app/Info.plist"
-          xcrun lipo -verify_arch arm64 "$app/InkMind"
+          xcrun lipo "$app/InkMind" -verify_arch arm64
           mkdir -p build/Payload
           ditto "$app" build/Payload/InkMind.app
           cd build
