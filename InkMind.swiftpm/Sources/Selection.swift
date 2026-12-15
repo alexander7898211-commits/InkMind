@@ -8,6 +8,7 @@ struct WordBox {
 
 struct Passage: Identifiable {
     let id = UUID()
+    let range: NSRange
     let text: String
     let context: String
     let action: ReadingAction
@@ -87,7 +88,7 @@ enum InkSelection {
         let contextRange = source.rangeOfComposedCharacterSequences(for:
             NSRange(location: lower, length: span.location - lower))
         let action: ReadingAction = underline ? .simplify : (hits.count == 1 ? .explain : (hits.count > 16 ? .summarize : .simplify))
-        return Passage(text: source.substring(with: span), context: source.substring(with: contextRange), action: action)
+        return Passage(range: span, text: source.substring(with: span), context: source.substring(with: contextRange), action: action)
     }
 
     private static func distance(_ p: CGPoint, _ r: CGRect) -> CGFloat {
@@ -112,5 +113,62 @@ enum InkSelection {
             previous = next
         }
         return inside
+    }
+}
+
+/// A board is two roughly vertical and two roughly horizontal intersecting strokes.
+enum GridRules {
+    static let lines = [[0,1,2], [3,4,5], [6,7,8], [0,3,6], [1,4,7], [2,5,8], [0,4,8], [2,4,6]]
+    static func board(_ strokes: [[CGPoint]]) -> CGRect? {
+        guard strokes.count == 4 else { return nil }
+        var h = [CGRect](), v = [CGRect]()
+        for points in strokes {
+            let frame = points.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+            if frame.height > 68 && frame.height > 3 * frame.width { v.append(frame) }
+            else if frame.width > 68 && frame.width > 3 * frame.height { h.append(frame) }
+            else { return nil }
+        }
+        guard v.count == 2, h.count == 2 else { return nil }
+        for a in h {
+            for b in v where !a.insetBy(dx: -10, dy: -10).intersects(b.insetBy(dx: -10, dy: -10)) { return nil }
+        }
+        let dx = abs(v[1].midX - v[0].midX), dy = abs(h[1].midY - h[0].midY)
+        guard min(dx, dy) >= 24, max(dx, dy) < min(dx, dy) * 2.2 else { return nil }
+        return CGRect(x: min(v[0].midX, v[1].midX) - dx, y: min(h[0].midY, h[1].midY) - dy,
+                      width: dx * 3, height: dy * 3)
+    }
+
+    static func wins(_ cells: [Int], _ sign: Int) -> [[Int]] {
+        lines.filter { line in line.allSatisfy { cells[$0] == sign } }
+    }
+
+    static func move(_ cells: [Int], _ sign: Int) -> Int? {
+        let open = cells.indices.filter { cells[$0] == 0 }
+        for side in [sign, -sign] {
+            for i in open {
+                var test = cells
+                test[i] = side
+                if !wins(test, side).isEmpty { return i }
+            }
+        }
+        return open.randomElement()
+    }
+
+    static func crossed(_ path: [CGPoint], centers: [CGPoint], radius: CGFloat) -> Bool {
+        guard path.count > 1, centers.count == 3 else { return false }
+        let forward = (path.last!.x - path.first!.x) * (centers[2].x - centers[0].x)
+            + (path.last!.y - path.first!.y) * (centers[2].y - centers[0].y) >= 0
+        let points = forward ? path : Array(path.reversed())
+        var next = 0
+        for (a, b) in zip(points, points.dropFirst()) {
+            let dx = b.x - a.x, dy = b.y - a.y
+            while next < 3 {
+                let p = centers[next]
+                let t = min(1, max(0, ((p.x-a.x)*dx + (p.y-a.y)*dy) / max(0.01, dx*dx + dy*dy)))
+                if hypot(a.x + t*dx - p.x, a.y + t*dy - p.y) > radius { break }
+                next += 1
+            }
+        }
+        return next == 3
     }
 }

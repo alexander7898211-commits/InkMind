@@ -4,37 +4,29 @@ import CoreText
 
 struct InkAnswer: View {
     let prompt: String
-    let sentAt: Date
     let answer: String?
     @AppStorage("inkAnimation") private var animate = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
-    @State private var receivedAt: Date?
-    @State private var settled = false
+    @State private var absorbed = false
+    @State private var settledText: String?
     @State private var skipped = false
 
-    private let absorption = 0.88
-    private let pause = 0.13
-    private let emergence = 1.65
-
     var body: some View {
-        let useInk = animate && !voiceOver && (answer?.count ?? 0) <= 1200
+        let useInk = animate && !voiceOver
         let instant = reduceMotion || skipped
         VStack(alignment: .leading, spacing: 5) {
             if useInk {
-                TimelineView(.animation(minimumInterval: 1.0 / 30, paused: settled || instant)) { tick in
-                    let age = max(0, tick.date.timeIntervalSince(sentAt))
-                    if !instant && age < absorption {
-                        FlowingText(string: prompt, progress: 1 - age / absorption)
-                            .accessibilityHidden(true)
-                    } else if let answer {
-                        let start = max(sentAt.addingTimeInterval(absorption + pause), receivedAt ?? tick.date)
-                        let t = min(1, max(0, tick.date.timeIntervalSince(start) / emergence))
-                        FlowingText(string: answer, progress: instant || (settled && receivedAt != nil) ? 1 : t)
-                            .accessibilityLabel(answer)
+                if !instant && !absorbed {
+                    FlowingText(string: prompt, phase: .absorb) { absorbed = true }
+                        .accessibilityHidden(true)
+                } else if let answer {
+                    FlowingText(string: answer, phase: instant ? .still : .reveal) {
+                        settledText = answer
                     }
+                    .accessibilityLabel(answer)
                 }
-                if answer != nil && !settled && !instant {
+                if answer != nil && settledText != answer && !instant {
                     Button("Показать сразу") { skipped = true }
                         .buttonStyle(.borderless).font(.caption.bold())
                 }
@@ -43,40 +35,33 @@ struct InkAnswer: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .task(id: answer) {
-            settled = false
-            let now = Date()
-            receivedAt = answer == nil ? nil : now
-            guard useInk && !instant else { settled = true; return }
-            let remaining = max(0, sentAt.addingTimeInterval(absorption + pause).timeIntervalSince(now))
-            do {
-                try await Task.sleep(for: .seconds(remaining + (answer == nil ? 0 : emergence)))
-                settled = true
-            } catch {}
-        }
     }
 }
 
 private struct FlowingText: UIViewRepresentable {
     let string: String
-    let progress: Double
+    let phase: InkPlayback.Phase
+    let finished: () -> Void
     @Environment(\.dynamicTypeSize) private var textSize
 
     func makeUIView(context: Context) -> InkSheet { InkSheet(frame: .zero) }
 
     func updateUIView(_ view: InkSheet, context: Context) {
-        view.load(string, size: textSize)
-        view.fraction = progress
-        view.setNeedsDisplay()
+        view.load(string, size: textSize, phase: phase, finished: finished)
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: InkSheet, context: Context) -> CGSize? {
         guard let width = proposal.width, width > 1, width.isFinite else { return nil }
+        uiView.load(string, size: textSize, phase: phase, finished: finished)
         return CGSize(width: width, height: uiView.measure(width))
+    }
+
+    static func dismantleUIView(_ uiView: InkSheet, coordinator: ()) {
+        uiView.stop()
     }
 }
 
-private final class InkSheet: UIView {
+final class InkSheet: UIView {
     private static let registered: Void = {
         #if SWIFT_PACKAGE
         let bundle = Bundle.module
@@ -89,49 +74,129 @@ private final class InkSheet: UIView {
             CTFontManagerRegisterFontsForURL(file as CFURL, .process, nil)
         }
     }()
-    private static let ink = UIColor { traits in
-        traits.userInterfaceStyle == .dark ? UIColor(red: 0.97, green: 0.91, blue: 0.80, alpha: 1)
-            : UIColor(red: 0.17, green: 0.105, blue: 0.07, alpha: 1)
-    }
+    static let ink = InkColor.seal.dye
 
     private let storage = NSTextStorage()
-    private let layout = NSLayoutManager()
-    private let column = NSTextContainer(size: .zero)
+    let layout = NSLayoutManager()
+    let column = NSTextContainer(size: .zero)
     private var sizeCategory: DynamicTypeSize?
     private var width: CGFloat = 0
     private var fullHeight: CGFloat = 0
     private var inkMask: InkMask?
+    private var previousMask: InkMask?
+    private var previousFraction = 0.0
+    private var focus = NSRange(location: 0, length: 0)
+    private var tone = InkSheet.ink
+    private var plateRect = CGRect.zero
+    private var prefixLength = 0
     private var attemptedMask = false
-    var fraction: Double = 0
+    private var playback = InkPlayback(.still)
+    private var onFinish: (() -> Void)?
+    private var displayLink: CADisplayLink?
+
+    // The run loop retains the link. Keep its target from retaining the view.
+    @MainActor private final class FrameTarget: NSObject {
+        weak var sheet: InkSheet?
+        @objc func advance(_ link: CADisplayLink) {
+            guard let sheet else { link.invalidate(); return }
+            sheet.nextFrame(link.timestamp)
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
         backgroundColor = .clear
         isOpaque = false
         contentMode = .redraw
-        column.lineFragmentPadding = 5
+        column.lineFragmentPadding = 0
         layout.addTextContainer(column)
         storage.addLayoutManager(layout)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
-    func load(_ string: String, size: DynamicTypeSize) {
-        guard string != storage.string || size != sizeCategory else { return }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { stop() } else { startIfNeeded() }
+    }
+
+    func stop() {
+        displayLink?.invalidate()
+        displayLink = nil
+    }
+
+    private func startIfNeeded() {
+        guard window != nil, displayLink == nil, !playback.finished else { return }
+        let target = FrameTarget()
+        target.sheet = self
+        let link = CADisplayLink(target: target, selector: #selector(FrameTarget.advance(_:)))
+        link.preferredFramesPerSecond = 30
+        link.add(to: .main, forMode: .common)
+        displayLink = link
+    }
+
+    private func nextFrame(_ timestamp: Double) {
+        guard !bounds.isEmpty, window != nil, window?.windowScene?.activationState != .background else { return }
+        playback.tick(timestamp)
+        setNeedsDisplay()
+        if playback.finished {
+            stop()
+            let callback = onFinish
+            onFinish = nil
+            callback?()
+        }
+    }
+
+    func load(_ string: String, size: DynamicTypeSize, phase: InkPlayback.Phase, finished: @escaping () -> Void) {
+        guard string != storage.string || size != sizeCategory || phase != playback.phase else { return }
         sizeCategory = size
-        _ = Self.registered
+        let text = NSAttributedString(string: string, attributes: Self.handwriting(size: 26))
+        show(text, range: NSRange(location: 0, length: text.length), phase: phase, finished: finished)
+    }
+
+    static func handwriting(size: CGFloat) -> [NSAttributedString.Key: Any] {
+        _ = registered
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = 4
-        let face = UIFont(name: "MarckScript-Regular", size: 25)
-            ?? UIFont(name: "Palatino-Italic", size: 21) ?? .italicSystemFont(ofSize: 20)
-        storage.setAttributedString(NSAttributedString(string: string, attributes: [
-            .font: UIFontMetrics(forTextStyle: .body).scaledFont(for: face),
-            .foregroundColor: Self.ink, .paragraphStyle: paragraph
-        ]))
+        let face = UIFont(name: "MarckScript-Regular", size: size)
+            ?? UIFont(name: "Palatino-Italic", size: size * 0.86) ?? .italicSystemFont(ofSize: size)
+        return [.font: UIFontMetrics(forTextStyle: .body).scaledFont(for: face),
+                .foregroundColor: ink, .paragraphStyle: paragraph]
+    }
+
+    /// The page and the answer share one TextKit layout. Only the changing glyphs
+    /// take part in the mask. The book on disk is never edited.
+    func show(_ text: NSAttributedString, range: NSRange, phase: InkPlayback.Phase,
+              extending: Bool = false, finished: (() -> Void)? = nil) {
+        if extending && phase == .reveal && playback.phase == .reveal {
+            if let inkMask {
+                previousMask = inkMask
+                previousFraction = playback.fraction
+            }
+            prefixLength = min(focus.length, range.length)
+        } else {
+            previousMask = nil
+            prefixLength = 0
+        }
+        focus = range
+        if range.length > 0 {
+            tone = text.attribute(.foregroundColor, at: range.location, effectiveRange: nil) as? UIColor ?? Self.ink
+        }
+        playback = InkPlayback(phase)
+        onFinish = phase == .still ? nil : finished
+        storage.setAttributedString(text)
         width = 0
         inkMask = nil
         attemptedMask = false
         invalidateIntrinsicContentSize()
+        setNeedsDisplay()
+        if phase == .still { stop() } else { startIfNeeded() }
+    }
+
+    var focusBounds: CGRect {
+        guard focus.length > 0, width > 0 else { return .zero }
+        let span = layout.glyphRange(forCharacterRange: focus, actualCharacterRange: nil)
+        return layout.boundingRect(forGlyphRange: span, in: column).offsetBy(dx: 0, dy: 4)
     }
 
     func measure(_ requestedWidth: CGFloat) -> CGFloat {
@@ -146,64 +211,89 @@ private final class InkSheet: UIView {
         return fullHeight
     }
 
-    private func drawText() {
-        layout.drawGlyphs(forGlyphRange: layout.glyphRange(for: column), at: CGPoint(x: 0, y: 4))
-    }
+    private let origin = CGPoint(x: 0, y: 4)
 
-    // Render one white-on-black text plate, then reuse the stroke geometry for every frame.
-    private func prepareMask() -> InkMask? {
-        let scale = min(2, max(1, traitCollection.displayScale))
-        let w = Int(ceil(width * scale))
-        let h = Int(ceil(fullHeight * scale))
-        guard w > 0, h > 0, w * h <= 1_200_000 else { return nil }
+    private func prepareMask(_ glyphs: NSRange) -> InkMask? {
+        let box = focusBounds.insetBy(dx: 0, dy: -4).integral
+        plateRect = CGRect(x: 0, y: box.minY, width: width, height: box.height)
+        let pixels = max(1, width * box.height)
+        let scale = min(2, max(1, traitCollection.displayScale), sqrt(1_185_000 / pixels))
+        let w = Int(ceil(width * scale)), h = Int(ceil(box.height * scale))
+        guard scale >= 0.5, w > 0, h > 0, w * h <= 1_200_000 else { return nil }
         var coverage = [UInt8](repeating: 0, count: w * h)
         let valid = coverage.withUnsafeMutableBytes { bytes -> Bool in
             guard let plate = CGContext(data: bytes.baseAddress, width: w, height: h,
                     bitsPerComponent: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(),
                     bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
             plate.translateBy(x: 0, y: CGFloat(h))
-            plate.scaleBy(x: scale, y: -scale)
+            plate.scaleBy(x: CGFloat(w) / width, y: -CGFloat(h) / box.height)
+            plate.translateBy(x: 0, y: -box.minY)
             UIGraphicsPushContext(plate)
-            let all = NSRange(location: 0, length: storage.length)
-            storage.addAttribute(.foregroundColor, value: UIColor.white, range: all)
-            drawText()
-            storage.addAttribute(.foregroundColor, value: Self.ink, range: all)
+            layout.addTemporaryAttribute(.foregroundColor, value: UIColor.white, forCharacterRange: focus)
+            layout.drawGlyphs(forGlyphRange: glyphs, at: origin)
+            layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: focus)
             UIGraphicsPopContext()
             return true
         }
         guard valid, coverage.contains(where: { $0 > 0 }) else { return nil }
-        return InkMask(coverage: coverage, width: w, height: h)
+        return InkMask(coverage: coverage, width: w, height: h,
+                       continuing: previousMask, progress: previousFraction)
     }
 
     override func draw(_ rect: CGRect) {
-        guard let cg = UIGraphicsGetCurrentContext(), bounds.width > 0, fraction > 0 else { return }
+        guard let cg = UIGraphicsGetCurrentContext(), bounds.width > 0 else { return }
+        cg.clear(rect)
+        let fraction = playback.fraction
         _ = measure(bounds.width)
-        if fraction >= 1 {
-            inkMask = nil
-            attemptedMask = false
-            drawText()
+        let entire = layout.glyphRange(for: column)
+        if focus.length > 0 && traitCollection.userInterfaceStyle == .dark && tone.isEqual(Self.ink) && fraction > 0 {
+            let span = layout.glyphRange(forCharacterRange: focus, actualCharacterRange: nil)
+            cg.setFillColor(Paper.paper.background.withAlphaComponent(min(1, fraction * 3) * 0.87).cgColor)
+            layout.enumerateEnclosingRects(forGlyphRange: span, withinSelectedGlyphRange: NSRange(location: NSNotFound, length: 0),
+                                           in: column) { box, _ in
+                cg.fill(box.offsetBy(dx: 0, dy: 4))
+            }
+        }
+        if fraction >= 1 || focus.length == 0 {
+            layout.drawGlyphs(forGlyphRange: entire, at: origin)
             return
         }
+        let glyphs = layout.glyphRange(forCharacterRange: focus, actualCharacterRange: nil)
+        if glyphs.location > 0 {
+            layout.drawGlyphs(forGlyphRange: NSRange(location: 0, length: glyphs.location), at: origin)
+        }
+        let tail = NSMaxRange(glyphs)
+        if tail < NSMaxRange(entire) {
+            layout.drawGlyphs(forGlyphRange: NSRange(location: tail, length: NSMaxRange(entire) - tail), at: origin)
+        }
+        if fraction == 0 && prefixLength == 0 { return }
         if !attemptedMask {
             attemptedMask = true
-            inkMask = prepareMask()
+            inkMask = prepareMask(glyphs)
+            previousMask = nil
         }
         guard let mask = inkMask,
               let data = CGDataProvider(data: mask.stencil(at: fraction) as CFData),
               let image = CGImage(maskWidth: mask.width, height: mask.height, bitsPerComponent: 8,
                                   bitsPerPixel: 8, bytesPerRow: mask.width, provider: data,
                                   decode: nil, shouldInterpolate: true) else {
+            let prefix = layout.glyphRange(forCharacterRange: NSRange(location: focus.location, length: prefixLength),
+                                           actualCharacterRange: nil)
+            if prefix.length > 0 { layout.drawGlyphs(forGlyphRange: prefix, at: origin) }
             cg.setAlpha(CGFloat(fraction))
-            drawText()
+            let start = prefixLength == 0 ? glyphs.location : NSMaxRange(prefix)
+            if start < tail {
+                layout.drawGlyphs(forGlyphRange: NSRange(location: start, length: tail - start), at: origin)
+            }
             return
         }
-        let area = CGRect(x: 0, y: 0, width: width, height: fullHeight)
         cg.saveGState()
-        cg.translateBy(x: 0, y: fullHeight)
+        cg.translateBy(x: 0, y: plateRect.maxY)
         cg.scaleBy(x: 1, y: -1)
-        cg.clip(to: area, mask: image)
-        cg.setFillColor(Self.ink.resolvedColor(with: traitCollection).cgColor)
-        cg.fill(area)
+        let local = CGRect(origin: .zero, size: plateRect.size)
+        cg.clip(to: local, mask: image)
+        cg.setFillColor(tone.resolvedColor(with: traitCollection).cgColor)
+        cg.fill(local)
         cg.restoreGState()
     }
 }

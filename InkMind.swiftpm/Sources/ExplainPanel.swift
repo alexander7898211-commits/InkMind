@@ -1,177 +1,106 @@
 import SwiftUI
 
-struct ExplainPanel: View {
-    let passage: Passage
-    @ObservedObject var notebook: Notebook
-    let close: () -> Void
-    @AppStorage("provider") private var provider = Provider.router
-    @AppStorage("rotate") private var rotate = false
-    @State private var active = ""
-    @AppStorage("detailed") private var detailed = false
-    @State private var draft = ""
-    @State private var error: String?
-    @State private var pending = true
-    @State private var fromCache = false
-    @State private var noteID: UUID?
-    @State private var settings = false
-    @State private var taskID = UUID()
-    @State private var sentAt = Date()
-    @State private var previous = ""
-    @State private var question = ""
-    @State private var action: ReadingAction?
+/// The page observes only the replacement string. Provider, timing and controls
+/// are deliberately kept out of the typeset answer.
+@MainActor
+final class AnswerSession: ObservableObject {
+    @Published private(set) var passage: Passage?
+    @Published private(set) var requestID = UUID()
+    @Published private(set) var reply: String?
+    @Published private(set) var error: String?
+    @Published private(set) var pending = false
+    @Published private(set) var noteID: UUID?
+    private var question = ""
+    private var previous = ""
+    private var action: ReadingAction = .explain
 
-    private var note: Note? { notebook.entries.first { $0.id == noteID } }
-    private var inkPrompt: String {
-        if !question.isEmpty { return String(question.prefix(100)) }
-        let selected = action ?? passage.action
-        if selected == .explain && passage.text.count <= 45 {
-            return "Что значит «\(passage.text)»?"
-        }
-        return selected.prompt
+    func select(_ passage: Passage) {
+        self.passage = passage
+        ask(passage.action)
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 10) {
-                Image(systemName: "sparkles").foregroundStyle(Color.jade)
-                Text(passage.text)
-                    .font(.system(.title3, design: .serif, weight: .semibold)).lineLimit(2)
-                Spacer()
-                if let item = note {
-                    Button {
-                        var edited = item
-                        edited.saved.toggle()
-                        notebook.update(edited)
-                    } label: { Image(systemName: item.saved ? "bookmark.fill" : "bookmark") }
-                    .accessibilityLabel(item.saved ? "Из словаря" : "В словарь")
-                }
-                Button { settings = true } label: { Image(systemName: "gearshape") }
-                    .accessibilityLabel("Настроить ИИ")
-                Button(action: close) { Image(systemName: "xmark.circle.fill").font(.title2).foregroundStyle(.secondary) }
-                    .accessibilityLabel("Закрыть")
-            }
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(ReadingAction.allCases, id: \.self) { option in
-                        Button(option.rawValue) {
-                            question = ""
-                            previous = ""
-                            action = option
-                            taskID = UUID()
-                        }
-                        .buttonStyle(.bordered)
-                        .controlSize(.small)
-                        .tint((action ?? passage.action) == option && question.isEmpty ? Color.jade : Color.secondary)
-                    }
-                }
-            }
-            if let error {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 12) {
-                        Text(error)
-                        HStack {
-                            Button("Настроить ИИ") { settings = true }.buttonStyle(.borderedProminent)
-                            Button("Повторить") { taskID = UUID() }.buttonStyle(.bordered)
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }
-            } else {
-                ScrollView {
-                    VStack(alignment: .leading, spacing: 8) {
-                        InkAnswer(prompt: inkPrompt, sentAt: sentAt, answer: note?.answer)
-                        if pending {
-                            HStack {
-                                ProgressView().controlSize(.small)
-                                Text("Запрос · " + active).font(.caption).foregroundStyle(.secondary)
-                            }
-                        } else if let item = note {
-                            Text((fromCache ? "Из истории · " : "") + (item.provider ?? provider.rawValue))
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                }.id(sentAt)
-            }
-            HStack {
-                TextField("Задать вопрос об этом фрагменте", text: $draft)
-                    .textFieldStyle(.roundedBorder)
-                    .submitLabel(.send).onSubmit(askMore)
-                Button(action: askMore) {
-                    Image(systemName: "arrow.up.circle.fill").font(.title)
-                }
-                .disabled(pending || draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityLabel("Спросить")
-            }
-        }
-        .padding(20)
-        .background(Color(uiColor: UIColor { traits in
-            traits.userInterfaceStyle == .dark ? UIColor(white: 0.14, alpha: 1)
-                : UIColor(red: 0.995, green: 0.978, blue: 0.93, alpha: 1)
-        }), in: RoundedRectangle(cornerRadius: 24))
-        .overlay(RoundedRectangle(cornerRadius: 24).stroke(.secondary.opacity(0.18)))
-        .shadow(color: .black.opacity(0.16), radius: 24, y: 8)
-        .task(id: taskID) { await fetch() }
-        .sheet(isPresented: $settings) {
-            AISettings { taskID = UUID() }
-        }
+    func ask(_ action: ReadingAction) {
+        self.action = action
+        question = ""
+        previous = ""
+        retry()
     }
 
-    private func askMore() {
-        let value = draft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !pending, !value.isEmpty else { return }
+    func followUp(_ text: String) {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !value.isEmpty, !pending else { return }
         question = String(value.prefix(600))
-        previous = note?.answer ?? ""
-        draft = ""
-        taskID = UUID()
+        previous = reply ?? ""
+        retry()
     }
 
-    @MainActor private func fetch() async {
-        sentAt = Date()
-        let requestID = taskID
-        let selected = action ?? passage.action
-        let candidates = Rotation.order(provider, enabled: rotate).map {
-            Inquiry(provider: $0, model: $0.model, passage: passage,
-                    question: question.isEmpty ? selected.prompt : question,
-                    previous: previous, detailed: detailed)
-        }
-        pending = true
-        error = nil
+    func close() {
+        passage = nil
+        retry()
+    }
+
+    func retry() {
+        reply = nil
         noteID = nil
-        defer { if taskID == requestID && !Task.isCancelled { pending = false } }
+        pending = passage != nil
+        requestID = UUID()
+        error = nil
+    }
+
+    func fetch(_ notebook: Notebook) async {
+        guard let passage, pending, !Task.isCancelled else { return }
+        let current = requestID
+        let defaults = UserDefaults.standard
+        let provider = Provider(rawValue: defaults.string(forKey: "provider") ?? "") ?? .router
+        let candidates = Rotation.order(provider, enabled: defaults.bool(forKey: "rotate")).map {
+            Inquiry(provider: $0, model: $0.model, passage: passage,
+                    question: question.isEmpty ? action.prompt : question,
+                    previous: previous, detailed: defaults.bool(forKey: "detailed"))
+        }
+        defer { if current == requestID && !Task.isCancelled { pending = false } }
         for candidate in candidates {
-            let hash = candidate.key
-            if let hit = notebook.entries.first(where: { $0.key == hash }) {
-                fromCache = true
+            if let hit = notebook.entries.first(where: { $0.key == candidate.key }) {
                 noteID = hit.id
+                reply = hit.answer
                 return
             }
         }
-        fromCache = false
         do {
             let (inquiry, answer) = try await Rotation.run(candidates, key: Vault.read) { request, token in
-                active = request.provider.rawValue
-                return try await request.ask(token: token)
+                try await request.ask(token: token) { preview in
+                    guard !Task.isCancelled, self.requestID == current else { return }
+                    self.reply = preview
+                }
             }
-            guard !Task.isCancelled, taskID == requestID else { return }
+            guard !Task.isCancelled, current == requestID else { return }
             let item = Note(key: inquiry.key, text: passage.text,
-                            question: question.isEmpty ? selected.rawValue : question, answer: answer,
+                            question: question.isEmpty ? action.rawValue : question, answer: answer,
                             provider: inquiry.provider.rawValue)
             notebook.update(item)
             noteID = item.id
-            if note == nil { error = notebook.error ?? "Не удалось сохранить ответ." }
+            reply = answer
         } catch {
-            if !Task.isCancelled && taskID == requestID { self.error = error.localizedDescription }
+            if !Task.isCancelled && current == requestID {
+                reply = nil
+                self.error = error.localizedDescription
+            }
         }
     }
 }
 
 struct AISettings: View {
     @Environment(\.dismiss) private var dismiss
+    @AppStorage("paper") private var paper = Paper.paper
+    @AppStorage("shade") private var shade = 0.0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @AppStorage("provider") private var chosen = Provider.router
     @AppStorage("rotate") private var rotate = false
     @State private var allowFallback = false
     @AppStorage("detailed") private var detailed = false
+    @AppStorage("circle") private var circle = InkColor.seal
     @AppStorage("inkAnimation") private var inkAnimation = true
-    @State private var previewID: Date?
+    @State private var showingPreview = false
     @State private var provider = Provider.router
     @State private var model = ""
     @State private var token = ""
@@ -196,20 +125,25 @@ struct AISettings: View {
                     Text(provider == .router
                          ? "Поддерживаются openrouter/free и модели с окончанием :free. Маршрутизатор выбирает бесплатного исполнителя."
                          : "Квоты зависят от региона и аккаунта. Используйте проект без платного тарифа и проверьте лимиты модели.")
-                }
+                }.listRowBackground(paper.print.opacity(0.048))
                 Section {
+                    DyePicker(title: "Обводка для ИИ", selected: $circle)
                     Toggle("Проявление чернил", isOn: $inkAnimation)
-                    Button("Посмотреть образец") { previewID = Date() }
-                    if let previewID {
-                        InkAnswer(prompt: "Что значит «астролябия»?", sentAt: previewID,
-                                  answer: "Астролябия — старинный прибор. С его помощью по высоте звёзд над горизонтом определяли время и широту места.")
-                            .id(previewID)
+                    if inkAnimation && voiceOver {
+                        Label("При включённом VoiceOver ответ показывается сразу обычным текстом.",
+                              systemImage: "speaker.wave.2")
+                            .font(.subheadline)
+                    } else if inkAnimation && reduceMotion {
+                        Label("На iPad включено «Уменьшение движения». Рукописный ответ появится сразу. Настройку можно изменить в разделе «Универсальный доступ» → «Движение».",
+                              systemImage: "info.circle")
+                            .font(.subheadline)
                     }
+                    Button("Посмотреть образец") { showingPreview = true }
                 } header: {
                     Text("Вид ответа")
                 } footer: {
                     Text("Образец записан заранее и работает без интернета. Настройка анимации применяется сразу.")
-                }
+                }.listRowBackground(paper.print.opacity(0.048))
                 Section {
                     SecureField(hasKey ? "Ключ сохранён · введите для замены" : "Вставьте API-ключ", text: $token)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
@@ -224,7 +158,7 @@ struct AISettings: View {
                     Text("Доступ")
                 } footer: {
                     Text("Ключ хранится в Связке ключей этого iPad. Не добавляйте его в исходный код.")
-                }
+                }.listRowBackground(paper.print.opacity(0.048))
                 Section {
                     Toggle("Переключаться при лимите", isOn: $allowFallback)
                     if allowFallback {
@@ -235,15 +169,19 @@ struct AISettings: View {
                     Text("Резервные сервисы")
                 } footer: {
                     Text("После ошибки лимита тот же запрос получит следующий сервис с сохранённым ключом. Чтобы подключить несколько, сохраните ключ каждого по очереди. Основной сервис сохраните последним.")
-                }
+                }.listRowBackground(paper.print.opacity(0.048))
                 Section("Что получит сервис") {
                     Text("После сохранения ключа жест в режиме «ИИ» автоматически отправляет выделение и до 750 знаков перед ним. При уточнении отправляется также вопрос и часть предыдущего ответа.")
                     Text("История ответов остаётся на iPad. Провайдер может хранить запросы по своим правилам. Ответы могут содержать ошибки и спойлеры.")
                 }
                 if let error { Text(error).foregroundStyle(.red) }
             }
+            .scrollContentBackground(.hidden)
+            .background(PaperStock(paper: paper).ignoresSafeArea())
+            .toolbarBackground(paper.color, for: .navigationBar)
             .navigationTitle("Настройки ИИ")
             .navigationBarTitleDisplayMode(.inline)
+            .sheet(isPresented: $showingPreview) { InkPreview() }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Отмена") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button("Сохранить") { save() } }
@@ -254,7 +192,7 @@ struct AISettings: View {
                 longAnswer = detailed
                 load()
             }
-        }
+        }.printed(on: paper, shade: shade)
     }
 
     private func load() {
@@ -284,5 +222,36 @@ struct AISettings: View {
             dismiss()
             onSave()
         } catch { self.error = error.localizedDescription }
+    }
+}
+
+private struct InkPreview: View {
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("paper") private var paper = Paper.paper
+    @AppStorage("shade") private var shade = 0.0
+    @State private var replay = UUID()
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                InkAnswer(prompt: "Что значит «астролябия»?",
+                          answer: "Астролябия — старинный прибор. С его помощью по высоте звёзд над горизонтом определяли время и широту места.")
+                    .id(replay)
+                    .padding(24)
+                    .frame(maxWidth: 530)
+            }
+            .safeAreaInset(edge: .bottom) {
+                Button { replay = UUID() } label: {
+                    Label("Показать ещё раз", systemImage: "arrow.counterclockwise")
+                }.buttonStyle(.bordered).padding()
+            }
+            .background(PaperStock(paper: paper).ignoresSafeArea())
+            .toolbarBackground(paper.color, for: .navigationBar)
+            .navigationTitle("Образец ответа")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { Button("Готово") { dismiss() } }
+        }
+        .printed(on: paper, shade: shade)
+        .presentationDetents([.medium, .large])
     }
 }

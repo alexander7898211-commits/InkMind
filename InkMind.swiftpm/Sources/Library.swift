@@ -18,6 +18,8 @@ struct Book: Codable, Identifiable {
     }
     var pdf: URL { folder.appendingPathComponent("book.pdf") }
     var preview: URL { folder.appendingPathComponent("cover.jpg") }
+    var media: URL { folder.appendingPathComponent("media.json") }
+    func illustration(_ n: Int) -> URL { folder.appendingPathComponent("picture-\(n).jpg") }
     var notesURL: URL { folder.appendingPathComponent("notes.json") }
     var positionKey: String { "place-" + id.uuidString }
     var position: Double { min(Double(count), max(0, UserDefaults.standard.double(forKey: positionKey))) }
@@ -77,6 +79,24 @@ private enum ShelfFiles {
                 if !parsed.title.isEmpty { book.title = parsed.title }
                 book.author = parsed.author
                 book.count = parsed.sections.count
+                var media = parsed.media
+                media.pictures = []
+                var space = 40 * 1024 * 1024
+                for n in parsed.media.pictures {
+                    guard space > 0 else { break }
+                    guard let bytes = parsed.images[n], let jpg = autoreleasepool(invoking: { () -> Data? in
+                        guard let source = CGImageSourceCreateWithData(bytes as CFData, nil) else { return nil }
+                        let opts = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                    kCGImageSourceCreateThumbnailWithTransform: true,
+                                    kCGImageSourceThumbnailMaxPixelSize: 2400] as CFDictionary
+                        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, opts) else { return nil }
+                        return UIImage(cgImage: image).jpegData(compressionQuality: 0.9)
+                    }), jpg.count <= space else { continue }
+                    try jpg.write(to: book.illustration(n), options: .completeFileProtection)
+                    media.pictures.append(n)
+                    space -= jpg.count
+                }
+                try store(media, at: book.media)
                 for (i, section) in parsed.sections.enumerated() {
                     try section.write(to: book.section(i), atomically: true, encoding: .utf8)
                 }
@@ -137,6 +157,8 @@ private enum ShelfFiles {
 final class Library: ObservableObject {
     @Published private(set) var books: [Book] = []
     @Published var importing = false
+    @Published var importStatus = ""
+    private var queue: [URL] = []
     @Published var error: String?
     private var canWrite = true
 
@@ -160,18 +182,31 @@ final class Library: ObservableObject {
         books = list
     }
 
-    func add(_ url: URL) async {
-        guard !importing, canWrite else { return }
+    func add(_ urls: [URL]) async {
+        guard canWrite else { return }
+        queue.append(contentsOf: urls.filter(\.isFileURL))
+        guard !importing else { return }
         importing = true
-        defer { importing = false }
-        do {
-            let item = try await Task.detached(priority: .userInitiated) { try ShelfFiles.ingest(url) }.value
-            do { try replace([item] + books) }
-            catch {
-                try? FileManager.default.removeItem(at: item.folder)
-                throw error
-            }
-        } catch { self.error = error.localizedDescription }
+        var failed = [String]()
+        var done = 0
+        while !queue.isEmpty {
+            let url = queue.removeFirst()
+            done += 1
+            importStatus = "Добавляю \(done) из \(done + queue.count)"
+            do {
+                guard ["epub", "fb2", "pdf", "txt"].contains(url.pathExtension.lowercased()) else {
+                    throw BookError.unsupported
+                }
+                let item = try await Task.detached(priority: .userInitiated) { try ShelfFiles.ingest(url) }.value
+                do { try replace([item] + books) }
+                catch {
+                    try? FileManager.default.removeItem(at: item.folder)
+                    throw error
+                }
+            } catch { failed.append(url.lastPathComponent + " — " + error.localizedDescription) }
+        }
+        importing = false
+        if !failed.isEmpty { error = failed.prefix(6).joined(separator: "\n") }
     }
 
     func opened(_ book: Book) {

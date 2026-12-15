@@ -1,6 +1,22 @@
 import Foundation
 
+struct BookMedia: Codable {
+    var headings = [String]()
+    var pictures = [Int]()
+    var tables = [[[String]]]()
+}
+
 struct BookText {
+    var media = BookMedia()
+    var images = [Int: Data]()
+    private var remainingPictures = 24 * 1024 * 1024
+
+    private mutating func addImage(_ bytes: Data, number: Int) {
+        guard number <= 250, !bytes.isEmpty, bytes.count <= remainingPictures else { return }
+        remainingPictures -= bytes.count
+        media.pictures.append(number)
+        images[number] = bytes
+    }
     var title = ""
     var author = ""
     var sections: [String] = []
@@ -38,6 +54,11 @@ struct BookText {
             book.title = xml.title
             book.author = xml.author
             book.cover = xml.cover
+            book.media.headings = xml.headings
+            book.media.tables = xml.tables
+            for (index, id) in xml.references.enumerated() {
+                if let data = xml.binaries[id] { book.addImage(data, number: index + 1) }
+            }
             try book.append(xml.text)
         case "epub":
             var archive = try EPUBArchive(data)
@@ -49,11 +70,28 @@ struct BookText {
             if let href = package.manifest[package.coverID] {
                 book.cover = try? archive.read(try resolve(href, relativeTo: opf))
             }
+            var chapters = [(BookXML, String)]()
+            var pictureCount = 0
             for id in package.spine {
                 guard let href = package.manifest[id] else { continue }
                 let path = try resolve(href, relativeTo: opf)
-                let chapter = try BookXML.read(archive.read(path), kind: .xhtml)
+                let chapter = try BookXML.read(archive.read(path), kind: .xhtml,
+                                               images: pictureCount, tables: book.media.tables.count)
+                pictureCount += chapter.references.count
+                book.media.headings += chapter.headings
+                book.media.tables += chapter.tables
+                chapters.append((chapter, path))
                 try book.append(chapter.text)
+            }
+            // Read optional images only after all chapters have passed the archive budget.
+            var number = 0
+            for (chapter, path) in chapters {
+                for src in chapter.references {
+                    number += 1
+                    if number <= 250, let bytes = try? archive.read(try resolve(src, relativeTo: path)) {
+                        book.addImage(bytes, number: number)
+                    }
+                }
             }
         default: throw BookError.unsupported
         }
@@ -82,13 +120,24 @@ private final class BookXML: NSObject, XMLParserDelegate {
     private var tags: [String] = []
     private var buffer = ""
     private var captureCover = false
+    private var binaryID: String?
+    var references = [String]()
+    var binaries = [String: Data]()
+    var tables = [[[String]]]()
+    var headings = [String]()
+    private var pictureBase = 0, tableBase = 0
+    private var row = [String]()
+    private var rows = [[String]]()
+    private var cellStart = 0
+    private var headingStart: Int?
+    private var tableDepth = 0
     private var blocks = Set(["p","div","section","h1","h2","h3","h4","h5","h6","li","v","subtitle","title","br","blockquote","tr","empty-line"])
     var title = "", author = "", text = "", packagePath = "", coverID = ""
     var cover: Data?
     var manifest: [String:String] = [:]
     var spine: [String] = []
 
-    static func read(_ data: Data, kind: Kind) throws -> BookXML {
+    static func read(_ data: Data, kind: Kind, images: Int = 0, tables: Int = 0) throws -> BookXML {
         var input = data
         // Disallow user-defined entities, including internal expansion.
         guard !data.contains(0) else { throw BookError.invalid }
@@ -106,6 +155,8 @@ private final class BookXML: NSObject, XMLParserDelegate {
         }
         let doc = BookXML()
         doc.kind = kind
+        doc.pictureBase = images
+        doc.tableBase = tables
         let parser = XMLParser(data: input)
         parser.shouldProcessNamespaces = true
         parser.shouldResolveExternalEntities = false
@@ -145,9 +196,37 @@ private final class BookXML: NSObject, XMLParserDelegate {
                let value = a.first(where: { $0.key == "href" || $0.key.hasSuffix(":href") })?.value {
                 coverID = String(value.drop(while: { $0 == "#" }))
             }
-            if tag == "binary" { captureCover = !coverID.isEmpty && a["id"] == coverID }
+            if tag == "binary", let id = a["id"] {
+                binaryID = id
+                captureCover = (!coverID.isEmpty && id == coverID) || references.contains(id)
+            }
         }
         if isContent && blocks.contains(tag) { lineBreak() }
+        guard isContent else { return }
+        if ["title", "h1", "h2", "h3", "h4", "h5", "h6"].contains(tag) {
+            headingStart = text.utf16.count
+        }
+        if ["image", "img"].contains(tag), pictureBase + references.count < 250,
+           let src = a["src"] ?? a.first(where: { $0.key == "href" || $0.key.hasSuffix(":href") })?.value {
+            references.append(String(src.drop(while: { $0 == "#" })))
+            lineBreak()
+            text += "⟦Иллюстрация \(pictureBase + references.count)⟧\n"
+        }
+        if tag == "table" {
+            tableDepth += 1
+            if tableDepth == 1 {
+                rows = []
+                lineBreak()
+                text += "⟦Таблица \(tableBase + tables.count + 1)⟧\n"
+            }
+        }
+        if tableDepth == 1 {
+            if tag == "tr" { row = [] }
+            if tag == "td" || tag == "th" {
+                if !row.isEmpty { text += "   " }
+                cellStart = text.utf16.count
+            }
+        }
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
@@ -180,10 +259,29 @@ private final class BookXML: NSObject, XMLParserDelegate {
             }
         }
         if tag == "binary" && captureCover {
-            cover = Data(base64Encoded: value, options: .ignoreUnknownCharacters)
+            if let id = binaryID, let data = Data(base64Encoded: value, options: .ignoreUnknownCharacters) {
+                if id == coverID { cover = data }
+                if references.contains(id) { binaries[id] = data }
+            }
             captureCover = false
         }
-        if isContent && blocks.contains(tag) { lineBreak() }
+        if isContent {
+            if let start = headingStart, ["title", "h1", "h2", "h3", "h4", "h5", "h6"].contains(tag) {
+                let name = (text as NSString).substring(from: start).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !name.isEmpty && name.count < 200 { headings.append(name) }
+                headingStart = nil
+            }
+            if tableDepth == 1 {
+                if (tag == "td" || tag == "th") && row.count < 100 {
+                    let cell = (text as NSString).substring(from: cellStart).trimmingCharacters(in: .whitespacesAndNewlines)
+                    row.append(String(cell.prefix(1500)))
+                }
+                if tag == "tr" && !row.isEmpty && rows.count < 1000 { rows.append(row) }
+                if tag == "table" { tables.append(rows); rows = [] }
+            }
+            if tag == "table" { tableDepth = max(0, tableDepth - 1) }
+            if blocks.contains(tag) { lineBreak() }
+        }
         tags.removeLast()
         buffer = ""
     }

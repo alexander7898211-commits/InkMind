@@ -1,0 +1,401 @@
+import SwiftUI
+import PDFKit
+import NaturalLanguage
+
+enum NavTab: String, CaseIterable, Identifiable {
+    case contents = "Главы", entities = "X-Ray", marks = "Закладки", figures = "Рисунки"
+    var id: String { rawValue }
+}
+
+private struct Place: Identifiable {
+    let id = UUID()
+    let title: String
+    let index: Int
+    var offset = 0
+}
+
+private struct ReadingIndex {
+    var sections = [String]()
+    var contents = [Place]()
+    var media = BookMedia()
+    var limited = false
+
+    static func load(_ book: Book) -> ReadingIndex {
+        var result = ReadingIndex()
+        if book.isPDF {
+            guard let doc = PDFDocument(url: book.pdf) else { return result }
+            func add(_ root: PDFOutline, depth: Int) {
+                guard depth < 16 else { return }
+                for n in 0..<root.numberOfChildren {
+                    guard result.contents.count < 6000, let node = root.child(at: n) else { return }
+                    if let page = node.destination?.page, let title = node.label {
+                        let index = doc.index(for: page)
+                        if index < book.count { result.contents.append(Place(title: title, index: index)) }
+                    }
+                    add(node, depth: depth + 1)
+                }
+            }
+            if let root = doc.outlineRoot { add(root, depth: 0) }
+            if result.contents.isEmpty {
+                result.contents = (0..<book.count).map { Place(title: "Страница \($0 + 1)", index: $0) }
+            }
+            var budget = 10_000_000
+            if doc.allowsCopying {
+                for n in 0..<book.count {
+                    guard budget > 0, !Task.isCancelled else { result.limited = true; break }
+                    let text = autoreleasepool { doc.page(at: n)?.string ?? "" }
+                    budget -= text.utf8.count
+                    result.sections.append(text)
+                }
+            }
+        } else {
+            if let bytes = try? Data(contentsOf: book.media),
+               let media = try? JSONDecoder().decode(BookMedia.self, from: bytes) { result.media = media }
+            let headings = Set(result.media.headings)
+            for i in 0..<book.count {
+                if Task.isCancelled { break }
+                let s = (try? String(contentsOf: book.section(i), encoding: .utf8)) ?? ""
+                result.sections.append(s)
+                let ns = s as NSString
+                var start = 0
+                var found = false
+                while start < ns.length {
+                    let range = ns.lineRange(for: NSRange(location: start, length: 0))
+                    let line = ns.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !line.isEmpty && line.count < 180 && (headings.contains(line) ||
+                        line.range(of: #"^(глава|часть|книга|пролог|эпилог|chapter|part)\b"#,
+                                   options: [.regularExpression, .caseInsensitive]) != nil ||
+                        (start == 0 && line.count < 65 && s.hasPrefix(line + "\n\n"))) {
+                        result.contents.append(Place(title: line, index: i, offset: start))
+                        found = true
+                    }
+                    start = NSMaxRange(range)
+                }
+                if !found { result.contents.append(Place(title: String(s.prefix(64)), index: i)) }
+            }
+        }
+        return result
+    }
+
+    func find(_ term: String, until: Int, limit: Int, exact: Bool = false) -> [Place] {
+        guard !term.isEmpty else { return [] }
+        var result = [Place]()
+        for (index, string) in sections.enumerated() where index <= until {
+            let text = string as NSString
+            let end = index == until ? min(text.length, limit) : text.length
+            var start = 0
+            while start < end && result.count < 1000 {
+                let found = text.range(of: term, options: exact ? [] : .caseInsensitive,
+                                       range: NSRange(location: start, length: end - start))
+                guard found.location != NSNotFound, found.length > 0 else { break }
+                start = NSMaxRange(found)
+                if exact {
+                    func letter(_ i: Int) -> Bool {
+                        guard i >= 0, i < text.length, let u = Unicode.Scalar(text.character(at: i)) else { return false }
+                        return CharacterSet.letters.contains(u)
+                    }
+                    if letter(found.location - 1) || letter(start) { continue }
+                }
+                let lo = max(0, found.location - 42), hi = min(end, start + 75)
+                let range = text.rangeOfComposedCharacterSequences(for: NSRange(location: lo, length: hi - lo))
+                let sentence = text.substring(with: range).replacingOccurrences(of: "\n", with: " ")
+                result.append(Place(title: (lo > 0 ? "…" : "") + sentence + (hi < end ? "…" : ""),
+                                    index: index, offset: found.location))
+            }
+        }
+        return result
+    }
+
+    struct Name: Identifiable {
+        let id: String
+        var type: String
+        var count = 0
+    }
+
+    func names(until: Int, limit: Int) -> [Name] {
+        var names = [String: Name]()
+        let ignored: Set<String> = ["Это","Когда","Что","Был","Была","Тогда","Теперь","Но","Для","Она","Они",
+            "Он","Если","Так","Глава","Ещё","Или","Как","Часть","Только","Таблица","Иллюстрация","The","And"]
+        let tagger = NLTagger(tagSchemes: [.nameType])
+        for (n, section) in sections.enumerated() where n <= until {
+            if Task.isCancelled { return [] }
+            let ns = section as NSString
+            let s = n == until ? ns.substring(to: min(limit, ns.length)) : section
+            tagger.string = s
+            let source = s as NSString
+            source.enumerateSubstrings(in: NSRange(location: 0, length: source.length),
+                                        options: [.byWords, .substringNotRequired]) { _, span, _, stop in
+                if Task.isCancelled { stop.pointee = true; return }
+                let word = source.substring(with: span)
+                guard word.count >= 3, word.count < 45, word.first?.isUppercase == true,
+                      !ignored.contains(word), let start = Range(span, in: s)?.lowerBound else { return }
+                let prior = source.substring(with: NSRange(location: max(0, span.location - 22),
+                                                          length: min(22, span.location))).lowercased()
+                let tag = tagger.tag(at: start, unit: .word, scheme: .nameType).0
+                let location = tag == .placeName || ["город ", "городе ", "озеро ", "река ", "деревне ", "из ", " в ", "море ", "улица "]
+                    .contains(where: { prior.hasSuffix($0) })
+                let type = location ? "Места" : (tag == .personalName ? "Персонажи" : "Имена")
+                var item = names[word] ?? Name(id: word, type: type)
+                if type != "Имена" { item.type = type }
+                item.count += 1
+                if names.count < 25000 || names[word] != nil { names[word] = item }
+            }
+        }
+        return Array(names.values.filter { $0.count > 1 || $0.type != "Имена" }.sorted {
+            $0.count == $1.count ? $0.id < $1.id : $0.count > $1.count
+        }.prefix(500))
+    }
+}
+
+struct BookNavigation: View {
+    let book: Book
+    let index: Int
+    let visible: NSRange
+    @ObservedObject var marks: Marks
+    @State var tab: NavTab
+    let figure: String
+    let jump: (Int, Double) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("paper") private var paper = Paper.paper
+    @AppStorage("shade") private var shade = 0.0
+    @State private var guide = ReadingIndex()
+    @State private var loaded = false
+    @State private var query = ""
+    @State private var results = [Place]()
+    @State private var page = ""
+    @State private var names = [ReadingIndex.Name]()
+    @State private var scanning = false
+    @State private var whole = false
+    @State private var selected = ""
+    @State private var editing: Annotation?
+    @State private var newest = false
+    @State private var asset: Figure?
+    @State private var expanded = false
+
+    private var last: Int { whole ? book.count : index }
+    private var limit: Int { book.isPDF ? Int.max : NSMaxRange(visible) }
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 10) {
+                Picker("Раздел", selection: $tab) {
+                    ForEach(NavTab.allCases) { Text($0.rawValue).tag($0) }
+                }.pickerStyle(.segmented).padding(.horizontal)
+                if tab == .contents || tab == .entities {
+                    HStack {
+                        Image(systemName: "magnifyingglass")
+                        TextField("Поиск по тексту", text: $query).autocorrectionDisabled()
+                        if !query.isEmpty { Button("Очистить") { query = "" } }
+                    }.padding(.horizontal, 22)
+                }
+                if !loaded && tab != .marks { Spacer(); ProgressView(); Spacer() }
+                else {
+                    List {
+                        switch tab {
+                        case .contents: contents
+                        case .entities: entities
+                        case .marks: ribbons
+                        case .figures: figures
+                        }
+                    }.listStyle(.plain).scrollContentBackground(.hidden)
+                }
+            }.background(PaperStock(paper: paper).ignoresSafeArea())
+                .navigationTitle("По книге").navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("Готово") { dismiss() } }
+        }
+        .printed(on: paper, shade: shade)
+        .sheet(item: $editing) { mark in MarkEditor(mark: mark) { marks.save($0) } }
+        .sheet(item: $asset) { item in EnlargedFigure(item: item, book: book) }
+        .task {
+            let work = Task.detached(priority: .userInitiated) { ReadingIndex.load(book) }
+            guide = await withTaskCancellationHandler(operation: { await work.value }, onCancel: { work.cancel() })
+            loaded = true
+            if !figure.isEmpty { asset = available.first { $0.id == figure } }
+        }
+        .task(id: "\(loaded)-\(whole)-\(tab.rawValue)") {
+            guard loaded, tab == .entities else { return }
+            scanning = true
+            let data = guide, end = last, stop = limit
+            let work = Task.detached { data.names(until: end, limit: stop) }
+            let list = await withTaskCancellationHandler(operation: { await work.value }, onCancel: { work.cancel() })
+            if !Task.isCancelled { names = list; scanning = false }
+        }
+        .task(id: "\(loaded)-\(whole)-\(tab.rawValue)-\(query)-\(selected)") {
+            guard loaded else { return }
+            results = []
+            let exact = query.isEmpty && tab == .entities
+            let term = exact ? selected : query
+            guard !term.isEmpty else { return }
+            try? await Task.sleep(for: .milliseconds(210))
+            guard !Task.isCancelled else { return }
+            let data = guide, end = tab == .entities ? last : book.count, stop = limit
+            let found = await Task.detached { data.find(term, until: end, limit: stop, exact: exact) }.value
+            if !Task.isCancelled { results = found }
+        }
+    }
+
+    private func open(_ place: Place) {
+        let length = guide.sections.indices.contains(place.index) ? guide.sections[place.index].utf16.count : 0
+        jump(place.index, book.isPDF ? 0 : Double(place.offset) / Double(max(1, length)))
+        dismiss()
+    }
+
+    @ViewBuilder private func links(_ items: [Place]) -> some View {
+        if items.isEmpty { Text("Совпадений нет").foregroundStyle(.secondary) }
+        ForEach(items) { place in
+            Button { open(place) } label: {
+                HStack {
+                    Text(place.title).font(.system(.body, design: .serif)).multilineTextAlignment(.leading)
+                    Spacer()
+                    Text("\(place.index + 1)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }.padding(.vertical, 6)
+            }.listRowBackground(place.index == index ? paper.print.opacity(0.06) : Color.clear)
+        }
+        if items.count == 1000 { Text("Показаны первые 1 000 совпадений.") }
+    }
+
+    @ViewBuilder private var contents: some View {
+        HStack {
+            Text(book.isPDF ? "Страница" : "Часть")
+            TextField("\(index + 1)", text: $page).keyboardType(.numberPad).frame(width: 72)
+            Text("из \(book.count)").foregroundStyle(.secondary)
+            Spacer()
+            Button("Перейти") {
+                if let p = Int(page), (1...book.count).contains(p) { jump(p - 1, 0); dismiss() }
+            }.disabled(!(1...book.count).contains(Int(page) ?? -1))
+        }
+        if guide.limited { Text("Поиск ограничен первыми 10 МБ текста PDF.") }
+        links(query.isEmpty ? guide.contents : results)
+    }
+
+    @ViewBuilder private var entities: some View {
+        Toggle("Включая непрочитанные страницы", isOn: $whole)
+        if !query.isEmpty { links(results) }
+        else if !selected.isEmpty {
+            Button("‹ Все имена и места") { selected = "" }
+            Section(selected) { links(results) }
+        } else if scanning { ProgressView() }
+        else {
+            Text("Имена и места распознаны на iPad. Возможны ошибки. Разные формы слова считаются отдельно.")
+                .font(.footnote).foregroundStyle(.secondary)
+            ForEach(["Персонажи", "Места", "Имена"], id: \.self) { kind in
+                let items = names.filter { $0.type == kind }
+                if !items.isEmpty {
+                    Section(kind) {
+                        ForEach(items) { item in
+                            Button { selected = item.id } label: {
+                                HStack { Text(item.id); Spacer(); Text("\(item.count)").monospacedDigit() }
+                            }
+                        }
+                    }
+                }
+            }
+            if names.isEmpty { Text("Пока нет имён. Попробуйте поиск по тексту.") }
+        }
+    }
+
+    @ViewBuilder private var ribbons: some View {
+        Picker("Порядок", selection: $newest) {
+            Text("По книге").tag(false)
+            Text("Сначала новые").tag(true)
+        }.pickerStyle(.segmented)
+        ForEach([true, false], id: \.self) { bookmark in
+            let group = marks.items.filter { ($0.bookmark == true) == bookmark }
+            let ordered = newest ? Array(group.reversed()) : group.sorted {
+                ($0.section, $0.range.location) < ($1.section, $1.range.location)
+            }
+            Section(bookmark ? "Закладки" : "Пометки и заметки") {
+                if group.isEmpty { Text(bookmark ? "Коснитесь ленты вверху страницы." : "Включите карандаш над текстом.") }
+                ForEach(ordered) { item in
+                    HStack {
+                        Button {
+                            open(Place(title: "", index: item.section, offset: item.range.location))
+                        } label: {
+                            HStack(alignment: .top) {
+                                Image(systemName: bookmark ? "bookmark.fill" : item.tool.symbol)
+                                    .foregroundStyle(Color(uiColor: item.pigment.color(paper == .night)))
+                                VStack(alignment: .leading, spacing: 5) {
+                                    if !item.comment.isEmpty { Text(item.comment).bold().lineLimit(2) }
+                                    Text(item.quote).font(.system(.body, design: .serif)).lineLimit(3)
+                                    Text("\(book.isPDF ? "Страница" : "Часть") \(item.section + 1)").font(.caption)
+                                }.multilineTextAlignment(.leading)
+                            }
+                        }.disabled(!loaded).buttonStyle(.borderless)
+                        Spacer()
+                        Menu {
+                            Button("Изменить") { editing = item }
+                            Button("Удалить", role: .destructive) { marks.save(item, delete: true) }
+                        } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }
+                    }
+                }
+            }
+        }
+    }
+
+    private var available: [Figure] {
+        guide.media.pictures.map { Figure(id: "Иллюстрация \($0)", number: $0) } +
+            guide.media.tables.enumerated().map { Figure(id: "Таблица \($0.offset + 1)", number: 0, rows: $0.element) }
+    }
+
+    @ViewBuilder private var figures: some View {
+        if book.isPDF { Text("Вернитесь к странице и разведите два пальца на рисунке или таблице.") }
+        else if available.isEmpty { Text("В этой копии нет сохранённых изображений или таблиц. Для старых книг повторно добавьте исходный файл.") }
+        else {
+            ForEach(available) { item in
+                Button { asset = item } label: {
+                    Label(item.id, systemImage: item.number == 0 ? "tablecells" : "photo")
+                }
+            }
+        }
+    }
+}
+
+private struct Figure: Identifiable {
+    let id: String
+    let number: Int
+    var rows = [[String]]()
+}
+
+private struct EnlargedFigure: View {
+    let item: Figure
+    let book: Book
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("paper") private var paper = Paper.paper
+    @State private var scale: CGFloat = 1
+    @GestureState private var pinch: CGFloat = 1
+
+    var body: some View {
+        let factor = max(0.5, min(5, scale * pinch))
+        VStack {
+            HStack {
+                Text(item.id).font(.system(.headline, design: .serif))
+                Spacer()
+                Button { scale = max(0.5, scale - 0.25) } label: { Image(systemName: "minus") }
+                Button("\(Int(factor * 100)) %") { scale = 1 }.monospacedDigit()
+                Button { scale = min(5, scale + 0.25) } label: { Image(systemName: "plus") }
+                Spacer()
+                Button("Готово") { dismiss() }
+            }.padding()
+            GeometryReader { geo in
+                ScrollView([.horizontal, .vertical]) {
+                    if item.number > 0, let image = UIImage(contentsOfFile: book.illustration(item.number).path) {
+                        Image(uiImage: image).resizable().scaledToFit().frame(width: geo.size.width * factor)
+                    } else {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(item.rows.indices, id: \.self) { r in
+                                HStack(alignment: .top, spacing: 0) {
+                                    ForEach(item.rows[r].indices, id: \.self) { c in
+                                        Text(item.rows[r][c]).font(.system(size: 17 * factor, design: .serif))
+                                            .padding(8 * factor).frame(width: 175 * factor, alignment: .leading)
+                                    }
+                                }.background(paper.print.opacity(r % 2 == 0 ? 0.07 : 0))
+                            }
+                        }
+                    }
+                }.simultaneousGesture(MagnifyGesture().updating($pinch) { event, state, _ in
+                    state = event.magnification
+                }.onEnded { event in scale = min(5, max(0.5, scale * event.magnification)) })
+            }
+        }.printed(on: paper)
+    }
+}

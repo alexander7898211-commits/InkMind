@@ -4,6 +4,26 @@ import CoreGraphics
 @main
 struct CoreTests {
     static func testInk() {
+        var prompt = InkPlayback(.absorb)
+        prompt.tick(200)
+        precondition(prompt.fraction == 1 && !prompt.finished)
+        for i in 1...27 { prompt.tick(200 + Double(i) / 30) }
+        precondition(prompt.fraction == 0 && !prompt.finished)
+        for i in 28...31 { prompt.tick(200 + Double(i) / 30) }
+        precondition(prompt.finished)
+        // The animation must have a first frame even if the answer was already
+        // present when the preview opened, or layout took several seconds.
+        var reveal = InkPlayback(.reveal)
+        reveal.tick(500)
+        precondition(reveal.fraction == 0)
+        reveal.tick(510)
+        precondition(reveal.fraction > 0 && reveal.fraction < 0.05)
+        for i in 1...30 { reveal.tick(510 + Double(i) / 30) }
+        precondition((0.4...0.5).contains(reveal.fraction))
+        for i in 31...73 { reveal.tick(510 + Double(i) / 30) }
+        precondition(reveal.finished && reveal.fraction == 1)
+        precondition(InkPlayback(.still).fraction == 1)
+
         let width = 72, height = 50
         var coverage = [UInt8](repeating: 0, count: width * height)
         // Two separate lines with strokes of varying weights and antialiased edges.
@@ -31,10 +51,49 @@ struct CoreTests {
             precondition(early[center] < 255 && early[center] < early[center + 2])
         }
         precondition(early == mask.stencil(at: 0.35))
+        let taller = InkMask(coverage: coverage + coverage, width: width, height: height * 2,
+                             continuing: mask, progress: 0.35)
+        let added = taller.stencil(at: 0)
+        precondition(added.prefix(early.count) == early)
+        precondition(added.suffix(early.count).allSatisfy { $0 == 255 })
+        let final = taller.stencil(at: 1)
+        precondition(final.prefix(previous.count) == previous && final.suffix(previous.count) == previous)
+        let complete = InkMask(coverage: coverage, width: width, height: height, continuing: mask, progress: 1)
+        precondition(complete.stencil(at: 0) == previous)
+    }
+
+    static func testStreaming() throws {
+        var stream = ReplyStream()
+        for item in [": OPENROUTER PROCESSING", "", "event: completion",
+                     #"data: {"choices":[{"delta":{"role":"assistant"}}]}"#,
+                     #"data: {"choices":[{"delta":{"reasoning":"internal"}}]}"#] {
+            let changed = try stream.receive(item)
+            precondition(!changed && stream.text.isEmpty)
+        }
+        try stream.receive(#"data: {"choices":[{"delta":{"content":"Знак"}}]}"#)
+        precondition(stream.text == "Знак" && !stream.finished)
+        precondition((try? stream.result()) == nil)
+        try stream.receive(#"data:{"choices":[{"delta":{"content":" моря 🌊"},"finish_reason":null}]}"#)
+        try stream.receive(#"data: {"choices":[{"delta":{},"finish_reason":"stop"}]}"#)
+        try stream.receive(#"data: {"choices":[],"usage":{"total_tokens":6}}"#)
+        let result = try stream.result()
+        precondition(result == "Знак моря 🌊")
+        try stream.receive("data: [DONE]")
+        precondition(stream.finished)
+        for message in ["data: {", #"data: {"error":{"code":502}}"#,
+                        #"data: {"choices":[{"finish_reason":"error","delta":{}}]}"#,
+                        #"data: {"choices":[{"finish_reason":"length"}]}"#] {
+            var broken = ReplyStream()
+            do { try broken.receive(message); fatalError() } catch CloudError.response {}
+        }
+        var empty = ReplyStream()
+        try empty.receive("data: [DONE]")
+        precondition((try? empty.result()) == nil)
     }
 
     @MainActor static func main() async throws {
         testInk()
+        try testStreaming()
         for ext in ["epub", "fb2"] {
             let url = URL(fileURLWithPath: "build/fixtures/Test." + ext)
             let data = try Data(contentsOf: url)
@@ -46,6 +105,30 @@ struct CoreTests {
             precondition(book.sections.last!.hasSuffix("курс."))
             precondition((try? BookText.decode(Data(data.prefix(20)), type: ext)) == nil)
         }
+        let story = """
+        <FictionBook xmlns:l="http://www.w3.org/1999/xlink"><body><section>
+        <title><p>Маяк</p></title><image l:href="#sea"/>
+        <table><tr><th>Год</th><th>Название</th></tr><tr><td>1850</td><td>Ветер</td></tr></table>
+        </section></body><binary id="sea" content-type="image/png">AAEC</binary></FictionBook>
+        """
+        let media = try BookText.decode(Data(story.utf8), type: "fb2")
+        precondition(media.media.headings == ["Маяк"])
+        precondition(media.media.tables.first?.last == ["1850", "Ветер"])
+        precondition(media.images[1] == Data([0,1,2]))
+        precondition(media.sections[0].contains("⟦Иллюстрация 1⟧"))
+        let field = [[CGPoint(x: 0, y: 50), CGPoint(x: 150, y: 53)],
+                     [CGPoint(x: 4, y: 100), CGPoint(x: 151, y: 102)],
+                     [CGPoint(x: 50, y: 0), CGPoint(x: 48, y: 150)],
+                     [CGPoint(x: 100, y: 0), CGPoint(x: 101, y: 150)]]
+        precondition(GridRules.board(field) != nil)
+        precondition(GridRules.board(Array(repeating: field[0], count: 4)) == nil)
+        let doubleWin = [1,-1,1,-1,1,-1,1,-1,1]
+        precondition(GridRules.wins(doubleWin, 1).count == 2)
+        precondition(GridRules.move(doubleWin, -1) == nil)
+        precondition(GridRules.move([1,1,0,0,-1,0,0,0,0], -1) == 2)
+        let centers = [CGPoint(x: 15,y: 15), CGPoint(x: 55,y: 55), CGPoint(x: 95,y: 95)]
+        precondition(GridRules.crossed([CGPoint(x: 100,y: 103), .zero], centers: centers, radius: 8))
+        precondition(!GridRules.crossed([.zero, centers[1]], centers: centers, radius: 8))
         let garbage = Data(repeating: 255, count: 65560)
         precondition((try? EPUBArchive(garbage)) == nil)
         let entity = Data("<!DOCTYPE x [<!ENTITY x 'test'>]><body>&x;</body>".utf8)
@@ -83,6 +166,11 @@ struct CoreTests {
             precondition(req.value(forHTTPHeaderField: "Authorization") == "Bearer mock")
             let payload = String(decoding: req.httpBody!, as: UTF8.self)
             precondition(!payload.contains("Секрет") && !payload.contains("mock"))
+            let body = try JSONSerialization.jsonObject(with: req.httpBody!) as! [String:Any]
+            precondition(body["stream"] as? Bool == true)
+            if inquiry.provider == .router {
+                precondition((body["provider"] as? [String:String])?["sort"] == "latency")
+            } else { precondition(body["provider"] == nil) }
         }
         let answer = Data(#"{"choices":[{"message":{"content":"Значение"}}]}"#.utf8)
         let parsed = try Inquiry.parse(answer, status: 200)

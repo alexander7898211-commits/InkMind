@@ -96,12 +96,16 @@ struct Inquiry {
         request.setValue("Bearer " + token, forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         let messages = [["role": "system", "content": instructions], ["role": "user", "content": content]]
-        let json: [String: Any] = ["model": model, "messages": messages, "max_tokens": detailed ? 2500 : 1600]
+        var json: [String: Any] = ["model": model, "messages": messages,
+                                   "max_tokens": detailed ? 2500 : 1600, "stream": true]
+        if provider == .router {
+            json["provider"] = ["sort": "latency"]
+        }
         request.httpBody = try JSONSerialization.data(withJSONObject: json)
         return request
     }
 
-    static func parse(_ data: Data, status: Int) throws -> String {
+    static func checkStatus(_ status: Int) throws {
         switch status {
         case 200...299: break
         case 401: throw CloudError.key
@@ -110,6 +114,10 @@ struct Inquiry {
         case 429: throw CloudError.busy(600)
         default: throw CloudError.server(status)
         }
+    }
+
+    static func parse(_ data: Data, status: Int) throws -> String {
+        try checkStatus(status)
         struct Reply: Decodable {
             struct Choice: Decodable {
                 struct Message: Decodable { let content: String? }
@@ -123,12 +131,20 @@ struct Inquiry {
         return String(text.prefix(8000))
     }
 
-    func ask(token: String) async throws -> String {
+    // Keep connections warm across selections without caching a book, cookies or credentials.
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
+    }()
+
+    func ask(token: String, onText: @MainActor (String) -> Void) async throws -> String {
         let request = try request(token: token)
-        let session = URLSession(configuration: .ephemeral, delegate: NoRedirect(), delegateQueue: nil)
-        defer { session.invalidateAndCancel() }
         do {
-            let (data, response) = try await session.data(for: request)
+            let (bytes, response) = try await Self.session.bytes(for: request)
+            defer { bytes.task.cancel() }
             guard let http = response as? HTTPURLResponse else { throw CloudError.response }
             if http.statusCode == 429 {
                 let retry = http.value(forHTTPHeaderField: "Retry-After") ?? ""
@@ -139,8 +155,80 @@ struct Inquiry {
                 let seconds = Double(retry) ?? formatter.date(from: retry)?.timeIntervalSinceNow ?? 600
                 throw CloudError.busy(max(1, seconds))
             }
-            return try Self.parse(data, status: http.statusCode)
+            try Self.checkStatus(http.statusCode)
+            if http.mimeType == "application/json" {
+                var data = Data()
+                for try await byte in bytes {
+                    guard data.count < 1_048_576 else { throw CloudError.response }
+                    data.append(byte)
+                }
+                return try Self.parse(data, status: http.statusCode)
+            }
+            var stream = ReplyStream()
+            var nextUpdate = ContinuousClock.now
+            for try await line in bytes.lines {
+                try Task.checkCancellation()
+                let changed = try stream.receive(line)
+                if stream.finished { break }
+                guard changed, ContinuousClock.now >= nextUpdate else { continue }
+                let text = stream.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !text.isEmpty {
+                    await onText(text)
+                    nextUpdate = ContinuousClock.now.advanced(by: .milliseconds(350))
+                }
+            }
+            try Task.checkCancellation()
+            return try stream.result()
         } catch is URLError { throw CloudError.offline }
+    }
+}
+
+/// Chat Completions sends one JSON delta per SSE data line, then a terminal event.
+struct ReplyStream {
+    private struct Chunk: Decodable {
+        struct Choice: Decodable {
+            struct Delta: Decodable { let content: String? }
+            let delta: Delta?
+            let finish_reason: String?
+        }
+        let choices: [Choice]?
+        let error: Failure?
+        struct Failure: Decodable {}
+    }
+
+    private(set) var text = ""
+    private(set) var finished = false
+    private var stopped = false
+    private let decoder = JSONDecoder()
+
+    @discardableResult
+    mutating func receive(_ line: String) throws -> Bool {
+        guard !finished, line.hasPrefix("data:") else { return false }
+        let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+        if payload == "[DONE]" {
+            finished = true
+            return false
+        }
+        guard !payload.isEmpty else { return false }
+        guard payload.utf8.count <= 262_144,
+              let chunk = try? decoder.decode(Chunk.self, from: Data(payload.utf8)),
+              chunk.error == nil, let choices = chunk.choices else { throw CloudError.response }
+        guard let choice = choices.first else { return false }
+        switch choice.finish_reason {
+        case "error", "content_filter", "length": throw CloudError.response
+        case "stop": stopped = true
+        default: break
+        }
+        guard let delta = choice.delta?.content, !delta.isEmpty else { return false }
+        guard text.utf8.count + delta.utf8.count <= 64_000 else { throw CloudError.response }
+        text += delta
+        return true
+    }
+
+    func result() throws -> String {
+        let result = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard (finished || stopped) && !result.isEmpty else { throw CloudError.response }
+        return String(result.prefix(8000))
     }
 }
 
