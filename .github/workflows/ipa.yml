@@ -1,6 +1,11 @@
 name: InkMind IPA
 on:
   workflow_dispatch:
+    inputs:
+      simulator:
+        description: Capture local ink sample on a fresh simulated iPad
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
@@ -47,3 +52,36 @@ jobs:
           path: build/InkMind.ipa
           retention-days: 1
           if-no-files-found: error
+      - name: Check inline ink on simulator with a local sample
+        if: inputs.simulator
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list -j devices available | python3 -c 'import json,sys; print(next(device["udid"] for os,items in json.load(sys.stdin)["devices"].items() if "iOS" in os for device in items if device["name"].startswith("iPad")))')
+          xcrun simctl boot "$device"
+          cp Tests/SimulatorCheck.swift InkMind.swiftpm/Sources/
+          xcodebuild -project InkMind.xcodeproj -target InkMind -configuration Release -sdk iphonesimulator \
+            ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO SWIFT_ACTIVE_COMPILATION_CONDITIONS=INK_CHECK \
+            CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR="$PWD/build/sim" build
+          xcrun simctl bootstatus "$device" -b
+          xcrun simctl install "$device" build/sim/InkMind.app
+          xcrun simctl launch "$device" app.inkmind.reader
+          folder=$(xcrun simctl get_app_container "$device" app.inkmind.reader data)/Documents
+          mkdir -p build/frames
+          for i in {1..50}; do
+            [ ! -e "$folder/07-answer.png" ] || break
+            sleep 1
+          done
+          cp "$folder/"*.png build/frames/
+          ls -l build/frames
+          test -s build/frames/03-absorb.png
+          test -s build/frames/05-letters.png
+          test -s build/frames/07-answer.png
+          ! cmp -s build/frames/05-letters.png build/frames/07-answer.png
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && inputs.simulator }}
+        with:
+          name: InkMind-test-frames
+          path: build/frames/*.png
+          retention-days: 1
+          if-no-files-found: warn

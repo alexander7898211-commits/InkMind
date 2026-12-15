@@ -229,7 +229,7 @@ final class ReadingSurface: UIView {
     private var needsPages = true
     private var currentID: UUID?
     private var absorbed = false
-    private var focused: Leaf?
+    private var answerLeaf: Leaf?
     private var canShow = true
     private var strokes = [(id: UUID, path: [CGPoint])]()
     private var strokeTime: TimeInterval = 0
@@ -421,8 +421,8 @@ final class ReadingSurface: UIView {
     }
 
     private func clearInk() {
-        if let focused { focused.restore() }
-        focused = nil
+        if let answerLeaf { answerLeaf.restore() }
+        answerLeaf = nil
         pdfInk.reset()
         currentID = nil
         absorbed = false
@@ -446,10 +446,10 @@ final class ReadingSurface: UIView {
             if config.book.isPDF {
                 pdfInk.prepare(pdfView, index: config.index, span: passage.range, animated: config.animated, finish: finish)
             } else {
-                focused = leaves.first { !$0.isHidden && NSIntersectionRange($0.span, passage.range) == passage.range }
-                if let focused, config.animated {
-                    focused.absorb(passage.range, finish: finish)
-                } else if focused == nil {
+                answerLeaf = leaves.first { !$0.isHidden && NSIntersectionRange($0.span, passage.range) == passage.range }
+                if let answerLeaf, config.animated {
+                    answerLeaf.absorb(passage.range, finish: finish)
+                } else if answerLeaf == nil {
                     DispatchQueue.main.async { [weak self] in
                         if self?.currentID == id { config.onRestore() }
                     }
@@ -460,7 +460,7 @@ final class ReadingSurface: UIView {
         }
         guard absorbed, let answer = config.reply else { return }
         if config.book.isPDF { pdfInk.write(answer, config: config) }
-        else { focused?.replace(passage.range, with: answer, config: config) }
+        else { answerLeaf?.replace(passage.range, with: answer, config: config) }
     }
 
     @objc private func repaint() {

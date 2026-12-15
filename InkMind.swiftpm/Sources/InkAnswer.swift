@@ -229,9 +229,9 @@ final class InkSheet: UIView {
             plate.scaleBy(x: CGFloat(w) / width, y: -CGFloat(h) / box.height)
             plate.translateBy(x: 0, y: -box.minY)
             UIGraphicsPushContext(plate)
-            layout.addTemporaryAttribute(.foregroundColor, value: UIColor.white, forCharacterRange: focus)
+            storage.addAttribute(.foregroundColor, value: UIColor.white, range: focus)
             layout.drawGlyphs(forGlyphRange: glyphs, at: origin)
-            layout.removeTemporaryAttribute(.foregroundColor, forCharacterRange: focus)
+            storage.addAttribute(.foregroundColor, value: tone, range: focus)
             UIGraphicsPopContext()
             return true
         }
@@ -244,6 +244,9 @@ final class InkSheet: UIView {
         guard let cg = UIGraphicsGetCurrentContext(), bounds.width > 0 else { return }
         cg.clear(rect)
         let fraction = playback.fraction
+        #if INK_CHECK && targetEnvironment(simulator)
+        SimulatorCheck.frame(self, phase: playback.phase, progress: fraction)
+        #endif
         _ = measure(bounds.width)
         let entire = layout.glyphRange(for: column)
         if focus.length > 0 && traitCollection.userInterfaceStyle == .dark && tone.isEqual(Self.ink) && fraction > 0 {

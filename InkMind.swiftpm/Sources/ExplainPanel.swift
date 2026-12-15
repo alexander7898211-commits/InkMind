@@ -14,6 +14,14 @@ final class AnswerSession: ObservableObject {
     private var previous = ""
     private var action: ReadingAction = .explain
 
+    #if INK_CHECK && targetEnvironment(simulator)
+    func sample(_ passage: Passage) {
+        select(passage)
+        pending = false
+        reply = "астролябия — старинный прибор. С его помощью по высоте звёзд над горизонтом определяли время и широту места"
+    }
+    #endif
+
     func select(_ passage: Passage) {
         self.passage = passage
         ask(passage.action)

@@ -111,7 +111,15 @@ struct Reader: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.62), value: game != nil)
         .printed(on: paper, shade: shade)
         .statusBarHidden(quiet)
+        #if INK_CHECK && targetEnvironment(simulator)
+        .task {
+            try? await Task.sleep(for: .seconds(1))
+            selecting = true
+            if let passage = SimulatorCheck.sample(book) { answer.sample(passage) }
+        }
+        #else
         .task(id: answer.requestID) { await answer.fetch(notes) }
+        #endif
         .sheet(isPresented: $showNotes) { NotesView(notes: notes) }
         .sheet(isPresented: $showSettings) {
             AISettings { if answer.error != nil { answer.retry() } }

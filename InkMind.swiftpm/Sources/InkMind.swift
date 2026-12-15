@@ -6,8 +6,12 @@ struct InkMindApp: App {
     @StateObject private var library = Library()
     var body: some Scene {
         WindowGroup {
+            #if INK_CHECK && targetEnvironment(simulator)
+            if let book = library.books.first { Reader(book: book) }
+            #else
             Shelf(library: library)
                 .environment(\.locale, Locale(identifier: "ru_RU"))
+            #endif
         }
     }
 }
