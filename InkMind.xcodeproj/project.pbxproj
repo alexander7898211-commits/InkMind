@@ -1,0 +1,122 @@
+// !$*UTF8*$!
+{
+    archiveVersion = 1;
+    classes = {};
+    objectVersion = 77;
+    objects = {
+        012300000000000000000001 = {
+            isa = PBXProject;
+            attributes = { LastUpgradeCheck = 1640; };
+            buildConfigurationList = 012300000000000000000009;
+            developmentRegion = ru;
+            hasScannedForEncodings = 0;
+            knownRegions = (ru, en, Base);
+            mainGroup = 012300000000000000000002;
+            minimizedProjectReferenceProxies = 1;
+            preferredProjectObjectVersion = 77;
+            productRefGroup = 012300000000000000000004;
+            projectDirPath = "";
+            projectRoot = "";
+            targets = (012300000000000000000005,);
+        };
+        012300000000000000000002 = {
+            isa = PBXGroup;
+            children = (012300000000000000000003, 012300000000000000000014, 012300000000000000000004,);
+            sourceTree = "<group>";
+        };
+        012300000000000000000003 = {
+            isa = PBXFileSystemSynchronizedRootGroup;
+            path = InkMind.swiftpm/Sources;
+            sourceTree = "<group>";
+        };
+        012300000000000000000004 = {
+            isa = PBXGroup;
+            children = (012300000000000000000006,);
+            name = Products;
+            sourceTree = "<group>";
+        };
+        012300000000000000000005 = {
+            isa = PBXNativeTarget;
+            buildConfigurationList = 012300000000000000000010;
+            buildPhases = (012300000000000000000007, 012300000000000000000008, 012300000000000000000013,);
+            buildRules = ();
+            dependencies = ();
+            fileSystemSynchronizedGroups = (012300000000000000000003,);
+            name = InkMind;
+            productName = InkMind;
+            productReference = 012300000000000000000006;
+            productType = "com.apple.product-type.application";
+        };
+        012300000000000000000006 = {
+            isa = PBXFileReference;
+            explicitFileType = wrapper.application;
+            includeInIndex = 0;
+            path = InkMind.app;
+            sourceTree = BUILT_PRODUCTS_DIR;
+        };
+        012300000000000000000007 = {
+            isa = PBXSourcesBuildPhase;
+            buildActionMask = 2147483647;
+            files = ();
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+        012300000000000000000008 = {
+            isa = PBXFrameworksBuildPhase;
+            buildActionMask = 2147483647;
+            files = ();
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+        012300000000000000000009 = {
+            isa = XCConfigurationList;
+            buildConfigurations = (012300000000000000000011,);
+            defaultConfigurationIsVisible = 0;
+            defaultConfigurationName = Release;
+        };
+        012300000000000000000010 = {
+            isa = XCConfigurationList;
+            buildConfigurations = (012300000000000000000012,);
+            defaultConfigurationIsVisible = 0;
+            defaultConfigurationName = Release;
+        };
+        012300000000000000000011 = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                CLANG_ENABLE_MODULES = YES;
+                IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+                SDKROOT = iphoneos;
+                SWIFT_VERSION = 5.0;
+                SWIFT_COMPILATION_MODE = wholemodule;
+                SWIFT_OPTIMIZATION_LEVEL = "-O";
+            };
+            name = Release;
+        };
+        012300000000000000000012 = {
+            isa = XCBuildConfiguration;
+            buildSettings = {
+                ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+                CODE_SIGN_STYLE = Automatic;
+                CURRENT_PROJECT_VERSION = 1;
+                GENERATE_INFOPLIST_FILE = YES;
+                INFOPLIST_KEY_CFBundleDisplayName = InkMind;
+                INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
+                INFOPLIST_KEY_UILaunchScreen_Generation = YES;
+                INFOPLIST_KEY_UISupportedInterfaceOrientations = "UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight";
+                MARKETING_VERSION = 0.1.0;
+                PRODUCT_BUNDLE_IDENTIFIER = app.inkmind.reader;
+                PRODUCT_NAME = InkMind;
+                SUPPORTS_MACCATALYST = NO;
+                TARGETED_DEVICE_FAMILY = 2;
+            };
+            name = Release;
+        };
+        012300000000000000000013 = {
+            isa = PBXResourcesBuildPhase;
+            buildActionMask = 2147483647;
+            files = (012300000000000000000015,);
+            runOnlyForDeploymentPostprocessing = 0;
+        };
+        012300000000000000000014 = { isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+        012300000000000000000015 = { isa = PBXBuildFile; fileRef = 012300000000000000000014; };
+    };
+    rootObject = 012300000000000000000001;
+}

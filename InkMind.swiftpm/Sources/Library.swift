@@ -1,0 +1,224 @@
+import SwiftUI
+import PDFKit
+import ImageIO
+
+struct Book: Codable, Identifiable {
+    var id = UUID()
+    var title: String
+    var author: String
+    var format: String
+    var count: Int
+    var hasCover = false
+    var lastRead: Date?
+    var isPDF: Bool { format == "PDF" }
+
+    var folder: URL {
+        URL.applicationSupportDirectory.appendingPathComponent("InkMind", isDirectory: true)
+            .appendingPathComponent(id.uuidString, isDirectory: true)
+    }
+    var pdf: URL { folder.appendingPathComponent("book.pdf") }
+    var preview: URL { folder.appendingPathComponent("cover.jpg") }
+    var notesURL: URL { folder.appendingPathComponent("notes.json") }
+    var positionKey: String { "place-" + id.uuidString }
+    var position: Double { min(Double(count), max(0, UserDefaults.standard.double(forKey: positionKey))) }
+
+    func section(_ index: Int) -> URL { folder.appendingPathComponent("\(index).txt") }
+}
+
+struct Note: Codable, Identifiable {
+    var id = UUID()
+    var key: String
+    var text: String
+    var question: String
+    var answer: String
+    var provider: String?
+    var saved = false
+    var date = Date()
+}
+
+private enum ShelfFiles {
+    static let base = URL.applicationSupportDirectory.appendingPathComponent("InkMind", isDirectory: true)
+    static let index = base.appendingPathComponent("library.json")
+    static func store<T: Encodable>(_ value: T, at url: URL) throws {
+        try JSONEncoder().encode(value).write(to: url, options: [.atomic, .completeFileProtection])
+    }
+
+    static func ingest(_ input: URL) throws -> Book {
+        let granted = input.startAccessingSecurityScopedResource()
+        defer { if granted { input.stopAccessingSecurityScopedResource() } }
+        let type = input.pathExtension.lowercased()
+        let limit = (type == "pdf" ? 150 : (type == "epub" ? 64 : 16)) * 1024 * 1024
+        if let size = try input.resourceValues(forKeys: [.fileSizeKey]).fileSize, size > limit {
+            throw BookError.tooLarge
+        }
+        var book = Book(title: String(input.deletingPathExtension().lastPathComponent.prefix(250)),
+                        author: "", format: type.uppercased(), count: 0)
+        try FileManager.default.createDirectory(at: book.folder, withIntermediateDirectories: true)
+        do {
+            if type == "pdf" {
+                try FileManager.default.copyItem(at: input, to: book.pdf)
+                guard let document = PDFDocument(url: book.pdf), !document.isLocked else { throw BookError.encrypted }
+                guard document.pageCount > 0 else { throw BookError.invalid }
+                book.count = document.pageCount
+                let info = document.documentAttributes
+                if let title = info?[PDFDocumentAttribute.titleAttribute] as? String, !title.isEmpty {
+                    book.title = String(title.prefix(250))
+                }
+                book.author = String((info?[PDFDocumentAttribute.authorAttribute] as? String ?? "").prefix(200))
+                if let jpg = document.page(at: 0)?.thumbnail(of: CGSize(width: 260, height: 360), for: .cropBox)
+                    .jpegData(compressionQuality: 0.8) {
+                    try jpg.write(to: book.preview)
+                    book.hasCover = true
+                }
+            } else {
+                let data = try Data(contentsOf: input, options: .mappedIfSafe)
+                guard data.count <= limit else { throw BookError.tooLarge }
+                let parsed = try BookText.decode(data, type: type)
+                if !parsed.title.isEmpty { book.title = parsed.title }
+                book.author = parsed.author
+                book.count = parsed.sections.count
+                for (i, section) in parsed.sections.enumerated() {
+                    try section.write(to: book.section(i), atomically: true, encoding: .utf8)
+                }
+                if let image = parsed.cover, let source = CGImageSourceCreateWithData(image as CFData, nil) {
+                    let settings = [kCGImageSourceCreateThumbnailFromImageAlways: true,
+                                    kCGImageSourceThumbnailMaxPixelSize: 480] as CFDictionary
+                    if let small = CGImageSourceCreateThumbnailAtIndex(source, 0, settings),
+                       let jpg = UIImage(cgImage: small).jpegData(compressionQuality: 0.85) {
+                        try jpg.write(to: book.preview)
+                        book.hasCover = true
+                    }
+                }
+            }
+            return book
+        } catch {
+            try? FileManager.default.removeItem(at: book.folder)
+            throw error
+        }
+    }
+
+    static func sample() throws -> Book {
+        let book = Book(title: "Смотритель приливов", author: "Рассказ для знакомства с InkMind",
+                        format: "TXT", count: 2)
+        try FileManager.default.createDirectory(at: book.folder, withIntermediateDirectories: true)
+        try """
+        Смотритель приливов
+
+        На рассвете море отступило так далеко, что из воды показалась старая мостовая. Между камнями поблёскивали лужицы. В одной из них лежала медная астролябия.
+
+        Лида нашла её на пути к маяку. Ещё вчера на этом месте рыбаки ставили сети, а сегодня можно было пройти пешком до самого острова. Только следов на мокром песке почему-то не оставалось.
+
+        Девушка протёрла стекло рукавом. На ободке тонкой вязью были выведены имена звёзд, и одна из них, самая маленькая, двигалась.
+
+        — Не опоздай к приливу, — сказал за её спиной смотритель.
+
+        Лида оглянулась. Старик стоял по щиколотку в воде, держа в руках башмаки. За его спиной, там, где утром ещё был берег, медленно поднимался туман.
+
+        — А когда он будет?
+
+        — Это уж как ты выставишь.
+        """.write(to: book.section(0), atomically: true, encoding: .utf8)
+        try """
+        Полярная звезда
+
+        Она повернула кольцо на одно деление. Туман расступился, и на мгновение Лида увидела весь залив с высоты птичьего полёта. Мостовая походила на стрелку огромных часов.
+
+        Теперь она заметила и вторую стрелку. Ту, что медленно скользила вдоль берега, задевая тенью крыши домов. На самом её острие горел огонёк маяка.
+
+        Лида положила астролябию обратно в лужицу и пошла домой. Под ногами, один за другим, проступали следы.
+
+        На следующее утро море было на месте.
+        """.write(to: book.section(1), atomically: true, encoding: .utf8)
+        return book
+    }
+}
+
+@MainActor
+final class Library: ObservableObject {
+    @Published private(set) var books: [Book] = []
+    @Published var importing = false
+    @Published var error: String?
+    private var canWrite = true
+
+    init() {
+        do {
+            if FileManager.default.fileExists(atPath: ShelfFiles.index.path) {
+                books = try JSONDecoder().decode([Book].self, from: Data(contentsOf: ShelfFiles.index))
+            } else {
+                books = [try ShelfFiles.sample()]
+                try ShelfFiles.store(books, at: ShelfFiles.index)
+            }
+        } catch {
+            canWrite = false
+            self.error = "Не удалось открыть библиотеку. Данные не перезаписаны. " + error.localizedDescription
+        }
+    }
+
+    private func replace(_ list: [Book]) throws {
+        guard canWrite else { throw BookError.missing }
+        try ShelfFiles.store(list, at: ShelfFiles.index)
+        books = list
+    }
+
+    func add(_ url: URL) async {
+        guard !importing, canWrite else { return }
+        importing = true
+        defer { importing = false }
+        do {
+            let item = try await Task.detached(priority: .userInitiated) { try ShelfFiles.ingest(url) }.value
+            do { try replace([item] + books) }
+            catch {
+                try? FileManager.default.removeItem(at: item.folder)
+                throw error
+            }
+        } catch { self.error = error.localizedDescription }
+    }
+
+    func opened(_ book: Book) {
+        var updated = book
+        updated.lastRead = Date()
+        do { try replace([updated] + books.filter { $0.id != book.id }) }
+        catch { self.error = error.localizedDescription }
+    }
+
+    func remove(_ book: Book) {
+        do {
+            try replace(books.filter { $0.id != book.id })
+            UserDefaults.standard.removeObject(forKey: book.positionKey)
+            try FileManager.default.removeItem(at: book.folder)
+        } catch { self.error = error.localizedDescription }
+    }
+}
+
+@MainActor
+final class Notebook: ObservableObject {
+    @Published private(set) var entries: [Note] = []
+    @Published var error: String?
+    private let file: URL
+    private var canWrite = true
+
+    init(book: Book) {
+        file = book.notesURL
+        guard FileManager.default.fileExists(atPath: file.path) else { return }
+        do { entries = try JSONDecoder().decode([Note].self, from: Data(contentsOf: file)) }
+        catch {
+            canWrite = false
+            self.error = "Не удалось открыть историю. Существующие записи сохранены."
+        }
+    }
+
+    func update(_ note: Note) {
+        guard canWrite else { return }
+        var list = entries
+        if let i = list.firstIndex(where: { $0.id == note.id }) { list[i] = note }
+        else { list.insert(note, at: 0) }
+        var recent = 0
+        list = list.filter { item in
+            if item.saved { return true }
+            recent += 1
+            return recent <= 150
+        }
+        do { try ShelfFiles.store(list, at: file); entries = list }
+        catch { self.error = error.localizedDescription }
+    }
+}

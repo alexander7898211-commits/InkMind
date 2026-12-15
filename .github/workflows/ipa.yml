@@ -1,0 +1,48 @@
+name: InkMind IPA
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: inkmind-device
+  cancel-in-progress: false
+jobs:
+  build:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Test import, selection and AI routing without network calls
+        run: |
+          set -euo pipefail
+          xcodebuild -version
+          python3 tools/fixtures.py
+          mkdir -p build
+          xcrun swiftc -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/{Archive,TextImport,Selection,Cloud,InkMask}.swift Tests/CoreTests.swift -o build/core-tests
+          build/core-tests
+      - name: Compile native iPad application without signing keys
+        run: |
+          set -euo pipefail
+          plutil -lint InkMind.xcodeproj/project.pbxproj
+          xcodebuild -project InkMind.xcodeproj -target InkMind -configuration Release -sdk iphoneos \
+            ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CONFIGURATION_BUILD_DIR="$PWD/build/device" build
+          app=build/device/InkMind.app
+          test -x "$app/InkMind"
+          test -s "$app/MarckScript-Regular.ttf"
+          test -s "$app/OFL.txt"
+          plutil -lint "$app/Info.plist"
+          xcrun lipo -verify_arch arm64 "$app/InkMind"
+          mkdir -p build/Payload
+          ditto "$app" build/Payload/InkMind.app
+          cd build
+          /usr/bin/zip -qry InkMind.ipa Payload
+          unzip -tq InkMind.ipa
+      - uses: actions/upload-artifact@v7
+        with:
+          name: InkMind-unsigned
+          path: build/InkMind.ipa
+          retention-days: 1
+          if-no-files-found: error
