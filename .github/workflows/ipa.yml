@@ -23,6 +23,7 @@ jobs:
           xcrun swiftc -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/{Archive,TextImport,Selection,Cloud,InkMask}.swift Tests/CoreTests.swift -o build/core-tests
           build/core-tests
       - name: Compile native iPad application without signing keys
+        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           plutil -lint InkMind.xcodeproj/project.pbxproj
