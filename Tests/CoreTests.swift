@@ -257,16 +257,23 @@ struct CoreTests {
         let host=try FamilyHost("InkMind1|192.168.10.11|\(token)|\(token)")
         precondition(host.address=="192.168.10.11")
         precondition((try? FamilyHost("InkMind1|203.0.113.1|\(token)|\(token)"))==nil)
-        let fields=["v":"2","ip":"192.168.10.42","pin":token]
+        // TXT values use unpadded Base64. Stored secrets retain their original format.
+        let record=String(token.dropLast())
+        let fields=["v":"2","ip":"192.168.10.42","pin":record]
+        for bad in ["",String(record.dropLast()),record+"?",String(repeating:"!",count:43)] {
+            precondition(NearbyLibrary(name:"test",fields:["v":"2","ip":host.address,"pin":bad])==nil)
+        }
         guard let found=NearbyLibrary(name:"InkMind",fields:fields) else{fatalError()}
+        let windowsTXT=["v":"2","ip":"192.168.10.2","pin":"//79/Pv6+fj39vX08/Lx8O/u7ezr6uno5+bl5OPi4eA"]
+        precondition(NearbyLibrary(name:"InkMind-test",fields:windowsTXT)?.pin==Data((0..<32).map{UInt8(255-$0)}))
         let migrated=try found.known(host)
         let stored=try FamilyHost(migrated.saved)
         precondition(stored.address=="192.168.10.42" && stored.pin==host.pin && stored.token==host.token)
         let other=Data(repeating:2,count:32)
-        let changed=NearbyLibrary(name:"InkMind",fields:["v":"2","ip":host.address,"pin":other.base64EncodedString()])
+        let changed=NearbyLibrary(name:"InkMind",fields:["v":"2","ip":host.address,"pin":String(other.base64EncodedString().dropLast())])
         precondition(changed != nil && (try? changed!.known(host))==nil)
         for ip in ["127.0.0.1","172.32.0.1","192.168.1.1:99","10.001.2.3","203.0.113.1","::1","10.0.0.1.example.org"] {
-            precondition(NearbyLibrary(name:"test",fields:["v":"2","ip":ip,"pin":token])==nil)
+            precondition(NearbyLibrary(name:"test",fields:["v":"2","ip":ip,"pin":record])==nil)
         }
         let check=PairCheck(pin:host.pin,salt:other)
         let digits=try check.digits(Data(repeating:3,count:32).base64EncodedString())

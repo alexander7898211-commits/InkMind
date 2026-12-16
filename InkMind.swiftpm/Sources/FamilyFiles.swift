@@ -126,7 +126,8 @@ struct NearbyLibrary:Identifiable,Equatable,Sendable {
     var id:String {pin.base64EncodedString()+"|"+address}
     init?(name:String,fields:[String:String]){
         guard fields["v"]=="2",let ip=fields["ip"],FamilyHost.local(ip),let hash=fields["pin"],
-              let pin=Data(base64Encoded:hash),pin.count==32,pin.base64EncodedString()==hash else{return nil}
+              hash.utf8.count==43,
+              let pin=Data(base64Encoded:hash+"="),pin.count==32,pin.base64EncodedString()==hash+"=" else{return nil}
         self.name=String(name.components(separatedBy:.controlCharacters).joined().prefix(60))
         address=ip;self.pin=pin
     }
