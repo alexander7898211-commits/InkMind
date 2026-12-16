@@ -40,6 +40,7 @@ struct Reader: View {
     @State private var visible = NSRange(location: 0, length: 1)
     @State private var game: DrawnBoard?
     @State private var figure = ""
+    @State private var footnote:String?
     @State private var jumpID = UUID()
     @State private var selecting = false
     @State private var tool: MarkTool?
@@ -112,7 +113,7 @@ struct Reader: View {
             }, onFigure: { title in
                 figure = title
                 navigation = .figures
-            }, turns: turns, passage: answer.error == nil ? answer.passage : nil,
+            }, onFootnote: { footnote=$0 }, turns: turns, passage: answer.error == nil ? answer.passage : nil,
             requestID: answer.requestID, reply: answer.reply, animated: animation && !reduceMotion && !voiceOver && !skip,
             script: animation && !voiceOver, onSelection: { passage in
                 warning = nil
@@ -128,16 +129,40 @@ struct Reader: View {
             }, onSize: { size, count in
                 meter.measure(size: size, columns: count, style: style)
             }, onStep: { step, sample in
+                footnote=nil
                 meter.moved(sample: sample, forward: step > 0)
                 if !reduceMotion {
                     direction = step
                     animationID = UUID()
                 }
             }, onTurn: { go(index + $0, $0 < 0 && !book.isPDF ? 0.99999 : 0) },
-            onCenter: { quiet.toggle() }, onRestore: { answer.close() })
+            onCenter: { if footnote != nil {footnote=nil} else {quiet.toggle()} }, onRestore: { answer.close() })
             .overlay {
                 if direction != 0 && !InkMode.active { PageTurn(direction: direction).id(animationID) }
             }
+            .overlay(alignment:.bottom) {if let footnote {footnotePanel(footnote)}}
+            .onChange(of:jumpID){_,_ in footnote=nil}
+            .onChange(of:tool){_,_ in footnote=nil}
+            .onChange(of:selecting){_,_ in footnote=nil}
+    }
+
+    private func footnotePanel(_ value:String)->some View {
+        VStack(alignment:.leading,spacing:4){
+            HStack{
+                Text("Сноска").font(.headline)
+                Spacer()
+                Button{footnote=nil}label:{ Image(systemName:"xmark").frame(width:44,height:44) }
+                    .accessibilityLabel("Закрыть сноску")
+            }
+            ScrollView {
+                Text(value).font(.system(size:max(17,min(24,size*0.85)),design:.serif))
+                    .textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
+            }.frame(height:min(150,CGFloat(40+value.count/55*30)))
+        }.padding(.horizontal,22).padding(.bottom,19)
+            .foregroundStyle(paper.print).background(paper.color)
+            .overlay(alignment:.top){Rectangle().fill(paper.print.opacity(0.35)).frame(height:1)}
+            .frame(maxWidth:820).padding(.horizontal,18)
+            .id(value)
     }
 
     private var reading: Bool {

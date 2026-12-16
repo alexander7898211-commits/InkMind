@@ -1,6 +1,19 @@
 import Foundation
 
+// Ranges are UTF-16 offsets into one stored section. An empty array also
+// means that the converter intentionally left this section without a title.
+struct FlowSpan: Codable {
+    var start:Int
+    var length:Int
+    var level:Int
+    var centered:Bool
+    var note:String?
+    var range:NSRange {NSRange(location:start,length:length)}
+    func fits(_ count:Int)->Bool {start>=0 && start<count && length>0 && length<=count-start}
+}
+
 struct BookMedia: Codable {
+    var flow:[Int:[FlowSpan]]?
     var headings = [String]()
     var pictures = [Int]()
     var tables = [[[String]]]()
@@ -24,11 +37,13 @@ struct BookText {
     var cover: Data?
     private var length = 0
 
-    mutating func append(_ text: String) throws {
+    mutating func append(_ text: String, layout: [FlowSpan]? = nil) throws {
         let cleaned = text.trimmingCharacters(in: .whitespacesAndNewlines)
         length += cleaned.utf8.count
         guard length <= 10_000_000, sections.count < 4000 else { throw BookError.tooLarge }
         var rest = cleaned[...]
+        var offset = text.prefix(while: { $0.isWhitespace }).utf16.count
+        var nextMark = 0
         while !rest.isEmpty {
             let prefix = rest.prefix(8000)
             var end = prefix.endIndex
@@ -37,8 +52,24 @@ struct BookText {
                 end = tail.lastIndex(of: "\n") ?? tail.lastIndex(of: " ") ?? end
             }
             let section = rest[..<end].trimmingCharacters(in: .whitespacesAndNewlines)
-            if !section.isEmpty { sections.append(section) }
-            rest = rest[end...].drop(while: { $0.isWhitespace })
+            if !section.isEmpty {
+                if let layout {
+                    var spans=[FlowSpan]()
+                    let count=section.utf16.count
+                    while nextMark<layout.count && layout[nextMark].start<offset+count {
+                        var span=layout[nextMark]
+                        span.start -= offset
+                        if span.fits(count) {spans.append(span)}
+                        nextMark+=1
+                    }
+                    if media.flow==nil {media.flow=[:]}
+                    media.flow?[sections.count]=spans
+                }
+                sections.append(section)
+            }
+            let tail=rest[end...].drop(while: { $0.isWhitespace })
+            if layout != nil {offset += rest[..<tail.startIndex].utf16.count}
+            rest=tail
         }
     }
 
@@ -84,7 +115,7 @@ struct BookText {
                 book.media.headings += chapter.headings
                 book.media.tables += chapter.tables
                 chapters.append((chapter, path))
-                try book.append(chapter.text)
+                try book.append(chapter.text,layout:chapter.flow)
             }
             // Read optional images only after all chapters have passed the archive budget.
             var number = 0
@@ -134,6 +165,23 @@ private final class BookXML: NSObject, XMLParserDelegate {
     private var rows = [[String]]()
     private var cellStart = 0
     private var headingStart: Int?
+    private var converted=false,center=false
+    private var asideID:String?, linkID:String?
+    private var asideText="", linkStart=0
+    private var spans=[FlowSpan]()
+    private var definitions=[String:String]()
+    var flow:[FlowSpan]? {
+        guard converted else{return nil}
+        var budget=10_000_000
+        return spans.compactMap { span in
+            guard let id=span.note else{return span}
+            guard let value=definitions[id], !value.isEmpty,value.utf8.count<=budget else{return nil}
+            budget-=value.utf8.count
+            var match=span
+            match.note=value
+            return match
+        }.sorted{$0.start<$1.start}
+    }
     private var tableDepth = 0
     private var blocks = Set(["p","div","section","h1","h2","h3","h4","h5","h6","li","v","subtitle","title","br","blockquote","tr","empty-line"])
     var title = "", author = "", text = "", packagePath = "", coverID = ""
@@ -205,6 +253,15 @@ private final class BookXML: NSObject, XMLParserDelegate {
                 captureCover = (!coverID.isEmpty && id == coverID) || references.contains(id)
             }
         }
+        if kind == .xhtml && tag=="body" {converted=a["data-inkmind"]=="flow1"}
+        if converted && isContent {
+            if tag=="aside",let id=a["id"],id.hasPrefix("fn-") {asideID=id;asideText=""}
+            if asideID != nil {return}
+            if tag=="a",let href=a["href"],href.hasPrefix("#fn-") {
+                linkID=String(href.dropFirst());linkStart=text.utf16.count
+            }
+            if tag=="h1" || tag=="h2" {center=a["class"]=="center"}
+        }
         if isContent && blocks.contains(tag) { lineBreak() }
         guard isContent else { return }
         if ["title", "h1", "h2", "h3", "h4", "h5", "h6"].contains(tag) {
@@ -234,6 +291,7 @@ private final class BookXML: NSObject, XMLParserDelegate {
     }
 
     func parser(_ parser: XMLParser, foundCharacters string: String) {
+        if asideID != nil {asideText+=string;return}
         if isContent {
             let trim = string.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trim.isEmpty {
@@ -252,6 +310,18 @@ private final class BookXML: NSObject, XMLParserDelegate {
 
     func parser(_ parser: XMLParser, didEndElement elementName: String, namespaceURI: String?, qualifiedName qName: String?) {
         guard let tag = tags.last else { return }
+        if let id=asideID {
+            if tag=="aside" {definitions[id]=asideText.trimmingCharacters(in:.whitespacesAndNewlines);asideID=nil;asideText=""}
+            tags.removeLast()
+            return
+        }
+        if tag=="a",let id=linkID {
+            let length=text.utf16.count-linkStart
+            if (1...6).contains(length) {
+                spans.append(FlowSpan(start:linkStart,length:length,level:0,centered:false,note:id))
+            }
+            linkID=nil
+        }
         let value = buffer.trimmingCharacters(in: .whitespacesAndNewlines)
         if kind == .metadata {
             if tag == "title", title.isEmpty { title = value }
@@ -280,6 +350,9 @@ private final class BookXML: NSObject, XMLParserDelegate {
             if let start = headingStart, ["title", "h1", "h2", "h3", "h4", "h5", "h6"].contains(tag) {
                 let name = (text as NSString).substring(from: start).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !name.isEmpty && name.count < 200 { headings.append(name) }
+                if converted && !name.isEmpty {
+                    spans.append(FlowSpan(start:start,length:name.utf16.count,level:tag=="h1" ? 1:2,centered:center))
+                }
                 headingStart = nil
             }
             if tableDepth == 1 {

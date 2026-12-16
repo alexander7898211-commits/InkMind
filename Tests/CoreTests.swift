@@ -350,6 +350,23 @@ struct CoreTests {
         benchmark()
         testInk()
         try testStreaming()
+        let flowData=try Data(contentsOf:URL(fileURLWithPath:"build/fixtures/Footnotes.epub"))
+        let flow=try BookText.decode(flowData,type:"epub")
+        let archived=try JSONEncoder().encode(flow.media)
+        let flowMedia=try JSONDecoder().decode(BookMedia.self,from:archived)
+        precondition(flow.sections.count>=2 && flowMedia.headings==["Глава 4","4.1 Маяк"])
+        var values=[String](), refs=[String]()
+        for (i,s) in flow.sections.enumerated(){
+            precondition(!s.contains("комментарий"))
+            for span in flowMedia.flow?[i] ?? [] {
+                precondition(span.fits(s.utf16.count))
+                values.append((s as NSString).substring(with:span.range))
+                if let note=span.note {refs.append(note)} else {precondition(span.centered)}
+            }
+        }
+        precondition(values==["Глава 4","1","4.1 Маяк","1"])
+        precondition(refs==["1. Первый комментарий.","1. Второй комментарий."])
+        print("EPUB heading levels, UTF-16 ranges, repeated labels and footnote split passed")
         for ext in ["epub", "fb2"] {
             let url = URL(fileURLWithPath: "build/fixtures/Test." + ext)
             let data = try Data(contentsOf: url)

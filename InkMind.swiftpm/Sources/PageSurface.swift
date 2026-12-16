@@ -74,6 +74,7 @@ struct PageSurface: UIViewRepresentable {
     var onMark: (Annotation, Bool) -> Void
     var onGame: (DrawnBoard) -> Void
     var onFigure: (String) -> Void
+    var onFootnote: (String) -> Void
     let turns: PageTurns
     let passage: Passage?
     let requestID: UUID
@@ -102,7 +103,7 @@ final class PageTurns: ObservableObject {
 /// The same zero-padding TextKit geometry is used to break pages and paint them.
 /// Offsets always refer to the unmodified UTF-16 text of this book section.
 enum Typesetter {
-    static func typeset(_ text: String, _ style: Typography) -> NSAttributedString {
+    static func typeset(_ text: String, _ style: Typography, flow:[FlowSpan]?=nil) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = style.spacing
         paragraph.paragraphSpacing = style.spacing * 0.6
@@ -112,7 +113,24 @@ enum Typesetter {
             .font: style.typeface.font(style.size), .foregroundColor: style.printColor.printed(on: style.paper), .paragraphStyle: paragraph
         ])
         let source = text as NSString
-        if let first = text.range(of: "\n\n"), text[..<first.lowerBound].count < 65,
+        if let flow {
+            for span in flow where span.fits(source.length) {
+                if let note=span.note {
+                    result.addAttributes([.font:style.typeface.font(max(11,style.size*0.68)),
+                                          .baselineOffset:style.size*0.31,
+                                          .underlineStyle:NSUnderlineStyle.single.rawValue,
+                                          NSAttributedString.Key("InkMindFootnote"):note],range:span.range)
+                } else {
+                    let title=NSMutableParagraphStyle()
+                    title.alignment=span.centered ? .center : .natural
+                    title.paragraphSpacingBefore=span.level==1 ? 18:10
+                    title.paragraphSpacing=span.level==1 ? 15:10
+                    let base=style.typeface.font(style.size*(span.level==1 ? 1.34:1.13))
+                    let font=base.fontDescriptor.withSymbolicTraits(.traitBold).map{UIFont(descriptor:$0,size:base.pointSize)} ?? base
+                    result.addAttributes([.font:font,.paragraphStyle:title],range:span.range)
+                }
+            }
+        } else if let first = text.range(of: "\n\n"), text[..<first.lowerBound].count < 65,
            !text[..<first.lowerBound].contains("\n") {
             let title = NSMutableParagraphStyle()
             title.alignment = .center
@@ -199,6 +217,19 @@ private final class Leaf: UIScrollView {
         }
     }
 
+    func footnote(at point:CGPoint)->String? {
+        var closest:String?, distance=CGFloat.infinity
+        let key=NSAttributedString.Key("InkMindFootnote")
+        source.enumerateAttribute(key,in:NSRange(location:0,length:source.length)) { value,range,_ in
+            guard let note=value as? String else{return}
+            let rect=self.selectionRect(NSRange(location:self.span.location+range.location,length:range.length))
+            guard rect.insetBy(dx:-10,dy:-7).contains(point) else{return}
+            let d=hypot(rect.midX-point.x,rect.midY-point.y)
+            if d<distance {distance=d;closest=note}
+        }
+        return closest
+    }
+
     func selectionRect(_ range: NSRange) -> CGRect {
         let local = NSRange(location: range.location - span.location, length: range.length)
         let glyphs = sheet.layout.glyphRange(forCharacterRange: local, actualCharacterRange: nil)
@@ -220,6 +251,7 @@ final class ReadingSurface: UIView {
     private let message = UILabel()
     private var config: PageSurface?
     private var section = NSAttributedString(string: "")
+    private var flow:[Int:[FlowSpan]]?
     private var spans = [NSRange]()
     private var first = 0
     private var columns = 1
@@ -287,6 +319,12 @@ final class ReadingSurface: UIView {
         guard let config else { return }
         if config.passage != nil { config.onRestore(); return }
         if !handles.isHidden && handles.point(inside:gesture.location(in:self),with:nil) { return }
+        let touch=gesture.location(in:self)
+        if !config.selecting, !config.book.isPDF,
+           let leaf=leaves.first(where:{!$0.isHidden && $0.frame.contains(touch)}),
+           let note=leaf.footnote(at:CGPoint(x:touch.x-leaf.frame.minX,y:touch.y-leaf.frame.minY)) {
+            config.onFootnote(note);return
+        }
         if let mark = marginalia.hit([gesture.location(in: self)]), [.note, .sticker, .favorite].contains(mark.tool) {
             config.onMark(mark, false)
             return
@@ -388,7 +426,13 @@ final class ReadingSurface: UIView {
                 }
                 canShow = pdfView.document?.page(at: next.index) != nil
             } else if let text = try? String(contentsOf: next.book.section(next.index), encoding: .utf8) {
-                section = Typesetter.typeset(text, next.style)
+                if config?.book.id != next.book.id {
+                    flow=nil
+                    if next.book.format=="EPUB",let data=try? Data(contentsOf:next.book.media) {
+                        flow=(try? JSONDecoder().decode(BookMedia.self,from:data))?.flow
+                    }
+                }
+                section = Typesetter.typeset(text, next.style,flow:flow?[next.index])
                 canShow = section.length > 0
             } else { canShow = false }
         }

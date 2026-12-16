@@ -73,11 +73,13 @@ final class ReadingMeter: ObservableObject {
                 var result = PageMap()
                 result.signature = key
                 var headings = Set<String>()
+                var flow:[Int:[FlowSpan]]?
                 if current.isPDF, let doc = PDFDocument(url:current.pdf) {
                     result.chapters = Chapter.outline(doc)
                 } else if let bytes = try? Data(contentsOf:current.media),
                           let media = try? JSONDecoder().decode(BookMedia.self,from:bytes) {
                     headings = Set(media.headings)
+                    flow=media.flow
                 }
                 var valid = true
                 for n in 0..<current.count {
@@ -90,7 +92,7 @@ final class ReadingMeter: ObservableObject {
                         let s = (try? String(contentsOf: current.section(n), encoding: .utf8)) ?? ""
                         if s.isEmpty { valid = false }
                         result.chapters += Chapter.scan(s,section:n,headings:headings)
-                        let text = Typesetter.typeset(s, style)
+                        let text = Typesetter.typeset(s, style,flow:flow?[n])
                         let spans = Typesetter.pages(text, size: size)
                         var ranges = [NSRange]()
                         for i in stride(from: 0, to: spans.count, by: max(1,columns)) {

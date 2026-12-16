@@ -39,3 +39,13 @@ with ZipFile(dest / "Test.xlsx", "w", ZIP_DEFLATED) as doc:
     doc.writestr("xl/worksheets/sheet1.xml", '<worksheet><sheetData><row><c r="A1" t="s"><v>0</v></c><c r="C1"><v>126</v></c></row></sheetData></worksheet>')
 with ZipFile(dest / "Test.pptx", "w", ZIP_DEFLATED) as doc:
     doc.writestr("ppt/slides/slide1.xml", '<a:p xmlns:a="urn:test"><a:r><a:t>Слайд</a:t></a:r></a:p>')
+
+# Inline EPUB 3 references and local definitions, identical to the converter.
+with ZipFile(dest / "Footnotes.epub","w",ZIP_DEFLATED) as z:
+    z.writestr("META-INF/container.xml",'<container><rootfiles><rootfile full-path="book.opf"/></rootfiles></container>')
+    z.writestr("book.opf",'<package><manifest><item id="part1" href="part1.xhtml" media-type="application/xhtml+xml"/></manifest><spine><itemref idref="part1"/></spine></package>')
+    z.writestr("part1.xhtml",'<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops"><body data-inkmind="flow1">'
+        '<h1 class="center">Глава 4</h1><p>Море 🌊 и ветер<a epub:type="noteref" href="#fn-1"><sup>1</sup></a>.</p>'
+        + '<p>По волнам и по камням. </p>'*440 +
+        '<h2 class="center">4.1 Маяк</h2><p>Линза<a epub:type="noteref" href="#fn-2"><sup>1</sup></a>.</p>'
+        '<aside id="fn-1" epub:type="footnote">1. Первый комментарий.</aside><aside id="fn-2" epub:type="footnote">1. Второй комментарий.</aside></body></html>')
