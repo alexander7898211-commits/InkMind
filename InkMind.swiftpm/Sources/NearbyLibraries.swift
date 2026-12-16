@@ -12,7 +12,9 @@ final class NearbyLibraries {
         let parameters=NWParameters.tcp
         parameters.prohibitedInterfaceTypes=[.cellular]
         let browser=NWBrowser(for:.bonjourWithTXTRecord(type:"_inkmind._tcp",domain:"local."),using:parameters)
-        browser.stateUpdateHandler={ [weak self] state in
+        // This browser is local to the search. Keep the receiver alive until
+        // cancellation, including when a temporary NearbyLibraries starts it.
+        browser.stateUpdateHandler={ [self] state in
             let failure:NWError
             switch state {
             case .failed(let error),.waiting(let error):failure=error
@@ -20,12 +22,12 @@ final class NearbyLibraries {
             }
             Task { @MainActor in
                 switch failure {
-                case .dns(-65570),.posix(.EACCES),.posix(.EPERM):self?.problem = .permission
+                case .dns(-65570),.posix(.EACCES),.posix(.EPERM):self.problem = .permission
                 default:break
                 }
             }
         }
-        browser.browseResultsChangedHandler={ [weak self] results,_ in
+        browser.browseResultsChangedHandler={ [self] results,_ in
             var unique=[String:NearbyLibrary]()
             for result in results {
                 guard case .service(let name,_,_,_)=result.endpoint,
@@ -36,9 +38,9 @@ final class NearbyLibraries {
             }
             let found=unique.values.sorted { $0.name==$1.name ? $0.address<$1.address : $0.name<$1.name }
             Task { @MainActor in
-                if self?.devices != found {
-                    self?.devices=found
-                    self?.changed=ProcessInfo.processInfo.systemUptime
+                if self.devices != found {
+                    self.devices=found
+                    self.changed=ProcessInfo.processInfo.systemUptime
                 }
             }
         }
