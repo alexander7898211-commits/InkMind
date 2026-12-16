@@ -3,9 +3,9 @@
 <plist version="1.0">
 <dict>
     <key>NSLocalNetworkUsageDescription</key>
-    <string>InkMind подключается к семейной библиотеке на вашем ПК, когда вы запускаете обмен книгами.</string>
-    <key>NSCameraUsageDescription</key>
-    <string>Камера считывает QR-код подключения к семейной библиотеке InkMind на ПК.</string>
+    <string>InkMind находит ваш ПК в домашней сети и синхронизирует книги по Wi-Fi по вашей команде.</string>
+    <key>NSBonjourServices</key>
+    <array><string>_inkmind._tcp</string></array>
     <key>NSFaceIDUsageDescription</key>
     <string>InkMind проверяет владельца при включённой защите книг и записей.</string>
     <key>NSCalendarsFullAccessUsageDescription</key>

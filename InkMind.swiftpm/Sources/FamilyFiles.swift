@@ -76,13 +76,17 @@ struct FamilyEntry: Codable, Identifiable {
 }
 
 enum FamilyError: LocalizedError {
-    case pair, offline, changed, denied, invalid, original, timedOut
+    case pair, offline, changed, denied, invalid, original, timedOut, permission, notFound, rejected, occupied
     var errorDescription:String? {
         switch self {
-        case .pair:return "Нужен QR-код из окна «Подключить iPad» на компьютере."
-        case .offline:return "Нет связи с ПК. Проверьте домашнюю сеть, доступ к локальной сети и кнопку «Включить обмен» на ПК. Если адрес изменился, отсканируйте QR-код снова."
+        case .pair:return "Связь с ПК ещё не настроена. Нажмите «Синхронизировать»."
+        case .offline:return "Нет связи с ПК. Проверьте домашнюю сеть и включите обмен в InkMind для Windows."
+        case .permission:return "Разрешите InkMind доступ к локальной сети в настройках iPad и повторите синхронизацию."
+        case .notFound:return "Компьютер не найден. Откройте InkMind 0.5.1 или новее на ПК, включите обмен и проверьте, что оба устройства в одной домашней сети."
+        case .rejected:return "Подключение не подтверждено на ПК. Повторите синхронизацию, когда будете рядом с компьютером."
+        case .occupied:return "ПК уже подтверждает другое подключение. Повторите через минуту."
         case .changed:return "Книга изменилась или передана не полностью. Повторите синхронизацию."
-        case .denied:return "ПК отклонил запрос. Проверьте код подключения и доступ к библиотеке."
+        case .denied:return "Доступ на ПК сброшен. Отключите ПК в меню и синхронизируйте заново."
         case .invalid:return "Некорректный ответ компьютера."
         case .original:return "У книги нет сохранённого оригинала. Добавьте исходный файл на ПК."
         case .timedOut:return "Время ожидания истекло. Проверьте, включён ли обмен на ПК."
@@ -94,14 +98,58 @@ struct FamilyHost {
     let address:String
     let pin:Data
     let token:String
-    init(_ qr:String) throws {
-        let parts=qr.trimmingCharacters(in:.whitespacesAndNewlines).components(separatedBy:"|")
-        guard parts.count==4,parts[0]=="InkMind1",let key=Data(base64Encoded:parts[2]),key.count==32,
-              let secret=Data(base64Encoded:parts[3]),secret.count==32 else {throw FamilyError.pair}
-        let numbers=parts[1].components(separatedBy:".").compactMap{ UInt8($0) }
-        guard numbers.count==4,numbers.map({String($0)}).joined(separator:".")==parts[1],
-              numbers[0]==10 || (numbers[0]==172 && (16...31).contains(numbers[1])) ||
-              (numbers[0]==192 && numbers[1]==168) else { throw FamilyError.pair }
-        address=parts[1];pin=key;token=parts[3]
+
+    // Keep the existing keychain format so previously paired iPads still work.
+    var saved:String {"InkMind1|\(address)|\(pin.base64EncodedString())|\(token)"}
+    init(_ stored:String) throws {
+        let parts=stored.components(separatedBy:"|")
+        guard parts.count==4,parts[0]=="InkMind1",let key=Data(base64Encoded:parts[2]) else{throw FamilyError.pair}
+        try self.init(address:parts[1],pin:key,token:parts[3])
+    }
+    init(address:String,pin:Data,token:String)throws{
+        guard Self.local(address),pin.count==32,let secret=Data(base64Encoded:token),
+              secret.count==32,secret.base64EncodedString()==token else{throw FamilyError.pair}
+        self.address=address;self.pin=pin;self.token=token
+    }
+    static func local(_ address:String)->Bool {
+        let numbers=address.components(separatedBy:".").compactMap{UInt8($0)}
+        guard numbers.count==4,numbers.map({String($0)}).joined(separator:".")==address else{return false}
+        return numbers[0]==10 || (numbers[0]==172 && (16...31).contains(numbers[1])) ||
+               (numbers[0]==192 && numbers[1]==168)
+    }
+}
+
+struct NearbyLibrary:Identifiable,Equatable,Sendable {
+    let name:String
+    let address:String
+    let pin:Data
+    var id:String {pin.base64EncodedString()+"|"+address}
+    init?(name:String,fields:[String:String]){
+        guard fields["v"]=="2",let ip=fields["ip"],FamilyHost.local(ip),let hash=fields["pin"],
+              let pin=Data(base64Encoded:hash),pin.count==32,pin.base64EncodedString()==hash else{return nil}
+        self.name=String(name.components(separatedBy:.controlCharacters).joined().prefix(60))
+        address=ip;self.pin=pin
+    }
+    func known(_ saved:FamilyHost)throws->FamilyHost {
+        guard saved.pin==pin else{throw FamilyError.denied}
+        return try FamilyHost(address:address,pin:saved.pin,token:saved.token)
+    }
+}
+
+// Commit the iPad's random contribution and the observed certificate before
+// receiving the PC's nonce. The short comparison is never an access token.
+struct PairCheck {
+    let pin:Data
+    let salt:Data
+    init(pin:Data, salt:Data?=nil){
+        self.pin=pin
+        self.salt=salt ?? SymmetricKey(size:.bits256).withUnsafeBytes{Data($0)}
+    }
+    private var seed:Data {Data("InkMind2".utf8)+pin+salt}
+    var commitment:String {Data(SHA256.hash(data:seed)).base64EncodedString()}
+    func digits(_ challenge:String)throws->String{
+        guard let nonce=Data(base64Encoded:challenge),nonce.count==32 else{throw FamilyError.invalid}
+        let code=SHA256.hash(data:seed+nonce).prefix(4).reduce(0){$0*256+Int($1)}%1_000_000
+        return String(format:"%06d",code)
     }
 }

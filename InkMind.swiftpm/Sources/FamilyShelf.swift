@@ -1,11 +1,10 @@
 import SwiftUI
-import VisionKit
-import AVFoundation
 import QuickLook
 
 struct FamilyTarget:Identifiable {
     let id=UUID()
     var book:Book?
+    var start=false
 }
 
 @MainActor private final class FamilyModel:ObservableObject {
@@ -23,6 +22,9 @@ struct FamilyTarget:Identifiable {
     @Published private(set) var address=""
     var entries:[FamilyEntry] {cache.entries}
     var last:Date? {cache.date}
+    @Published private(set) var choices=[NearbyLibrary]()
+    @Published private(set) var digits=""
+    @Published private(set) var waiting=false
     private var work:Task<Void,Never>?
     init(){
         if let data=UserDefaults.standard.data(forKey:key),let saved=try? JSONDecoder().decode(Cache.self,from:data) {cache=saved}
@@ -38,7 +40,7 @@ struct FamilyTarget:Identifiable {
     func forget(){
         do {
             try Vault.clearAccount(account)
-            address="";cache=Cache();persist();status="Связь отключена. Скачанные книги остались на iPad."
+            address="";choices=[];cache=Cache();persist();status="Связь отключена. Скачанные книги остались на iPad."
         } catch {status=error.localizedDescription}
     }
     private func credentials()throws->FamilyHost {
@@ -49,23 +51,75 @@ struct FamilyTarget:Identifiable {
         guard !busy else{return}
         busy=true
         work=Task {
-            defer {busy=false;work=nil}
+            defer {busy=false;work=nil;digits="";waiting=false}
             do {try await action()}
-            catch is CancellationError {status="Остановлено. Полученные книги сохранены."}
-            catch {status=error.localizedDescription}
+            catch {status=Task.isCancelled ? "Остановлено. Полученные книги сохранены." : error.localizedDescription}
         }
     }
     func cancel(){work?.cancel()}
-    func refresh(_ library:Library,all:Bool,code:String?=nil) {
+    func trust(){waiting=false}
+
+    private func authorize(_ device:NearbyLibrary) async throws->FamilyHost {
+        status="Подключаюсь к \(device.name)…"
+        let host=try await FamilyLink(device).pair(device){[weak self] value in
+            self?.digits=value
+            self?.status="На ПК сравните цифры и разрешите подключение в InkMind. Вводить их не нужно."
+        }
+        try Task.checkCancellation()
+        // Don't accept files from an arbitrary service merely because it
+        // advertised itself on the same Wi-Fi and returned a token.
+        status="Подтвердите, что вы видели это число на своём ПК и разрешили подключение."
+        waiting=true
+        defer{waiting=false;digits=""}
+        let deadline=ProcessInfo.processInfo.systemUptime+75
+        while waiting {
+            if ProcessInfo.processInfo.systemUptime>deadline {throw FamilyError.timedOut}
+            try await Task.sleep(for:.milliseconds(120))
+        }
+        try Task.checkCancellation()
+        return host
+    }
+    private func connect(_ selected:NearbyLibrary?) async throws->(FamilyHost,[FamilyEntry])? {
+        let saved=try Vault.readAccount(account).map {try FamilyHost($0)}
+        if let saved {
+            // Ignore every advertisement except those for our paired PC.
+            // Recheck the TLS pin before sending the key on any address.
+            let devices: [NearbyLibrary]
+            do { devices=try await NearbyLibraries().find(pin:saved.pin) }
+            catch FamilyError.permission {devices=[]}
+            var hosts=try devices.prefix(3).map{try $0.known(saved)}
+            if !hosts.contains(where:{$0.address==saved.address}) {hosts.append(saved)}
+            for host in hosts {
+                try Task.checkCancellation()
+                status="Проверяю связь с семейной полкой…"
+                do {return (host,try await FamilyLink(host).list())}
+                catch FamilyError.offline {continue}
+            }
+            throw FamilyError.offline
+        }
+        let device:NearbyLibrary
+        if let selected { device=selected }
+        else {
+            let found=try await NearbyLibraries().find(pin:nil)
+            guard let first=found.first else{throw FamilyError.notFound}
+            guard found.count==1 else {
+                choices=found;status="Выберите свой компьютер";return nil
+            }
+            device=first
+        }
+        let host=try await authorize(device)
+        status="Загружаю список книг…"
+        return (host,try await FamilyLink(host).list())
+    }
+    func refresh(_ library:Library,all:Bool,device:NearbyLibrary?=nil) {
         run { [self] in
-            status="Подключаюсь к компьютеру…"
-            let host:FamilyHost
-            if let code {host=try FamilyHost(code)} else {host=try credentials()}
-            let list=try await FamilyLink(host).list()
+            choices=[]
+            status="Ищу InkMind в домашней сети…"
+            guard let (host,list)=try await connect(device) else{return}
             try Task.checkCancellation()
-            if let code { try Vault.saveAccount(code,for:account) }
+            if address != host.address || cache.pin != host.pin {try Vault.saveAccount(host.saved,for:account)}
             address=host.address
-            if cache.pin != host.pin { cache=Cache();cache.pin=host.pin }
+            if cache.pin != host.pin {cache=Cache();cache.pin=host.pin}
             let sources=library.books.map(\.familySource)
             let ids=Set(sources.map(\.id))
             var known=cache.local.filter{ids.contains($0.value)}
@@ -131,13 +185,13 @@ struct FamilyShelf:View {
     @AppStorage("family.fetchAll") private var all=true
     @AppStorage("paper") private var paper=Paper.paper
     @Environment(\.dismiss) private var dismiss
-    @State private var pairing=false
+    var start=false
+    @State private var started=false
     @State private var picker=false
     @State private var reading:Book?
     @State private var quick:URL?
     @State private var search=""
     @State private var disconnect=false
-    @State private var scan=""
     var body:some View {
         NavigationStack {
             ScrollView {
@@ -145,11 +199,35 @@ struct FamilyShelf:View {
                     if model.address.isEmpty {
                         Image(systemName:"desktopcomputer").font(.system(size:44,weight:.light)).padding(.top,30)
                         Text("Одна полка на двоих").font(.system(.largeTitle,design:.serif))
-                        Text("Откройте InkMind на ПК в той же домашней сети. Включите обмен и нажмите «Подключить iPad». Отсканируйте код на каждом планшете.")
-                        Button{pairing=true}label:{Label("Сканировать QR-код",systemImage:"qrcode.viewfinder")}.buttonStyle(.borderedProminent)
-                    } else {controls}
+                        Text("Включите обмен в InkMind на компьютере. Подключите iPad к той же домашней сети. При первой встрече сверьте цифры на двух экранах.")
+                    }
+                    controls
+                    ForEach(model.choices) { pc in
+                        Button {model.refresh(library,all:all,device:pc)} label:{
+                            HStack {
+                                InkGlyph("desktopcomputer")
+                                Text(pc.name)
+                                Spacer()
+                                Text(pc.address).monospacedDigit().foregroundStyle(.secondary)
+                                InkGlyph("chevron.right")
+                            }.padding(16).background(paper.print.opacity(0.06),in:RoundedRectangle(cornerRadius:10))
+                        }.buttonStyle(.plain).disabled(model.busy || library.importing)
+                    }
+                    if !model.digits.isEmpty {
+                        Text(model.digits).font(.system(size:43,weight:.medium,design:.monospaced)).tracking(8)
+                            .frame(maxWidth:.infinity).padding(.vertical,22)
+                            .background(paper.print.opacity(0.055),in:RoundedRectangle(cornerRadius:10))
+                            .accessibilityLabel(model.digits.map{String($0)}.joined(separator:" "))
+                    }
                     if !model.status.isEmpty { Text(model.status).font(.callout).textSelection(.enabled) }
-                    if model.busy {HStack{ProgressView();Spacer();Button("Остановить"){model.cancel()}}}
+                    if model.busy {
+                        HStack{
+                            if model.waiting {Button("Цифры совпали · Доверять ПК"){model.trust()}.buttonStyle(.borderedProminent)}
+                            else {ProgressView()}
+                            Spacer()
+                            Button(model.waiting ? "Отклонить":"Остановить"){model.cancel()}
+                        }
+                    }
                     if let selected,!model.address.isEmpty {confirmation(selected)}
                     Hairline()
                     Text("Общими становятся только оригиналы книг. У каждого своё место чтения, закладки, рисунки и история ИИ. Скачанные книги доступны без ПК.").font(.footnote).foregroundStyle(.secondary)
@@ -159,32 +237,36 @@ struct FamilyShelf:View {
                 .toolbar{
                     ToolbarItem(placement:.cancellationAction){Button("Книги"){dismiss()}.disabled(model.busy)}
                     ToolbarItem(placement:.primaryAction){
-                        Menu{
-                            Button("Сканировать код ПК"){pairing=true}
-                            if !model.address.isEmpty {Button("Отключить ПК",role:.destructive){disconnect=true}}
-                        }label:{Image(systemName:"ellipsis.circle")}.disabled(model.busy)
+                        if !model.address.isEmpty {
+                            Button("Отключить ПК",role:.destructive){disconnect=true}.disabled(model.busy)
+                        }
                     }
                 }
         }.printed(on:paper)
             .confirmationDialog("Отключить этот ПК? Книги останутся на iPad.",isPresented:$disconnect,titleVisibility:.visible){ Button("Отключить",role:.destructive){model.forget()} }
             .fullScreenCover(item:$reading){book in Reader(book:book)}
             .quickLookPreview($quick)
-            .sheet(isPresented:$pairing,onDismiss:{
-                if !scan.isEmpty {let code=scan;scan="";model.refresh(library,all:false,code:code)}
-            }){ FamilyScan{code in scan=code;pairing=false} }
+            .onAppear {
+                if start && !started {
+                    started=true
+                    if !library.importing {model.refresh(library,all:all)}
+                }
+            }
+            .onDisappear {model.cancel()}
+            .interactiveDismissDisabled(model.busy)
             .sheet(isPresented:$picker){bookPicker}
     }
     private var controls:some View {
         VStack(alignment:.leading,spacing:14){
-            HStack{
+            if !model.address.isEmpty {HStack{
                 Label(model.address,systemImage:"desktopcomputer")
                 Spacer()
                 if let time=model.last {Text(time,format:.dateTime.day().month().hour().minute()).foregroundStyle(.secondary)}
-            }.font(.subheadline)
+            }.font(.subheadline)}
             Toggle("Скачивать новые книги при синхронизации",isOn:$all)
             HStack{
                 Button{model.refresh(library,all:all)}label:{Label("Синхронизировать",systemImage:"arrow.triangle.2.circlepath")}.buttonStyle(.borderedProminent)
-                Button{picker=true}label:{Label("Добавить на ПК",systemImage:"plus")}.buttonStyle(.bordered)
+                if !model.address.isEmpty {Button{picker=true}label:{Label("Добавить на ПК",systemImage:"plus")}.buttonStyle(.bordered)}
             }
         }.disabled(model.busy || library.importing)
     }
@@ -238,59 +320,4 @@ struct FamilyShelf:View {
         if book.previewOnly {quick=book.original}
         else {library.opened(book);reading=book}
     }
-}
-
-private struct FamilyScan:View {
-    let receive:(String)->Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var camera=false
-    @State private var pasted=""
-    @State private var issue=""
-    var body:some View{
-        NavigationStack{
-            VStack(spacing:18){
-                if camera && DataScannerViewController.isSupported && DataScannerViewController.isAvailable {
-                    FamilyCamera(receive:receive).clipShape(RoundedRectangle(cornerRadius:16))
-                }else{Image(systemName:"qrcode").font(.largeTitle)}
-                Text("Наведите камеру на код в InkMind для Windows. Код даёт доступ к общей полке, не пересылайте его посторонним.").font(.footnote)
-                SecureField("Или вставьте код подключения",text:$pasted).textFieldStyle(.roundedBorder).textInputAutocapitalization(.never).autocorrectionDisabled()
-                if !issue.isEmpty {Text(issue)}
-                Button("Подключиться по вставленному коду"){
-                    if (try? FamilyHost(pasted)) != nil {receive(pasted)}
-                    else {issue=FamilyError.pair.localizedDescription}
-                }.disabled(pasted.isEmpty)
-            }.task {
-                if Bundle.main.object(forInfoDictionaryKey:"NSCameraUsageDescription") != nil {
-                    camera=await AVCaptureDevice.requestAccess(for:.video)
-                    if !camera {issue="Разрешите доступ к камере в настройках iPad."}
-                }
-            }.padding(24).navigationTitle("Подключение к ПК").navigationBarTitleDisplayMode(.inline)
-                .toolbar{Button("Отмена"){dismiss()}}
-        }
-    }
-}
-private struct FamilyCamera:UIViewControllerRepresentable {
-    let receive:(String)->Void
-    final class Scanner:NSObject,DataScannerViewControllerDelegate {
-        let receive:(String)->Void
-        var sent=false
-        init(_ value:@escaping(String)->Void){receive=value}
-        func dataScanner(_ scanner:DataScannerViewController,didAdd addedItems:[RecognizedItem],allItems:[RecognizedItem]){
-            guard !sent else{return}
-            for item in addedItems {
-                if case .barcode(let code)=item,let raw=code.payloadStringValue,(try? FamilyHost(raw)) != nil {
-                    sent=true;scanner.stopScanning();receive(raw);return
-                }
-            }
-        }
-    }
-    func makeCoordinator()->Scanner {Scanner(receive)}
-    func makeUIViewController(context:Context)->DataScannerViewController{
-        let scanner=DataScannerViewController(recognizedDataTypes:[.barcode(symbologies:[.qr])],qualityLevel:.balanced,recognizesMultipleItems:false,isHighlightingEnabled:true)
-        scanner.delegate=context.coordinator
-        DispatchQueue.main.async{try? scanner.startScanning()}
-        return scanner
-    }
-    func updateUIViewController(_ controller:DataScannerViewController,context:Context){}
-    static func dismantleUIViewController(_ controller:DataScannerViewController,coordinator:Scanner){controller.stopScanning()}
 }

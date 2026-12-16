@@ -24,7 +24,7 @@ struct ExchangePage:View {
                 if !status.isEmpty {Section {Text(status).textSelection(.enabled)}}
                 Section("Семейная полка"){
                     Button{family=true}label:{Label("Общая библиотека на ПК",systemImage:"person.2")}
-                    Text("По домашней сети передаются только выбранные оригиналы книг. У каждого свои заметки, закладки и место чтения.").font(.footnote)
+                    Text("Нажмите «Синхронизировать», чтобы найти InkMind на ПК по Wi-Fi. Передаются только оригиналы книг. У каждого свои заметки, закладки и место чтения.").font(.footnote)
                 }
                 Section("Файлы и облачные диски"){
                     Button("Добавить книги и документы"){pick("books")}

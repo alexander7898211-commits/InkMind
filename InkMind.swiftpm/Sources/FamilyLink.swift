@@ -3,17 +3,21 @@ import CryptoKit
 import Network
 import Security
 
-// One TLS connection per operation. The QR code pins the certificate of
-// the selected PC, so changing a router address cannot expose the key.
+// A saved token can only be sent over TLS to the previously trusted certificate.
 final class FamilyLink: @unchecked Sendable {
     private let connection:NWConnection
     private let token:String
     private let queue=DispatchQueue(label:"InkMind.family.link")
     private let timeout:DispatchSourceTimer
 
-    init(_ host:FamilyHost) {
+    convenience init(_ host:FamilyHost) {
+        self.init(address:host.address,pin:host.pin,token:host.token)
+    }
+    convenience init(_ found:NearbyLibrary){
+        self.init(address:found.address,pin:found.pin,token:"")
+    }
+    private init(address:String,pin:Data,token:String) {
         let options=NWProtocolTLS.Options()
-        let pin=host.pin
         sec_protocol_options_set_min_tls_protocol_version(options.securityProtocolOptions,.TLSv12)
         sec_protocol_options_set_verify_block(options.securityProtocolOptions,{ _,trust,finish in
             let reference=sec_trust_copy_ref(trust).takeRetainedValue()
@@ -24,17 +28,18 @@ final class FamilyLink: @unchecked Sendable {
         },queue)
         let parameters=NWParameters(tls:options,tcp:NWProtocolTCP.Options())
         parameters.prohibitedInterfaceTypes=[.cellular]
-        connection=NWConnection(host:NWEndpoint.Host(host.address),port:43821,using:parameters)
-        token=host.token
+        connection=NWConnection(host:NWEndpoint.Host(address),port:43821,using:parameters)
+        self.token=token
         timeout=DispatchSource.makeTimerSource(queue:queue)
         timeout.setEventHandler { [weak self] in self?.connection.cancel() }
         timeout.schedule(deadline:.now()+20);timeout.resume()
         connection.start(queue:queue)
     }
+    private func abort(){connection.cancel()}
     private func close(){timeout.cancel();connection.cancel()}
-    private func send(_ bytes:Data) async throws {
+    private func send(_ bytes:Data,limit:Int=30) async throws {
         try Task.checkCancellation()
-        timeout.schedule(deadline:.now()+30)
+        timeout.schedule(deadline:.now()+Double(limit))
         try await withCheckedThrowingContinuation { (continuation:CheckedContinuation<Void,Error>) in
             connection.send(content:bytes,completion:.contentProcessed{ error in
                 if error != nil {continuation.resume(throwing:FamilyError.offline)}
@@ -42,11 +47,11 @@ final class FamilyLink: @unchecked Sendable {
             })
         }
     }
-    private func read(_ length:Int) async throws -> Data {
+    private func read(_ length:Int,limit:Int=30) async throws -> Data {
         var result=Data()
         while result.count<length {
             try Task.checkCancellation()
-            timeout.schedule(deadline:.now()+30)
+            timeout.schedule(deadline:.now()+Double(limit))
             let n=min(128*1024,length-result.count)
             let bytes:Data = try await withCheckedThrowingContinuation { continuation in
                 connection.receive(minimumIncompleteLength:1,maximumLength:n){ data,_,_,_ in
@@ -59,30 +64,62 @@ final class FamilyLink: @unchecked Sendable {
         return result
     }
 
-    private struct Header:Encodable { let key:String;let action:String;let book:FamilyEntry? }
-    private struct Response:Decodable { let ok:Bool;let books:[FamilyEntry]?;let ready:Bool? }
-    private func request(_ action:String,_ book:FamilyEntry?=nil) async throws -> Response {
-        let json=try JSONEncoder().encode(Header(key:token,action:action,book:book))
+    private struct Header:Encodable {
+        let key:String
+        let action:String
+        let book:FamilyEntry?
+        var proof:String?
+    }
+    private struct Response:Decodable {
+        let ok:Bool
+        let books:[FamilyEntry]?
+        let ready:Bool?
+        let challenge:String?
+        let access:String?
+        let reason:String?
+    }
+    private func request(_ action:String,_ book:FamilyEntry?=nil,proof:String?=nil,limit:Int=30) async throws -> Response {
+        let json=try JSONEncoder().encode(Header(key:token,action:action,book:book,proof:proof))
         var size=UInt32(json.count).bigEndian
         let header=withUnsafeBytes(of:&size){ Data($0) }
-        try await send(header+json)
-        return try await response()
+        try await send(header+json,limit:limit)
+        return try await response(limit:limit,maximum:action=="list" ? 4_194_304:4096,pairing:proof != nil)
     }
-    private func response() async throws -> Response {
-        let head=try await read(4)
-        let size=head.reduce(0){$0*256+Int($1)}
-        guard (1...4_194_304).contains(size) else{throw FamilyError.invalid}
-        let reply=try JSONDecoder().decode(Response.self,from:try await read(size))
-        guard reply.ok else{throw FamilyError.denied}
+    private func response(limit:Int=30,maximum:Int=4096,pairing:Bool=false) async throws->Response {
+        let head=try await read(4,limit:limit)
+        let length=head.reduce(0){$0*256+Int($1)}
+        guard length>0,length <= maximum else{throw FamilyError.invalid}
+        let reply=try JSONDecoder().decode(Response.self,from:try await read(length,limit:limit))
+        guard reply.ok else{
+            if reply.reason=="busy" {throw FamilyError.occupied}
+            if pairing {throw FamilyError.rejected}
+            throw FamilyError.denied
+        }
         return reply
     }
-
+    func pair(_ device:NearbyLibrary,show:@escaping @MainActor (String)->Void) async throws->FamilyHost {
+        defer{close()}
+        return try await withTaskCancellationHandler(operation:{
+            let check=PairCheck(pin:device.pin)
+            let first=try await request("pair",proof:check.commitment,limit:8)
+            guard let challenge=first.challenge else{throw FamilyError.invalid}
+            let digits=try check.digits(challenge)
+            try Task.checkCancellation()
+            await show(digits)
+            let reply=try await request("confirm",proof:check.salt.base64EncodedString(),limit:68)
+            try Task.checkCancellation()
+            guard let access=reply.access else{throw FamilyError.invalid}
+            return try FamilyHost(address:device.address,pin:device.pin,token:access)
+        },onCancel:{self.abort()})
+    }
     func list() async throws -> [FamilyEntry] {
         defer{close()}
-        let reply=try await request("list")
-        guard let books=reply.books,books.count<=10000,books.allSatisfy(\.valid) else{throw FamilyError.invalid}
-        var seen=Set<String>()
-        return books.filter{seen.insert($0.id).inserted}
+        return try await withTaskCancellationHandler(operation:{
+            let reply=try await request("list",limit:12)
+            guard let books=reply.books,books.count<=10000,books.allSatisfy(\.valid) else{throw FamilyError.invalid}
+            var seen=Set<String>()
+            return books.filter{seen.insert($0.id).inserted}
+        },onCancel:{self.abort()})
     }
 
     func download(_ book:FamilyEntry,to dir:URL) async throws -> URL {

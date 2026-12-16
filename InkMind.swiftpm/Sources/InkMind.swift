@@ -117,7 +117,9 @@ struct Shelf: View {
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     Button {shelfStyle=true} label:{Label("Вид полки",systemImage:"square.grid.2x2")}
                         .popover(isPresented:$shelfStyle) { shelfOptions }
-                    Button {family=FamilyTarget()} label:{Label("Семейная полка",systemImage:"person.2")}
+                    Button {family=FamilyTarget(start:true)} label:{
+                        Label("Синхронизировать",systemImage:"arrow.triangle.2.circlepath").labelStyle(.titleAndIcon)
+                    }.disabled(library.importing)
                     Menu {
                         Toggle("Избранное",isOn:$starred)
                         Picker("Папка",selection:$folder) {
@@ -148,7 +150,7 @@ struct Shelf: View {
             Button("Отмена",role:.cancel){}
         } message:{Text("Зажмите книгу и выберите «Переместить в папку».")}
         .quickLookPreview($quick)
-        .fullScreenCover(item:$family){target in FamilyShelf(library:library,selected:target.book)}
+        .fullScreenCover(item:$family){target in FamilyShelf(library:library,selected:target.book,start:target.start)}
         .sheet(item:$converting) { book in ConvertPad(book:book) }
         .sheet(item:$details) { book in BookDetails(book:book,save:library.updateDetails) }
         .sheet(isPresented: $settings) { AISettings() }
