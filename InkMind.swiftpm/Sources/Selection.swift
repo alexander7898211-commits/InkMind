@@ -16,12 +16,14 @@ struct Passage: Identifiable {
 
 enum ReadingAction: String, CaseIterable {
     case explain = "Объяснить"
+    case meaning = "Значение"
     case simplify = "Проще"
     case summarize = "Суть"
     case translate = "Перевод"
 
     var prompt: String {
         switch self {
+        case .meaning: return "Дай словарное значение слова или устойчивого выражения. Если значений несколько, перечисли основные и дай короткий пример."
         case .explain: return "Дай определение в этом контексте. Если это имя, поясни роль по фрагменту."
         case .simplify: return "Объясни смысл выделенного простыми словами."
         case .summarize: return "Кратко перескажи только выделенное, сохрани основную мысль."

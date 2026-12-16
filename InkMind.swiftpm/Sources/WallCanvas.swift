@@ -204,7 +204,7 @@ final class HangingWall:UIView {
         let size=CGSize(width:272,height:book ? 400:185)
         let fmt=UIGraphicsImageRendererFormat();fmt.scale=1.6
         let source = books.first { $0.id == item.bookID }
-        let image = (book ? source?.preview : item.imageURL).flatMap { small($0) }
+        let image = (book ? source?.displayCover : item.imageURL).flatMap { small($0) }
         return UIGraphicsImageRenderer(size:size,format:fmt).image { context in
             let cg=context.cgContext, rect=CGRect(origin:.zero,size:size)
             let colors=[0x213D46,0x842C30,0x9A6631,0x344335,0x39314A]

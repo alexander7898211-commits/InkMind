@@ -281,7 +281,12 @@ struct CoreTests {
         scene.remove(x.id);precondition(scene.threads.isEmpty && scene.items.count==1)
         let pad=PadFile(title:"Тетрадь",pages:[PadPage(style:.week,text:"Задача")],section:3,anchor:42)
         precondition(pad.follows(PageAddress(section:3,range:NSRange(location:32,length:15),length:100),pdf:false))
+        var bound = pad
+        bound.coverFinish=2;bound.coverSeal="leaf";bound.elastic=false
+        let roundTrip=try JSONDecoder().decode(PadFile.self,from:JSONEncoder().encode(bound))
+        precondition(roundTrip.coverFinish==2 && roundTrip.coverSeal=="leaf" && roundTrip.elastic==false)
         let decoded=try JSONDecoder().decode(PadFile.self,from:JSONEncoder().encode(pad))
+        precondition(decoded.coverFinish==nil && decoded.elastic==nil)
         precondition(decoded.bodyText=="Задача" && PadSync.valid(decoded))
         precondition(PadSync.choose("a","b","c") == .conflict)
         precondition(PadSync.choose("a","b","a") == .download)
@@ -383,6 +388,16 @@ struct CoreTests {
             Inquiry(provider: $0, model: $0.defaultModel, passage: result, question: "Значение", previous: "", detailed: false)
         }
         precondition(Set(candidates.map(\.key)).count == 3)
+        let standalonePassage = Passage(range:result.range,text:"Термин",context:"PRIVATE-CONTEXT",action:.meaning)
+        var isolated = Inquiry(provider:.router,model:"mock",passage:standalonePassage,
+                               question:ReadingAction.meaning.prompt,previous:"PRIVATE-HISTORY",detailed:false,standalone:true)
+        let dictionary = try isolated.request(token:"mock")
+        let contents = String(decoding:dictionary.httpBody ?? Data(),as:UTF8.self)
+        precondition(contents.contains("Термин") && !contents.contains("PRIVATE-"))
+        let isolatedKey=isolated.key
+        isolated.standalone=false
+        let withContext = try isolated.request(token:"mock")
+        precondition(isolated.key != isolatedKey && String(decoding:withContext.httpBody ?? Data(),as:UTF8.self).contains("PRIVATE-CONTEXT"))
         for inquiry in candidates {
             let req = try inquiry.request(token: "mock")
             precondition(req.url?.scheme == "https" && req.httpMethod == "POST")

@@ -7,7 +7,7 @@ private struct DayEntry: Identifiable, Codable {
     var text = ""
     var task = false
     var done = false
-    var color = Pigment.indigo
+    var color: Pigment = InkMode.active ? .graphite : .indigo
     var drawing: UUID?
 }
 
@@ -93,14 +93,11 @@ struct CalendarPage: View {
     var body: some View {
         NavigationStack {
             GeometryReader { geo in
-                ScrollView {
-                    if geo.size.width > 930 {
-                        HStack(alignment:.top,spacing:27) {
-                            month.frame(width:geo.size.width * 0.50)
-                            agenda
-                        }.padding(24)
-                    } else {
-                        VStack(alignment:.leading,spacing:22) { month; Hairline(); agenda }.padding(22)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        month.padding(.horizontal,18).padding(.bottom,25)
+                    }.onChange(of:key) { _,_ in
+                        DispatchQueue.main.async { proxy.scrollTo("week-"+key,anchor:.top) }
                     }
                 }
             }.background(PaperStock(paper:paper).ignoresSafeArea())
@@ -137,10 +134,25 @@ struct CalendarPage: View {
             }
             LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:4),count:7),spacing:5) {
                 ForEach(["Пн","Вт","Ср","Чт","Пт","Сб","Вс"],id:\.self) { Text($0).font(.caption).foregroundStyle(.secondary) }
-                ForEach(0..<(leading + days),id:\.self) { n in
-                    if n < leading { Color.clear.frame(height:50) }
-                    else if let day = calendar.date(byAdding:.day,value:n-leading,to:first) { dayButton(day) }
-                }
+            }
+            ForEach(0..<((leading+days+6)/7),id:\.self) { week in
+                let selected = (leading+calendar.component(.day,from:date)-1)/7 == week
+                VStack(spacing:0) {
+                    HStack(spacing:4) {
+                        ForEach(0..<7,id:\.self) { col in
+                            let number=week*7+col-leading
+                            if number >= 0 && number<days, let day=calendar.date(byAdding:.day,value:number,to:first) {
+                                dayButton(day)
+                            } else {Color.clear.frame(maxWidth:.infinity).frame(height:82)}
+                        }
+                    }
+                    if selected {
+                        Rectangle().fill(paper.print).frame(height:1)
+                        agenda.padding(16)
+                    }
+                }.background(selected ? paper.print.opacity(0.035) : .clear,in:RoundedRectangle(cornerRadius:7))
+                    .overlay(RoundedRectangle(cornerRadius:7).stroke(paper.print.opacity(selected ? 0.26:0),lineWidth:0.75))
+                    .id(selected ? "week-"+key : "other-"+String(week))
             }
             HStack(spacing:14) {
                 Label("Вход",systemImage:"seal.fill")
@@ -167,7 +179,11 @@ struct CalendarPage: View {
                     if notes.contains(where: { $0.drawing == nil }) { Image(systemName:"note.text") }
                     if notes.contains(where: { $0.drawing != nil }) { Image(systemName:"paintbrush") }
                 }.font(.system(size:10)).frame(height:10)
-            }.frame(maxWidth:.infinity).frame(height:52)
+                Text(info.pages>0 ? "\(info.pages) стр." : (info.seconds>0 ? ReadingDates.duration(info.seconds) : " "))
+                    .font(.caption2.monospacedDigit()).lineLimit(1)
+                let tasks=notes.filter{$0.task && !$0.done}.count
+                Text(tasks>0 ? "○ \(tasks) дел" : (notes.first?.text ?? " ")).font(.caption2).lineLimit(1).padding(.horizontal,4)
+            }.frame(maxWidth:.infinity).frame(height:82)
                 .foregroundStyle(selected ? paper.color : paper.print)
                 .background(selected ? paper.print : paper.print.opacity(0.038),in:RoundedRectangle(cornerRadius:7))
                 .overlay(RoundedRectangle(cornerRadius:7).stroke(calendar.isDateInToday(day) ? paper.print : Color.clear))
@@ -186,8 +202,10 @@ struct CalendarPage: View {
                 Text(date,format:.dateTime.day().month(.wide).weekday(.wide)).font(.system(.title2,design:.serif))
                 Spacer()
                 Menu {
+                    if InkMode.active {Button("Отметить"){journal.pin(.graphite,key)}} else {
                     ForEach(Pigment.allCases,id:\.self) { color in
                         Button(color.rawValue) { journal.pin(color,key) }
+                    }
                     }
                     Button("Снять метку") { journal.pin(nil,key) }
                 } label: {
@@ -272,9 +290,9 @@ private struct EntryEditor: View {
             }
             Button("Написать от руки"){writing=true}.sheet(isPresented:$writing){WriteText{ text in item.text += (item.text.isEmpty ? "":" ")+text}}
             Toggle("Задача с галочкой",isOn:$item.task)
-            Picker("Цвет",selection:$item.color) {
+            if !InkMode.active {Picker("Цвет",selection:$item.color) {
                 ForEach(Pigment.allCases,id:\.self) { Text($0.rawValue).tag($0) }
-            }.pickerStyle(.segmented)
+            }.pickerStyle(.segmented)}
             TextEditor(text:$item.text).scrollContentBackground(.hidden).font(.system(.title3,design:.serif))
                 .background(paper.print.opacity(0.035)).accessibilityLabel("Запись на день")
         }.padding(24).printed(on:paper)

@@ -21,6 +21,20 @@ struct Shelf: View {
     @ObservedObject var library: Library
     @AppStorage("paper") private var paper = Paper.paper
     @AppStorage("shade") private var shade = 0.0
+    @State private var coverBook:Book?
+    @State private var shelfStyle = false
+    @State private var newFolder = false
+    @State private var folderName = ""
+    @AppStorage("emptyFolders") private var emptyFolders = Data()
+    @AppStorage("shelfColumns") private var columns = 4
+    @AppStorage("shelfList") private var asList = false
+    @AppStorage("shelfFeatured") private var prominent = true
+    @AppStorage("shelfAuthor") private var authors = true
+    @AppStorage("shelfProgress") private var progress = true
+    private var folders:[String] {
+        let saved = (try? JSONDecoder().decode([String].self,from:emptyFolders)) ?? []
+        return Set(saved + library.books.compactMap(\.collection)).filter { !$0.isEmpty }.sorted()
+    }
     @State private var reader: Book?
     @State private var family:FamilyTarget?
     @State private var quick: URL?
@@ -50,7 +64,8 @@ struct Shelf: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
-                    if query.isEmpty, let book = filtered.first {
+                    folderBar
+                    if prominent, query.isEmpty, let book = filtered.first {
                         featured(book).contextMenu {
                             bookActions(book)
                             Button("Удалить из библиотеки", role: .destructive) { deleting = book }
@@ -68,7 +83,7 @@ struct Shelf: View {
                         }.disabled(library.importing)
                     }
                     if library.importing { HStack { ProgressView(); Text(library.importStatus) } }
-                    if query.isEmpty && filtered.count == 1 && library.books.count == 1 {
+                    if prominent && query.isEmpty && filtered.count == 1 && library.books.count == 1 {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("Выберите одну или несколько книг в «Файлах».").font(.system(.body, design: .serif))
                             Text("EPUB   ·   FB2   ·   PDF   ·   Office   ·   Фото").font(.caption).tracking(1.3)
@@ -78,21 +93,10 @@ struct Shelf: View {
                                                systemImage: "books.vertical",
                                                description: Text("Проверьте фильтры или выберите документы в «Файлах»."))
                     } else {
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 146, maximum: 204), spacing: 30, alignment: .top)],
-                                  alignment: .leading, spacing: 32) {
-                            ForEach(Array(filtered.dropFirst(query.isEmpty ? 1 : 0))) { book in
-                                Button { open(book) } label: {
-                                    VStack(alignment: .leading, spacing: 6) {
-                                        Cover(book: book).aspectRatio(0.7, contentMode: .fit).padding(.bottom, 8)
-                                        Text(book.title).font(.system(.headline, design: .serif)).lineLimit(2).multilineTextAlignment(.leading)
-                                        Text(book.author.isEmpty ? book.format : book.author).font(.caption)
-                                            .foregroundStyle(.secondary).lineLimit(1)
-                                        if book.lastRead != nil {
-                                            ProgressView(value: book.position / Double(book.count))
-                                                .id(revision)
-                                        }
-                                    }
-                                }.buttonStyle(.plain)
+                        LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:16,alignment:.top),
+                                               count:asList ? 1 : columns),spacing:asList ? 16 : 26) {
+                            ForEach(Array(filtered.dropFirst(prominent && query.isEmpty ? 1 : 0))) { book in
+                                Button { open(book) } label: { tile(book) }.buttonStyle(.plain)
                                     .contextMenu {
                                         bookActions(book)
                                         Button("Удалить из библиотеки", role: .destructive) { deleting = book }
@@ -111,12 +115,14 @@ struct Shelf: View {
             .searchable(text: $query, prompt: "Название или автор")
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {shelfStyle=true} label:{Label("Вид полки",systemImage:"square.grid.2x2")}
+                        .popover(isPresented:$shelfStyle) { shelfOptions }
                     Button {family=FamilyTarget()} label:{Label("Семейная полка",systemImage:"person.2")}
                     Menu {
                         Toggle("Избранное",isOn:$starred)
                         Picker("Папка",selection:$folder) {
                             Text("Все папки").tag("")
-                            ForEach(Set(library.books.compactMap(\.collection)).sorted(),id:\.self) { Text($0).tag($0) }
+                            ForEach(folders,id:\.self) { Text($0).tag($0) }
                         }
                         Picker("Метка",selection:$tag) {
                             Text("Все метки").tag("")
@@ -128,6 +134,19 @@ struct Shelf: View {
                 }
             }
         }.printed(on: paper, shade: shade)
+        .sheet(item:$coverBook) { book in CoverStudio(book:book){ revision=UUID() } }
+        .onChange(of:folders) { _, names in if !names.contains(folder) { folder="" } }
+        .alert("Новая папка",isPresented:$newFolder){
+            TextField("Название",text:$folderName)
+            Button("Создать") {
+                let name = folderName.trimmingCharacters(in:.whitespacesAndNewlines)
+                guard !name.isEmpty else { return }
+                let saved = (try? JSONDecoder().decode([String].self,from:emptyFolders)) ?? []
+                emptyFolders = (try? JSONEncoder().encode(Array(Set(saved+[name])))) ?? emptyFolders
+                folder=""; folderName=""
+            }
+            Button("Отмена",role:.cancel){}
+        } message:{Text("Зажмите книгу и выберите «Переместить в папку».")}
         .quickLookPreview($quick)
         .fullScreenCover(item:$family){target in FamilyShelf(library:library,selected:target.book)}
         .sheet(item:$converting) { book in ConvertPad(book:book) }
@@ -160,7 +179,69 @@ struct Shelf: View {
         }
     }
 
+    private var folderBar:some View {
+        ScrollView(.horizontal,showsIndicators:false) {
+            HStack(spacing:10) {
+                ForEach([""]+folders,id:\.self) { name in
+                    Button {folder=name} label:{
+                        HStack(spacing:8) {
+                            Image(systemName:name.isEmpty ? "books.vertical" : "folder")
+                            Text(name.isEmpty ? "Все книги" : name)
+                            Text("\(name.isEmpty ? library.books.count : library.books.filter{$0.collection==name}.count)")
+                                .font(.caption.monospacedDigit()).opacity(0.7)
+                        }.padding(.horizontal,14).frame(height:44)
+                            .foregroundStyle(folder==name ? paper.color : paper.print)
+                            .background(folder==name ? paper.print : paper.print.opacity(0.06),in:RoundedRectangle(cornerRadius:7))
+                    }.buttonStyle(.plain)
+                    .contextMenu {
+                        if !name.isEmpty && !library.books.contains(where:{$0.collection==name}) {
+                            Button("Удалить пустую папку",role:.destructive) {
+                                let saved=(try? JSONDecoder().decode([String].self,from:emptyFolders)) ?? []
+                                emptyFolders=(try? JSONEncoder().encode(saved.filter{$0 != name})) ?? emptyFolders
+                            }
+                        }
+                    }
+                }
+                Button {newFolder=true} label:{ Image(systemName:"folder.badge.plus").frame(width:44,height:44) }
+                    .accessibilityLabel("Новая папка")
+            }
+        }
+    }
+
+    private var shelfOptions:some View {
+        VStack(alignment:.leading,spacing:16) {
+            Text("Вид полки").font(.title2)
+            Picker("Раскладка",selection:$asList) { Text("Обложки").tag(false); Text("Список").tag(true) }.pickerStyle(.segmented)
+            if !asList { Stepper("Книг в ряду · \(columns)",value:$columns,in:2...7) }
+            Toggle("Крупная первая книга",isOn:$prominent)
+            Toggle("Автор",isOn:$authors)
+            Toggle("Прогресс чтения",isOn:$progress)
+            if !InkMode.active { Toggle("Цветные обложки",isOn:$showColor) }
+        }.padding(22).frame(width:315).printed(on:paper)
+    }
+
+    private func tile(_ book:Book)->some View {
+        let layout = asList ? AnyLayout(HStackLayout(spacing:18)) : AnyLayout(VStackLayout(alignment:.leading,spacing:8))
+        return layout {
+            Cover(book:book).id(revision).aspectRatio(0.7,contentMode:.fit).frame(width:asList ? 73 : nil)
+            VStack(alignment:.leading,spacing:5) {
+                Text(book.title).font(.system(.headline,design:.serif)).lineLimit(2).multilineTextAlignment(.leading)
+                if authors {Text(book.author.isEmpty ? book.format : book.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)}
+                if progress && book.lastRead != nil {
+                    ProgressView(value:book.position / Double(max(1,book.count))).id(revision)
+                }
+            }.frame(maxWidth:.infinity,alignment:.leading)
+        }
+    }
+
     @ViewBuilder private func bookActions(_ book: Book) -> some View {
+        Button("Изменить обложку"){coverBook=book}
+        Menu("Переместить в папку") {
+            ForEach(folders,id:\.self) { name in
+                Button(name){var next=book;next.collection=name;library.updateDetails(next)}
+            }
+            Button("Без папки"){var next=book;next.collection=nil;library.updateDetails(next)}
+        }
         Button("Папка, метки, автор и жанр") { details = book }
         Button(book.favorite == true ? "Убрать из избранного" : "В избранное") {
             var next = book; next.favorite = book.favorite != true; library.updateDetails(next)
@@ -188,16 +269,16 @@ struct Shelf: View {
     private func featured(_ book: Book) -> some View {
         HStack(spacing: 24) {
             Button { open(book) } label: {
-                Cover(book: book).aspectRatio(0.7, contentMode: .fit).frame(maxWidth: 188)
+                Cover(book: book).id(revision).aspectRatio(0.7, contentMode: .fit).frame(maxWidth: 188)
             }.buttonStyle(.plain).accessibilityLabel(book.title)
             VStack(alignment: .leading, spacing: 10) {
                 Text(book.lastRead == nil ? "НА ПОЛКЕ" : "СЕЙЧАС ЧИТАЮ")
                     .font(.caption2.weight(.bold)).tracking(1.7).foregroundStyle(.secondary)
                 Text(book.title).font(.system(.title, design: .serif, weight: .semibold)).lineLimit(2)
-                if !book.author.isEmpty {
+                if authors && !book.author.isEmpty {
                     Text(book.author).font(.system(.subheadline, design: .serif)).lineLimit(2).foregroundStyle(.secondary)
                 }
-                if book.lastRead != nil {
+                if progress && book.lastRead != nil {
                     ProgressView(value: book.position / Double(book.count)).frame(maxWidth: 180).id(revision)
                 }
                 if library.books.count == 1 && book.author.contains("InkMind") {
@@ -218,14 +299,16 @@ struct Shelf: View {
 struct Cover: View {
     @AppStorage("showColor") private var color = true
     let book: Book
+    var original = false
+    var editing = false
     @AppStorage("paper") private var paper = Paper.paper
     var body: some View {
         GeometryReader { geo in
             let w = geo.size.width
             let h = geo.size.height
             ZStack {
-                if book.hasCover, let image = UIImage(contentsOfFile: book.preview.path) {
-                    Image(uiImage: image).resizable().scaledToFill().frame(width: w, height: h).saturation(color ? 0.88 : 0).contrast(color ? 1 : 0.84)
+                if let image = UIImage(contentsOfFile: (original ? book.preview : book.displayCover).path) {
+                    Image(uiImage: image).resizable().scaledToFill().frame(width: w, height: h).saturation(editing ? 1 : (color && !InkMode.active ? 0.88 : 0)).contrast(editing || color ? 1 : 0.84)
                 } else {
                     paper.print.opacity(0.058)
                     Rectangle().inset(by: 7).stroke(paper.print.opacity(0.57), lineWidth: 0.6)

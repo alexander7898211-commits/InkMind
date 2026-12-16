@@ -20,7 +20,7 @@ struct PadLibrary:View {
                     HStack {
                         Button {open=PadFile(title:"Заметка · \(Date().formatted(date:.numeric,time:.shortened))")} label:{Label("Быстрая запись",systemImage:"square.and.pencil")}
                         Spacer()
-                        Button {starred.toggle()} label:{Image(systemName:starred ? "star.fill":"star")}.accessibilityLabel("Избранное")
+                        Button {starred.toggle()} label:{InkGlyph(starred ? "star.fill":"star")}.accessibilityLabel("Избранное")
                     }
                     ScrollView(.horizontal,showsIndicators:false){
                         HStack(spacing:16) {
@@ -35,23 +35,25 @@ struct PadLibrary:View {
                     }
                     Hairline()
                     if let issue=store.issue {Text(issue).foregroundStyle(.secondary)}
+                    LazyVGrid(columns:[GridItem(.adaptive(minimum:150,maximum:220),spacing:26)],spacing:24) {
                     ForEach(matches) { pad in
                         Button {open=pad} label:{
-                            HStack(spacing:18) {
-                                Image(systemName:pad.source == nil ? "book.closed":"doc.badge.plus").font(.title2)
-                                VStack(alignment:.leading,spacing:5){
-                                    Text(pad.title).font(.system(.title3,design:.serif))
-                                    Text("\(pad.pages.count) стр.   ·   \(pad.updated.formatted(date:.abbreviated,time:.shortened))   \(pad.tags)").font(.caption).foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                if pad.favorite {Image(systemName:"star.fill")}
+                            VStack(alignment:.leading,spacing:8) {
+                                PadCover(pad:pad).padding(.bottom,9)
+                                HStack {
+                                    if pad.favorite { Image(systemName:"star.fill") }
+                                    Text("\(pad.pages.count) стр.").monospacedDigit()
+                                    Spacer()
+                                    Text(pad.updated,format:.dateTime.day().month(.abbreviated))
+                                }.font(.caption)
+                                if !pad.tags.isEmpty {Text(pad.tags).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}
                             }.contentShape(Rectangle())
                         }.buttonStyle(.plain).contextMenu{
                             Button("Избранное"){var copy=pad;copy.favorite.toggle();store.save(copy)}
                             Button("Дублировать"){var copy=pad;copy.id=UUID();copy.source=nil;copy.title+=" · копия";store.save(copy)}
                             Button("Удалить",role:.destructive){deletion=pad}
                         }
-                        Hairline()
+                    }
                     }
                     if matches.isEmpty {Text("Выберите бумагу выше, чтобы начать. Поиск учитывает текст и распознанные рукописи.").foregroundStyle(.secondary)}
                 }.padding(26)
@@ -92,6 +94,7 @@ struct PadEditor: View {
     private var current:PadPage {pad.pages[index]}
     private var brush:Brush {Brush(rawValue:pad.tool) ?? .ink}
     private var tint:UIColor {
+        if InkMode.active {return UIColor.black.withAlphaComponent(pad.opacity)}
         let rgb=pad.color
         return UIColor(red:CGFloat((rgb>>16)&255)/255,green:CGFloat((rgb>>8)&255)/255,blue:CGFloat(rgb&255)/255,alpha:pad.opacity)
     }
@@ -113,7 +116,17 @@ struct PadEditor: View {
     private func activate(_ i:Int,_ l:Int=0){
         index=i;layer=l;doc.load(current.layers[l].ink);pop="";status=""
     }
+    @State private var changingPage = false
     private func flip(_ step:Int){
+        if InkMode.active {
+            guard !changingPage else{return}; changingPage=true
+            Task { @MainActor in
+                try? await Task.sleep(for:.milliseconds(145))
+                changePage(step);changingPage=false
+            }
+        } else {changePage(step)}
+    }
+    private func changePage(_ step:Int){
         guard persist() else{return}
         if pad.pages.indices.contains(index+step) {activate(index+step)}
         else if let turn {turn(step);dismiss()}
@@ -122,7 +135,7 @@ struct PadEditor: View {
         capture();pad.pages.insert(page,at:index+1);activate(index+1);persist()
     }
     private func icon(_ name:String,_ label:String,_ action:@escaping ()->Void)->some View {
-        Button(action:action){Image(systemName:name).frame(width:36,height:39)}.accessibilityLabel(label)
+        Button(action:action){InkGlyph(name).frame(width:36,height:39)}.accessibilityLabel(label)
     }
     private func shown(_ key:String)->Binding<Bool>{
         Binding(get:{pop==key},set:{if !$0 {pop=""}})
@@ -150,11 +163,11 @@ struct PadEditor: View {
                 if !status.isEmpty {Text(status).font(.caption)}
             }
         }.padding(10).background(Color(red:0.93,green:0.918,blue:0.877).ignoresSafeArea())
-            .tint(Color(white:0.2)).preferredColorScheme(.light)
+            .tint(Color(white:0.2)).preferredColorScheme(.light).modifier(InkScreen())
             .onChange(of:doc.version){_,_ in later()}
             .onChange(of:phase){_,v in if v != .active {persist()} }
             .onDisappear{persist()}
-            .sheet(isPresented:Binding(get:{!mode.isEmpty},set:{if !$0 {mode=""}})){modal}
+            .sheet(isPresented:Binding(get:{!mode.isEmpty},set:{if !$0 {mode=""}})){modal.grayscale(InkMode.active ? 1:0)}
             .sheet(item:$share){SystemShare(item:$0.item)}
             .sheet(item:$source){material in BookAnalysis(source:material,keep:{text in add(PadPage(text:text));source=nil})}
     }
@@ -192,7 +205,7 @@ struct PadEditor: View {
                     catch{status=error.localizedDescription}
                 }
                 Button("Slack или Miro"){mode="send"}.disabled(pad.bodyText.isEmpty)
-            } label:{Image(systemName:"ellipsis.circle").frame(width:38,height:40)}.accessibilityLabel("Бумага, ИИ и обмен")
+            } label:{InkGlyph("ellipsis.circle").frame(width:38,height:40)}.accessibilityLabel("Бумага, ИИ и обмен")
         }
     }
     private func analyze(_ text:String){
@@ -203,7 +216,8 @@ struct PadEditor: View {
             VStack(spacing:6){
                 ForEach(Brush.studio,id:\.self){tool in
                     icon(tool.symbol,tool.rawValue){if brush==tool {pop="pen"};pad.tool=tool.rawValue;later()}
-                        .background(tool==brush ? Color.black.opacity(0.11):.clear,in:Circle())
+                        .foregroundStyle(InkMode.active && tool==brush ? Color.white : Color.black)
+                        .background(tool==brush ? Color.black.opacity(InkMode.active ? 1:0.11):.clear,in:RoundedRectangle(cornerRadius:InkMode.active ? 0:17))
                 }
                 Button{pop="pen"}label:{Circle().fill(Color(uiColor:tint)).frame(width:26,height:26).overlay(Circle().stroke(.gray))}
                     .popover(isPresented:shown("pen")){penSettings}
@@ -218,12 +232,14 @@ struct PadEditor: View {
             Slider(value:$pad.thickness,in:1...12,step:0.5)
             Text("Насыщенность · \(Int(pad.opacity*100)) %")
             Slider(value:$pad.opacity,in:0.1...1)
+            if !InkMode.active {
             ColorPicker("Цвет",selection:Binding(get:{Color(uiColor:tint.withAlphaComponent(1))},set:{color in
                 var r:CGFloat=0,g:CGFloat=0,b:CGFloat=0,a:CGFloat=0
                 UIColor(color).getRed(&r,green:&g,blue:&b,alpha:&a)
                 pad.color=Int(255*r)*65536+Int(255*g)*256+Int(255*b)
             }),supportsOpacity:false)
             Text("Для смешивания пройдитесь акварелью или полупрозрачным маркером поверх другого цвета.").font(.footnote)
+            }
         }.padding(24).frame(width:312).onDisappear{later()}
     }
     private var sheet:some View {
@@ -245,7 +261,7 @@ struct PadEditor: View {
             ForEach(pad.pages.indices,id:\.self){i in
                 Button{capture();activate(i)}label:{
                     HStack {Text("\(i+1)").monospacedDigit();Text(pad.pages[i].text.isEmpty ? pad.pages[i].style.rawValue:pad.pages[i].text).lineLimit(1)
-                        if pad.pages[i].checked {Image(systemName:"checkmark")}
+                        if pad.pages[i].checked {InkGlyph("checkmark")}
                     }
                 }
             }
@@ -259,17 +275,17 @@ struct PadEditor: View {
             Button("Добавить слой"){capture();pad.pages[index].layers.append(InkLayer(name:"Слой \(current.layers.count+1)"));activate(index,current.layers.count-1)}
             ForEach(current.layers.indices.reversed(),id:\.self){i in
                 HStack {
-                    Button {pad.pages[index].layers[i].visible.toggle();later()}label:{Image(systemName:current.layers[i].visible ? "eye":"eye.slash")}
+                    Button {pad.pages[index].layers[i].visible.toggle();later()}label:{InkGlyph(current.layers[i].visible ? "eye":"eye.slash")}
                     Button{capture();pad.pages[index].layers[i].visible=true;activate(index,i)}label:{
                         Text(current.layers[i].name).bold(layer==i)
                     }
                     Spacer()
-                    if i==layer{Image(systemName:"pencil")}
+                    if i==layer{InkGlyph("pencil")}
                     Menu {
                         Button("Выше"){capture();pad.pages[index].layers.swapAt(i,i+1);activate(index,i+1)}.disabled(i+1==current.layers.count)
                         Button("Объединить с нижним"){merge(i)}.disabled(i==0)
                         Button("Удалить слой",role:.destructive){pop="";mode="remove\(i)"}.disabled(current.layers.count<2)
-                    }label:{Image(systemName:"ellipsis.circle")}
+                    }label:{InkGlyph("ellipsis.circle")}
                 }.buttonStyle(.borderless)
             }
             Toggle("Текст",isOn:$pad.pages[index].showText)
@@ -309,6 +325,7 @@ struct PadEditor: View {
                         TextField("Название",text:$pad.title)
                         TextField("Метки через запятую",text:$pad.tags)
                         Toggle("Избранное",isOn:$pad.favorite)
+                        PadCoverOptions(pad:$pad)
                     } else {
                         Button(mode=="delete" ? "Удалить лист безвозвратно":"Удалить слой безвозвратно",role:.destructive){
                             capture()

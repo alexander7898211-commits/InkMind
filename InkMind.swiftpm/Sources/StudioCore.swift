@@ -96,6 +96,9 @@ struct PadFile: Codable, Identifiable {
     var anchor: Int?
     var tags = ""
     var favorite = false
+    var coverFinish:Int?
+    var coverSeal:String?
+    var elastic:Bool?
     var bodyText: String {
         pages.map { [$0.text,$0.recognition].filter { !$0.isEmpty }.joined(separator:"\n") }.joined(separator:"\n\n")
     }

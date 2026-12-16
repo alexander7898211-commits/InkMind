@@ -16,11 +16,15 @@ struct PreferencesPage:View {
     var body:some View {
         NavigationStack {
             Form {
+                DisplayControls()
                 Section("Оформление"){
+                    if !InkMode.active {
                     Picker("Бумага",selection:$paper){ForEach(Paper.allCases,id:\.self){Text($0.rawValue)}}.pickerStyle(.segmented)
                     Toggle("Цветные обложки",isOn:$covers)
+                    }
                     InkLook()
                 }
+                Section("Распознавание почерка") { WritingLanguage() }
                 Section("Чтение"){
                     Button{ai=true}label:{HStack{QuillIcon();Text("Искусственный интеллект")}}
                     Text("В книге коснитесь пунктирного прямоугольника, чтобы оставить только страницу и темп. Касание центра вернёт меню.").font(.footnote)

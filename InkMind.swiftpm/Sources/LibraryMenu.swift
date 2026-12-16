@@ -4,6 +4,11 @@ struct LibraryMenu: View {
     @ObservedObject var library: Library
     @AppStorage("paper") private var paper = Paper.paper
     @Environment(\.scenePhase) private var phase
+    @AppStorage("eInk") private var eink=false
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var curtain:Date?
+    @State private var refresh=false
+    @State private var switching=false
     @State private var selected = 0
     @State private var records = [UUID: ReadingRecord]()
     @AppStorage("shade") private var shade = 0.0
@@ -17,15 +22,27 @@ struct LibraryMenu: View {
                 VStack(spacing: 10) {
                     ForEach(tabs.indices, id:\.self) { i in
                         if i == 1 { Hairline().frame(width: 38).padding(.vertical, 7) }
-                        Button { selected = i } label: {
+                        Button {
+                            guard !switching,selected != i else {return}
+                            if !eink {selected=i}
+                            else {
+                                switching=true
+                                Task { @MainActor in
+                                    try? await Task.sleep(for:.milliseconds(110))
+                                    selected=i;refresh = !reduced
+                                    try? await Task.sleep(for:.milliseconds(100))
+                                    refresh=false; switching=false
+                                }
+                            }
+                        } label: {
                             VStack(spacing:6) {
-                                Image(systemName:tabs[i].1).font(.system(size:21,weight:.medium))
+                                InkGlyph(tabs[i].1).font(.system(size:21,weight:.medium))
                                     .symbolVariant(i == selected ? .fill : .none)
                                 Text(tabs[i].0).font(.system(size:11,weight:.medium))
                                     .lineLimit(1).minimumScaleFactor(0.73)
                             }.frame(width:68, height:62)
                                 .foregroundStyle(i == selected ? paper.color : paper.print)
-                                .background(i == selected ? paper.print : .clear,in:RoundedRectangle(cornerRadius:12))
+                                .background(i == selected ? paper.print : .clear,in:RoundedRectangle(cornerRadius:eink ? 0 : 12))
                         }.buttonStyle(.plain)
                             .accessibilityAddTraits(i == selected ? .isSelected : [])
                     }
@@ -51,7 +68,24 @@ struct LibraryMenu: View {
                 }
             }.frame(maxWidth:.infinity,maxHeight:.infinity)
         }
+        .id(eink)
         .background(LockInstaller())
+        .disabled(switching)
+        .overlay {
+            if let curtain { PixelCurtain(start:curtain) }
+            if refresh {Color(white:0.84).opacity(0.35).ignoresSafeArea().allowsHitTesting(false)}
+        }
+        .onReceive(NotificationCenter.default.publisher(for:InkMode.toggle)) { _ in
+            guard !switching else{return}
+            if reduced {eink.toggle();return}
+            switching=true;curtain=Date()
+            Task { @MainActor in
+                try? await Task.sleep(for:.milliseconds(390))
+                eink.toggle()
+                try? await Task.sleep(for:.milliseconds(480))
+                curtain=nil;switching=false
+            }
+        }
         .overlay(alignment:.top) { BadgeToast(paper:paper) }
         .onChange(of:phase,initial:true) { _, state in
             if state == .active { ReadingActivity.shared.visit() } else { ReadingActivity.shared.flush() }
@@ -113,6 +147,9 @@ struct StatisticsPage: View {
     @AppStorage("shade") private var shade = 0.0
     @ObservedObject private var activity = ReadingActivity.shared
     @State private var week = 0
+    @State private var focusedDay:Date?
+    @State private var metric=0
+    @AppStorage("dailyTarget") private var target=20
     private var summary: DayReading { activity.life.total }
     private var total: Double { summary.seconds }
     private var activeBooks: [Book] {
@@ -163,7 +200,8 @@ struct StatisticsPage: View {
                         figure("Страниц","\(summary.pages)")
                         figure("Слов","\(summary.words.formatted())")
                     }
-                    weekly
+                    goal
+                    weekly.padding(18).background(paper.print.opacity(0.046),in:RoundedRectangle(cornerRadius:13))
                     Hairline()
                     HStack(alignment:.top,spacing:20) {
                         highlight("Любимый автор", "person", favorite { $0.author })
@@ -209,31 +247,78 @@ struct StatisticsPage: View {
         }.frame(maxWidth:.infinity,alignment:.leading)
     }
 
+    private var goal:some View {
+        let today=duration(Date())
+        let ratio=min(1,today/(Double(target)*60))
+        let daysRead=activity.life.days.values.filter(\.read).count
+        let peak=activity.life.days.values.map(\.pages).max() ?? 0
+        return VStack(spacing:18) {
+            HStack(spacing:20) {
+                ZStack {
+                    Circle().stroke(paper.print.opacity(0.13),lineWidth:7)
+                    Circle().trim(from:0,to:ratio).stroke(InkColor.seal.display(paper),style:StrokeStyle(lineWidth:7,lineCap:.round))
+                        .rotationEffect(.degrees(-90))
+                    Text("\(Int(ratio*100)) %").font(.headline.monospacedDigit())
+                }.frame(width:82,height:82)
+                VStack(alignment:.leading,spacing:9) {
+                    Stepper("Цель · \(target) мин в день",value:$target,in:5...180,step:5).font(.system(.title3,design:.serif))
+                    Text(ratio==1 ? "Сегодня цель достигнута" : "До цели ещё \(Int(ceil(Double(target)-today/60))) мин").font(.subheadline)
+                }
+            }
+            HStack {
+                figure("Дней чтения",String(daysRead))
+                figure("Дней подряд",String(activity.life.streak(Date())))
+                figure("Рекорд за день","\(peak) стр.")
+                figure("Книг в работе",String(activeBooks.filter{$0.position<Double($0.count)*0.99}.count))
+            }
+        }.padding(19).overlay(RoundedRectangle(cornerRadius:13).stroke(paper.print.opacity(0.22)))
+    }
+    private func amount(_ date:Date)->Double {
+        let value=activity.life.days[ReadingDates.key(date)] ?? DayReading()
+        return metric==0 ? value.seconds : Double(metric==1 ? value.pages : value.words)
+    }
+    private func amountText(_ value:Double)->String {
+        value==0 ? "—" : (metric==0 ? ReadingDates.duration(value) : Int(value).formatted())
+    }
     private var weekly: some View {
-        let high = max(1, days.map { duration($0) }.max() ?? 1)
+        let high = max(1, days.map(amount).max() ?? 1)
+        let day = focusedDay ?? days.last ?? Date()
+        let current=activity.life.days[ReadingDates.key(day)] ?? DayReading()
         return VStack(spacing:16) {
             HStack {
-                Button { week += 1 } label: { Image(systemName:"chevron.left").frame(width:40,height:40) }
+                Button { week += 1;focusedDay=nil } label: { InkGlyph("chevron.left").frame(width:40,height:40) }
                 Spacer()
                 Text(week == 0 ? "Последние 7 дней" : "За неделю").font(.system(.title3,design:.serif))
                 Spacer()
-                Button { week = max(0,week - 1) } label: { Image(systemName:"chevron.right").frame(width:40,height:40) }
+                Button { week = max(0,week - 1);focusedDay=nil } label: { InkGlyph("chevron.right").frame(width:40,height:40) }
                     .disabled(week == 0)
             }
+            Picker("Показатель",selection:$metric) {
+                Text("Время").tag(0);Text("Страницы").tag(1);Text("Слова").tag(2)
+            }.pickerStyle(.segmented)
             HStack(alignment:.bottom, spacing:6) {
                 ForEach(days,id:\.self) { date in
-                    let seconds = duration(date)
-                    let today = Calendar.current.isDateInToday(date)
-                    VStack(spacing:7) {
-                        Text(seconds > 0 ? ReadingDates.duration(seconds) : "—")
-                            .font(.caption2.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.62)
-                        RoundedRectangle(cornerRadius:4)
-                            .fill(today ? InkColor.seal.display(paper) : paper.print.opacity(seconds == 0 ? 0.16 : 0.6))
-                            .frame(width:26,height:max(2,118*seconds/high))
-                        Text(date,format:.dateTime.day().month(.abbreviated)).font(.caption)
-                    }.frame(maxWidth:.infinity)
+                    let value = amount(date)
+                    let selected = Calendar.current.isDate(day,inSameDayAs:date)
+                    Button {focusedDay=date} label:{
+                        VStack(spacing:7) {
+                            Text(amountText(value)).font(.caption2.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.62)
+                            RoundedRectangle(cornerRadius:4)
+                                .fill(selected ? InkColor.seal.display(paper) : paper.print.opacity(value == 0 ? 0.16 : 0.44))
+                                .frame(width:26,height:max(2,118*value/high))
+                            Text(date,format:.dateTime.day().month(.abbreviated)).font(.caption)
+                        }.frame(maxWidth:.infinity,minHeight:165,alignment:.bottom)
+                            .background(paper.print.opacity(selected ? 0.06:0),in:RoundedRectangle(cornerRadius:6)).contentShape(Rectangle())
+                    }.buttonStyle(.plain)
                 }
-            }.frame(height:166,alignment:.bottom)
+            }
+            Hairline()
+            HStack {
+                Text(day,format:.dateTime.day().month(.wide)).bold()
+                Spacer()
+                Text(ReadingDates.duration(current.seconds))
+                Text("·  \(current.pages) стр.  ·  \(current.words) сл.  ·  \(current.sessions) сесс.")
+            }.font(.subheadline.monospacedDigit())
         }
     }
 }

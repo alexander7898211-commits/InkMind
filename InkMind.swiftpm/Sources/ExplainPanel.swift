@@ -24,7 +24,8 @@ final class AnswerSession: ObservableObject {
 
     func select(_ passage: Passage) {
         self.passage = passage
-        ask(passage.action)
+        let mode = UserDefaults.standard.string(forKey:"lookupMode").flatMap(ReadingAction.init(rawValue:))
+        ask(mode ?? .explain)
     }
 
     func ask(_ action: ReadingAction) {
@@ -60,10 +61,13 @@ final class AnswerSession: ObservableObject {
         let current = requestID
         let defaults = UserDefaults.standard
         let provider = Provider(rawValue: defaults.string(forKey: "provider") ?? "") ?? .router
+        let standalone = question.isEmpty && (action == .meaning || action == .translate)
+        let language = UserDefaults.standard.string(forKey:"translationLanguage") ?? "Русский"
+        let prompt = action == .translate ? "Переведи выделенное. Язык перевода — \(language). Передай естественный смысл, укажи для идиомы краткое пояснение." : action.prompt
         let candidates = Rotation.order(provider, enabled: defaults.bool(forKey: "rotate")).map {
             Inquiry(provider: $0, model: $0.model, passage: passage,
-                    question: question.isEmpty ? action.prompt : question,
-                    previous: previous, detailed: defaults.bool(forKey: "detailed"))
+                    question: question.isEmpty ? prompt : question,
+                    previous: previous, detailed: defaults.bool(forKey: "detailed"), standalone: standalone)
         }
         defer { if current == requestID && !Task.isCancelled { pending = false } }
         for candidate in candidates {
@@ -104,6 +108,8 @@ struct AISettings: View {
     @AppStorage("shade") private var shade = 0.0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @AppStorage("lookupMode") private var lookupMode = ReadingAction.explain
+    @AppStorage("translationLanguage") private var language = "Русский"
     @AppStorage("provider") private var chosen = Provider.router
     @AppStorage("rotate") private var rotate = false
     @State private var allowFallback = false
@@ -123,6 +129,18 @@ struct AISettings: View {
     var body: some View {
         NavigationStack {
             Form {
+                Section {
+                    Picker("При обводке",selection:$lookupMode) {
+                        Text("Значение").tag(ReadingAction.meaning)
+                        Text("Перевод").tag(ReadingAction.translate)
+                        Text("По контексту").tag(ReadingAction.explain)
+                    }.pickerStyle(.segmented)
+                    Picker("Язык перевода",selection:$language) {
+                        ForEach(["Русский","Английский","Немецкий","Французский","Испанский","Итальянский","Китайский","Турецкий"],id:\.self) { Text($0) }
+                    }
+                } header: { Text("Слова и фразы") } footer: {
+                    Text("Для словаря и перевода отправляется только выделение. Для контекста и уточняющих вопросов добавляется предшествующий текст книги.")
+                }
                 Section {
                     Picker("Сервис", selection: $provider) {
                         ForEach(Provider.allCases, id: \.self) { Text($0.rawValue).tag($0) }

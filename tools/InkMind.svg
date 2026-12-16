@@ -1,7 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
   <title>InkMind</title>
-  <rect width="1024" height="1024" fill="#eee7d6"/>
-  <g fill="#681927">
+  <defs>
+    <linearGradient id="stock" gradientUnits="userSpaceOnUse" x1="1024" y1="0" x2="0" y2="1024">
+      <stop offset="50%" stop-color="#eee7d6"/><stop offset="50%" stop-color="#151515"/>
+    </linearGradient>
+    <linearGradient id="print" gradientUnits="userSpaceOnUse" x1="1024" y1="0" x2="0" y2="1024">
+      <stop offset="50%" stop-color="#681927"/><stop offset="50%" stop-color="#f8f8f8"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="url(#stock)"/>
+  <g fill="url(#print)">
     <!-- The lower leaves and the valley of the spine -->
     <path d="M116 535 Q143 534 165 541 L165 718 C288 706 407 735 512 808 C617 735 736 706 859 718 L859 541 Q881 534 908 535 L908 770 C758 758 662 779 546 839 Q512 857 478 839 C362 779 266 758 116 770Z"/>
     <path d="M196 455 C267 448 342 471 399 511 C374 558 352 604 335 654 C375 618 426 608 474 641 L495 761 Q367 680 196 686Z"/>

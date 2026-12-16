@@ -120,7 +120,7 @@ enum Brush: String, CaseIterable {
         case .erase: canvas.tool = PKEraserTool(.vector); return
         }
         let range = type.validWidthRange
-        canvas.tool = PKInkingTool(type, color: color, width: min(range.upperBound, max(range.lowerBound,width * factor)))
+        canvas.tool = PKInkingTool(type, color: InkMode.active ? UIColor.black.withAlphaComponent(color.cgColor.alpha) : color, width: min(range.upperBound, max(range.lowerBound,width * factor)))
     }
 
     // Display the full drawing even when it came from a larger studio or
@@ -165,6 +165,7 @@ struct PaperPad: View {
     @State private var brush = Brush.ink
     @State private var selected = 0
     @State private var width = 3.0
+    @State private var density=1.0
     private let tints = [0x2B2927,0x731C2E,0xAE4544,0xDF8250,0xE2B53A,0x679464,
                          0x226862,0x476992,0x423D77,0x925884,0x906C51,0xFBFAF4]
     private func tint(_ index: Int) -> UIColor {
@@ -178,21 +179,23 @@ struct PaperPad: View {
                 if colors {
                     ForEach(Brush.basic, id: \.self) { tool in
                         Button { brush = tool } label: {
-                            Image(systemName: tool.symbol).frame(width: 38, height: 38)
-                                .background(brush == tool ? Color.primary.opacity(0.12) : .clear, in: Circle())
+                            InkGlyph(tool.symbol).frame(width: 38, height: 38)
+                                .foregroundStyle(InkMode.active && tool == brush ? Color.white : Color.primary)
+                                .background(brush == tool ? Color.primary.opacity(InkMode.active ? 1:0.12) : .clear, in: RoundedRectangle(cornerRadius:InkMode.active ? 1:18))
                         }.accessibilityLabel(tool.rawValue)
                     }
                     Slider(value: $width, in: 1...8, step: 0.5).frame(maxWidth: 140).accessibilityLabel("Толщина")
                 }
                 Spacer()
-                Button { doc.undo() } label: { Image(systemName: "arrow.uturn.backward") }
+                Button { doc.undo() } label: { InkGlyph("arrow.uturn.backward") }
                     .disabled(!doc.canUndo).accessibilityLabel("Отменить штрих")
-                Button { doc.redo() } label: { Image(systemName: "arrow.uturn.forward") }
+                Button { doc.redo() } label: { InkGlyph("arrow.uturn.forward") }
                     .disabled(!doc.canRedo).accessibilityLabel("Вернуть штрих")
-                Button { doc.clear() } label: { Image(systemName: "trash") }
+                Button { doc.clear() } label: { InkGlyph("trash") }
                     .disabled(doc.empty).accessibilityLabel("Очистить рисунок")
             }.frame(height: 42)
-            if colors {
+            if colors && InkMode.active { HStack {Text("Плотность"); Slider(value:$density,in:0.1...1)} }
+            if colors && !InkMode.active {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
                         ForEach(tints.indices, id: \.self) { i in
@@ -205,7 +208,7 @@ struct PaperPad: View {
                     }.padding(3)
                 }
             }
-            DrawingCanvas(document: doc, brush: brush, color: tint(selected), width: width)
+            DrawingCanvas(document: doc, brush: brush, color: tint(selected).withAlphaComponent(density), width: width)
                 .background(Color(red: 0.966, green: 0.952, blue: 0.904))
                 .clipShape(RoundedRectangle(cornerRadius: 9))
                 .overlay(RoundedRectangle(cornerRadius: 9).stroke(.secondary.opacity(0.33)))
@@ -247,7 +250,16 @@ struct StickerEditor: View {
                     dismiss()
                 }.bold().disabled(doc.empty)
             }
-            PaperPad(doc: doc, colors: true)
+            if let data=mark?.sticker, let photo=UIImage(data:data) {
+                Image(uiImage:photo).resizable().scaledToFit().frame(maxHeight:340)
+            } else { PaperPad(doc: doc, colors: true) }
+            if title == "Рисунок-стикер" {
+                LocalPicture(title:"Фото с iPad") { image in
+                    guard let data=image.jpegData(compressionQuality:0.8),data.count < 2_500_000 else {problem="Слишком большое фото";return}
+                    save(data);dismiss()
+                }.disabled(mark == nil && !doc.empty)
+                Text("На странице удерживайте стикер для перемещения. Двумя пальцами изменяйте размер и поворачивайте.").font(.footnote)
+            }
             if let problem { Text(problem) }
             if mark == nil {
                 Button { browse = true } label: { Label("Из скетчей",systemImage:"square.stack") }
@@ -283,6 +295,7 @@ struct HandwrittenQuestion: View {
     @State private var text = ""
     @State private var status = ""
     @State private var working = false
+    @State private var variants = [String]()
     @Environment(\.dismiss) private var dismiss
     @AppStorage("paper") private var paper = Paper.paper
 
@@ -295,11 +308,12 @@ struct HandwrittenQuestion: View {
                     .disabled(working || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             }
             Text("«\(passage.text)»").lineLimit(2).font(.system(.title3, design: .serif))
+            WritingLanguage().disabled(working)
             PaperPad(doc: doc).frame(minHeight: 125)
             HStack {
                 Button("Распознать почерк") { recognize() }.buttonStyle(.bordered)
                     .disabled(doc.empty || working)
-                if working { ProgressView() }
+                if working { ProgressView() } else { WritingChoices(options:variants,text:$text) }
             }
             if !status.isEmpty { Text(status).font(.footnote).foregroundStyle(.secondary) }
             TextField("Напишите пальцем выше или введите вопрос здесь", text: $text, axis: .vertical)
@@ -322,22 +336,11 @@ struct HandwrittenQuestion: View {
                 drawing.image(from: area, scale: 2).draw(at: .zero)
             }
         }
-        guard let cg = image.cgImage else { return }
         working = true
         status = ""
         Task {
-            let result = await Task.detached(priority: .userInitiated) { () -> String in
-                do {
-                    let request = VNRecognizeTextRequest()
-                    request.recognitionLevel = .accurate
-                    request.usesLanguageCorrection = true
-                    let languages = try request.supportedRecognitionLanguages()
-                    let supported = languages.filter { $0.hasPrefix("ru") } + languages.filter { $0 == "en-US" }
-                    if !supported.isEmpty { request.recognitionLanguages = supported }
-                    try VNImageRequestHandler(cgImage: cg, options: [:]).perform([request])
-                    return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: " ")
-                } catch { return "" }
-            }.value
+            variants = await WrittenText.options(image).map { String($0.prefix(600)) }
+            let result = variants.first ?? ""
             working = false
             if result.isEmpty { status = "Не удалось прочитать. Попробуйте раздельные печатные буквы или клавиатуру." }
             else { text = String(result.prefix(600)); status = "Проверьте, правильно ли прочитаны слова." }

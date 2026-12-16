@@ -46,6 +46,8 @@ struct ConnectionsPage: View {
     @AppStorage("shade") private var shade = 0.0
     @State private var quotes = [QuoteRef]()
     @State private var loaded = false
+    @State private var focus:UUID?
+    @State private var topic:String?
     @State private var chosen: QuoteRef?
     @State private var pairs = [Parallel]()
     @State private var showAll = false
@@ -65,7 +67,7 @@ struct ConnectionsPage: View {
                     if !loaded { ProgressView() }
                     else if let chosen {
                         Button { self.chosen = nil } label: { Label("Ко всем цитатам",systemImage:"chevron.left") }
-                        quotation(chosen)
+                        comparison(chosen)
                         HStack(spacing:16) {
                             Button("Открыть в книге") { open(chosen) }
                             Button("Разобрать цитату") { material = ReadingMaterial(title:"Цитата",text:chosen.text) }
@@ -94,6 +96,7 @@ struct ConnectionsPage: View {
                             }
                         }
                     } else {
+                        overview
                         Text("Выберите цитату. InkMind подберёт в других книгах заметки с общими словами и темами. Поиск работает на iPad. ИИ получает только выбранные цитаты после подтверждения.")
                             .foregroundStyle(.secondary).font(.subheadline)
                         TextField("Поиск по тексту или названию книги",text:$search).textFieldStyle(.roundedBorder)
@@ -101,16 +104,9 @@ struct ConnectionsPage: View {
                             ContentUnavailableView("Здесь встретятся ваши книги",systemImage:"books.vertical",
                                 description:Text("Нарисуйте сердечко, выделите текст маркером или подчеркните фразу в двух книгах."))
                         } else {
-                            LazyVStack(alignment:.leading,spacing:15) {
-                                ForEach(filtered) { quote in
-                                    Button { select(quote) } label: {
-                                        HStack {
-                                            quotation(quote)
-                                            Spacer()
-                                            Image(systemName:"chevron.right").foregroundStyle(.secondary)
-                                        }.contentShape(Rectangle())
-                                    }.buttonStyle(.plain)
-                                    Hairline()
+                            LazyVGrid(columns:[GridItem(.adaptive(minimum:228,maximum:380),spacing:16,alignment:.top)],spacing:16) {
+                                ForEach(filtered.filter { topic == nil || $0.keys.contains(topic ?? "") }) { quote in
+                                    Button { select(quote) } label: { panel(quote,compact:true) }.buttonStyle(.plain)
                                 }
                             }
                         }
@@ -133,11 +129,100 @@ struct ConnectionsPage: View {
     }
 
     private func select(_ quote: QuoteRef) {
+        focus=nil
         chosen = quote
         showAll = false
         let other = quotes.filter { $0.book.id != quote.book.id }
         pairs = other.map { Parallel(quote:$0,shared:TopicMatch.shared($0.keys,quote.keys)) }
             .sorted { $0.score > $1.score }
+    }
+
+    private var topics:[String] {
+        var index=[String:Set<UUID>]()
+        for ref in quotes {for term in ref.keys { index[term,default:[]].insert(ref.book.id) }}
+        return index.keys.filter { (index[$0]?.count ?? 0)>1 }.sorted {
+            let a=index[$0]?.count ?? 0,b=index[$1]?.count ?? 0
+            return a==b ? $0<$1 : a>b
+        }
+    }
+    private var overview:some View {
+        let common=topics
+        return VStack(alignment:.leading,spacing:17) {
+            HStack {
+                stat("Книг",Set(quotes.map{$0.book.id}).count)
+                stat("Цитат",quotes.count)
+                stat("Общих тем и слов",common.count)
+            }
+            if !common.isEmpty {
+                ScrollView(.horizontal,showsIndicators:false){
+                    HStack {
+                        Button("Все"){topic=nil}.buttonStyle(.bordered)
+                        ForEach(Array(common.prefix(16)),id:\.self) { name in
+                            Button {topic = topic==name ? nil:name} label:{
+                                Text(name).font(.footnote).padding(.horizontal,11).frame(height:34)
+                                    .foregroundStyle(topic==name ? paper.color:paper.print)
+                                    .background(topic==name ? paper.print:paper.print.opacity(0.07),in:Capsule())
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }.padding(19).overlay(RoundedRectangle(cornerRadius:10).stroke(paper.print.opacity(0.22)))
+    }
+    private func stat(_ name:String,_ count:Int)->some View {
+        VStack(alignment:.leading) {
+            Text(String(count)).font(.system(.largeTitle,design:.serif))
+            Text(name).font(.caption)
+        }.frame(maxWidth:.infinity,alignment:.leading)
+    }
+    private func panel(_ ref:QuoteRef,compact:Bool)->some View {
+        VStack(alignment:.leading,spacing:13) {
+            HStack {
+                Cover(book:ref.book).frame(width:40,height:56)
+                VStack(alignment:.leading,spacing:3) {
+                    Text(ref.book.title).font(.headline).lineLimit(2)
+                    Text(ref.book.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer()
+            }
+            Hairline()
+            Text("«\(ref.text)»").font(.system(.body,design:.serif)).lineSpacing(3)
+                .lineLimit(compact ? 5:nil).frame(maxWidth:.infinity,minHeight:compact ? 105:60,alignment:.topLeading)
+        }.multilineTextAlignment(.leading).padding(16).background(paper.color,in:RoundedRectangle(cornerRadius:9))
+            .overlay(RoundedRectangle(cornerRadius:9).stroke(paper.print.opacity(0.24)))
+            .shadow(color:.black.opacity(0.08),radius:3,y:3)
+    }
+    private func comparison(_ ref:QuoteRef)->some View {
+        let match = visible.first(where:{$0.id==focus}) ?? visible.first
+        return VStack(spacing:16) {
+            if let match {
+                ScrollView(.horizontal,showsIndicators:false) {
+                    HStack {
+                        ForEach(visible) { pair in
+                            Button {focus=pair.id} label:{
+                                Text(pair.quote.book.title).font(.footnote).lineLimit(1).padding(10)
+                                    .foregroundStyle(pair.id==match.id ? paper.color:paper.print)
+                                    .background(pair.id==match.id ? paper.print:paper.color,in:RoundedRectangle(cornerRadius:5))
+                            }.buttonStyle(.plain)
+                        }
+                    }
+                }
+                HStack(spacing:0) {
+                    Button {open(ref)} label:{panel(ref,compact:true)}
+                    Rectangle().fill(InkColor.seal.display(paper)).frame(width:50,height:1.5)
+                        .overlay { InkGlyph("link",size:21).padding(6).background(paper.color,in:Circle()) }
+                    Button {open(match.quote)} label:{panel(match.quote,compact:true)}
+                }.buttonStyle(.plain)
+                Text(match.caption).font(.subheadline.bold()).multilineTextAlignment(.center)
+                HStack {
+                    Button("Центр на второй книге"){select(match.quote)}
+                    Button("Сопоставить с ИИ"){
+                        material=ReadingMaterial(title:"Две цитаты",text:"1. «\(ref.text)»\n\n2. «\(match.quote.text)»",comparison:true)
+                    }
+                }.buttonStyle(.bordered).font(.subheadline)
+                DisclosureGroup("Показать обе цитаты полностью") {quotation(ref);quotation(match.quote)}
+            } else { panel(ref,compact:false) }
+        }.padding(16).background(paper.print.opacity(0.055),in:RoundedRectangle(cornerRadius:12))
     }
 
     private func quotation(_ quote: QuoteRef) -> some View {

@@ -198,7 +198,7 @@ final class ReadingMeter: ObservableObject {
 struct PageRail: View {
     let count: Int
     let current: Int
-    let bookmarks: [(Int, Color)]
+    let bookmarks: [(Int, Color, String)]
     let paper: Paper
     let jump: (Int) -> Void
     let searching: (Bool) -> Void
@@ -229,13 +229,20 @@ struct PageRail: View {
                     let pointer = x(selected, width: w)
                     rule(CGPoint(x:8,y:center), CGPoint(x:w-8,y:center), paper.print.opacity(0.26), 1.25)
                     rule(CGPoint(x:8,y:center), CGPoint(x:pointer,y:center), paper.print, 2.2)
-                    for (n,color) in bookmarks {
+                    for (n,color,_) in bookmarks {
                         let dx = x(n,width:w)
                         rule(CGPoint(x:dx,y:center-12),CGPoint(x:dx,y:center+7),color,3.8)
                     }
                     let r = CGRect(x:pointer-6,y:center-6,width:12,height:12)
                     ctx.fill(Path(ellipseIn:r), with:.color(paper.print))
                     ctx.stroke(Path(ellipseIn:r), with:.color(paper.color), lineWidth:1.6)
+                }
+                if preview != nil, let label=bookmarks.first(where:{$0.0==selected}) {
+                    Label(label.2,systemImage:"bookmark.fill").font(.subheadline.bold()).lineLimit(1)
+                        .padding(.horizontal,15).padding(.vertical,9)
+                        .foregroundStyle(label.1).background(paper.color,in:RoundedRectangle(cornerRadius:7))
+                        .overlay(RoundedRectangle(cornerRadius:7).stroke(label.1.opacity(0.6)))
+                        .frame(maxWidth:min(320,w)).position(x:w/2,y:focused ? -90 : -53)
                 }
                 if focused {
                     precision(width: w).offset(y: -58).transition(.scale(scale: 0.85, anchor: .bottom).combined(with: .opacity))
@@ -318,11 +325,16 @@ struct PageTurn: View {
         GeometryReader { geometry in
             let w = geometry.size.width
             ZStack {
-                Color.black.opacity(slide ? 0 : 0.085)
-                LinearGradient(colors: [.clear, .black.opacity(0.135), .clear],
-                               startPoint: .leading, endPoint: .trailing)
-                    .frame(width: w * 0.46)
-                    .offset(x: CGFloat(direction) * (slide ? -0.65 : 0.47) * w)
+                if InkMode.active {
+                    Rectangle().fill(.black.opacity(0.16)).opacity(slide ? 0 : 1)
+                    PaperStock(paper:.light).opacity(slide ? 0 : 0.27)
+                } else {
+                    LinearGradient(colors:[.black.opacity(0.19),.clear],
+                        startPoint:direction > 0 ? .trailing : .leading,endPoint:direction > 0 ? .leading : .trailing)
+                        .frame(width:min(146,w*0.19))
+                        .frame(maxWidth:.infinity,alignment:direction > 0 ? .trailing : .leading)
+                        .opacity(slide ? 0 : 1)
+                }
             }.clipped().onAppear {
                 withAnimation(.easeOut(duration: 0.32)) { slide = true }
             }

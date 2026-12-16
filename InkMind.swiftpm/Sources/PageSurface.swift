@@ -1,9 +1,32 @@
 import SwiftUI
 import PDFKit
+import CoreText
 
 enum Typeface: String, CaseIterable {
     case georgia = "Georgia", palatino = "Palatino", times = "Times New Roman", york = "New York"
     case avenir = "Avenir Next", verdana = "Verdana", system = "Системный"
+    case ptSerif = "PT Serif", ptSans = "PT Sans", merriweather = "Merriweather", literata = "Literata"
+    case lora = "Lora", openSans = "Open Sans", roboto = "Roboto"
+
+    private static let registered: [Typeface:String] = {
+        #if SWIFT_PACKAGE
+        let bundle = Bundle.module
+        #else
+        let bundle = Bundle.main
+        #endif
+        var result = [Typeface:String]()
+        for face:Typeface in [.ptSerif,.ptSans,.merriweather,.literata,.lora,.openSans,.roboto] {
+            let resource = face.rawValue.lowercased().replacingOccurrences(of:" ",with:"")
+            guard let url = bundle.url(forResource:resource,withExtension:"ttf") ??
+                    bundle.url(forResource:resource,withExtension:"ttf",subdirectory:"Resources"),
+                  let provider = CGDataProvider(url:url as CFURL), let font = CGFont(provider),
+                  let name = font.postScriptName else { continue }
+            CTFontManagerRegisterFontsForURL(url as CFURL,.process,nil)
+            result[face] = name as String
+        }
+        return result
+    }()
+
     func font(_ size: CGFloat) -> UIFont {
         let base = UIFont.systemFont(ofSize: size)
         if self == .system { return base }
@@ -12,6 +35,11 @@ enum Typeface: String, CaseIterable {
         }
         let names: [Typeface: String] = [.palatino: "Palatino-Roman", .times: "TimesNewRomanPSMT",
                                         .avenir: "AvenirNext-Regular"]
+        if let name = Self.registered[self], let font = UIFont(name:name,size:size) {
+            let axis = NSNumber(value:0x77676874) // wght
+            let descriptor = font.fontDescriptor.addingAttributes([.init(rawValue:kCTFontVariationAttribute as String):[axis:400]])
+            return UIFont(descriptor:descriptor,size:size)
+        }
         return UIFont(name: names[self] ?? rawValue, size: size) ?? base
     }
 }
@@ -42,6 +70,7 @@ struct PageSurface: UIViewRepresentable {
     var onClip:(UIImage)->Void
     var intercept:(Int)->Bool
     let marks: [Annotation]
+    var onTransform:(Annotation)->Void
     var onMark: (Annotation, Bool) -> Void
     var onGame: (DrawnBoard) -> Void
     var onFigure: (String) -> Void
@@ -185,6 +214,8 @@ final class ReadingSurface: UIView {
     private let clearing = InkClearing(frame: .zero)
     private let overlay = InkOverlay()
     private let marginalia = Marginalia()
+    private let handles = StickerTouch()
+    private var pendingTurn: Task<Void,Never>?
     private let pageTap = UITapGestureRecognizer()
     private let message = UILabel()
     private var config: PageSurface?
@@ -229,8 +260,12 @@ final class ReadingSurface: UIView {
         message.numberOfLines = 0
         message.isHidden = true
         leaves.forEach { addSubview($0) }
-        [gutter, pdfView, message, marginalia, clearing, overlay].forEach { addSubview($0) }
+        [gutter, pdfView, message, marginalia, clearing, overlay, handles].forEach { addSubview($0) }
         overlay.completed = { [weak self] path in self?.select(path) }
+        handles.marks=marginalia
+        handles.isMultipleTouchEnabled=true
+        handles.tapped={ [weak self] item in self?.config?.onMark(item,false) }
+        handles.commit={ [weak self] item,point in self?.move(item,to:point) }
         marginalia.isUserInteractionEnabled = false
         marginalia.backgroundColor = .clear
         pageTap.addTarget(self, action: #selector(tapped(_:)))
@@ -251,6 +286,7 @@ final class ReadingSurface: UIView {
     @objc private func tapped(_ gesture: UITapGestureRecognizer) {
         guard let config else { return }
         if config.passage != nil { config.onRestore(); return }
+        if !handles.isHidden && handles.point(inside:gesture.location(in:self),with:nil) { return }
         if let mark = marginalia.hit([gesture.location(in: self)]), [.note, .sticker, .favorite].contains(mark.tool) {
             config.onMark(mark, false)
             return
@@ -292,8 +328,35 @@ final class ReadingSurface: UIView {
         return PageSample(units:range.length,pages:last-first+1,words:PageSample.wordCount(text))
     }
 
-    func turn(_ direction: Int,skipInsert:Bool=false) {
+    private func move(_ source:Annotation,to point:CGPoint) {
+        guard let config, config.index == source.section else {return}
+        var mark=source
+        if config.book.isPDF,let page=pdfView.document?.page(at:config.index) {
+            mark.points=[pdfView.convert(point,to:page)]
+        } else {
+            let words=leaves.filter{!$0.isHidden}.flatMap{$0.words(section.string,in:overlay)}
+            func distance(_ box:WordBox)->CGFloat {hypot(box.rect.midX-point.x,box.rect.midY-point.y)}
+            guard let anchor=words.min(by:{distance($0)<distance($1)}),anchor.rect.height>0 else{return}
+            mark.range=anchor.range
+            mark.quote=(section.string as NSString).substring(with:anchor.range)
+            mark.points=[CGPoint(x:(point.x-anchor.rect.minX)/anchor.rect.height,y:(point.y-anchor.rect.minY)/anchor.rect.height)]
+        }
+        config.onTransform(mark)
+    }
+
+    func turn(_ direction: Int,skipInsert:Bool=false,refreshed:Bool=false) {
         guard let config, config.passage == nil else { return }
+        if InkMode.active && !refreshed {
+            guard pendingTurn == nil else{return}
+            pendingTurn=Task { @MainActor [weak self] in
+                try? await Task.sleep(for:.milliseconds(145))
+                guard !Task.isCancelled,let self else{return}
+                self.pendingTurn=nil
+                self.turn(direction,skipInsert:skipInsert,refreshed:true)
+            }
+            return
+        }
+        handles.reset()
         if !skipInsert && config.intercept(direction) {return}
         let target = first + columns * direction
         guard !config.book.isPDF, spans.indices.contains(target) else {
@@ -311,6 +374,8 @@ final class ReadingSurface: UIView {
 
     func configure(_ next: PageSurface) {
         let changed = config?.index != next.index || config?.book.id != next.book.id || config?.jumpID != next.jumpID
+        if changed { pendingTurn?.cancel();pendingTurn=nil;handles.reset() }
+        handles.isHidden = next.selecting || next.passage != nil || (next.tool != nil && !next.choosingSticker) || next.pendingSticker != nil
         if changed || !next.selecting || next.passage != nil { questionTask?.cancel(); questionTask = nil }
         if changed || config?.style != next.style || config?.spread != next.spread {
             needsPages = true
@@ -356,6 +421,7 @@ final class ReadingSurface: UIView {
         clearInk()
         overlay.frame = bounds
         marginalia.frame = bounds
+        handles.frame = bounds
         message.frame = bounds.insetBy(dx: 22, dy: 10)
         message.text = BookError.missing.localizedDescription
         message.textColor = config.style.paper.ink

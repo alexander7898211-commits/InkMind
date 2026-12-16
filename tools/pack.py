@@ -1,10 +1,12 @@
-"""Package only the app code, bundled handwriting font and its license."""
+"""Package only the app code, bundled fonts and their licenses."""
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 
 root = Path("InkMind.swiftpm")
 paths = [root / "Package.swift", *sorted((root / "Sources").glob("*.swift"))]
 paths += [root / "Sources/Resources" / name for name in ("MarckScript-Regular.ttf", "OFL.txt")]
+for face in ("ptserif","ptsans","literata","merriweather","roboto","lora","opensans"):
+    paths += [root / "Sources/Resources" / (face+suffix) for suffix in (".ttf","-OFL.txt")]
 assert len(paths) > 5
 Path("dist").mkdir(exist_ok=True)
 with ZipFile("dist/InkMind-iPad.zip", "w", ZIP_DEFLATED) as out:

@@ -20,7 +20,7 @@ struct ToolRibbon: View {
             let length = min(43, max(26, (geo.size.width - (compact ? 82 : 221)) / 9))
             HStack(spacing: compact ? 0 : 4) {
                 Button(action: undo) {
-                    Image(systemName: "arrow.uturn.backward").frame(width:length,height:42)
+                    InkGlyph("arrow.uturn.backward").frame(width:length,height:42)
                 }.disabled(!canUndo).accessibilityLabel("Отменить последнее действие")
                 Divider().frame(height: 20).padding(.horizontal, 4)
                 ForEach(MarkTool.tools, id: \.self) { mode in
@@ -28,9 +28,10 @@ struct ToolRibbon: View {
                         choose(mode)
                         indicate(mode)
                     } label: {
-                        Image(systemName: mode.symbol)
+                        InkGlyph(mode.symbol)
                             .frame(width:length,height:40)
-                            .background(mode == tool ? paper.print.opacity(0.13) : Color.clear, in: Circle())
+                            .foregroundStyle(InkMode.active && mode == tool ? paper.color:paper.print)
+                            .background(mode == tool ? paper.print.opacity(InkMode.active ? 1:0.13) : Color.clear, in: RoundedRectangle(cornerRadius:InkMode.active ? 0:18))
                     }.accessibilityLabel(mode.rawValue)
                         .overlay(alignment:.top) {
                             if floating == mode {
@@ -39,7 +40,7 @@ struct ToolRibbon: View {
                             }
                         }
                 }
-                Menu {
+                if !InkMode.active { Menu {
                     Picker("Цвет", selection: $pigment) {
                         ForEach(Pigment.allCases, id:\.self) { item in
                             Text(item.rawValue).tag(item)
@@ -48,7 +49,7 @@ struct ToolRibbon: View {
                 } label: {
                     Circle().fill(Color(uiColor:pigment.color(paper == .night)))
                         .frame(width:22,height:22).frame(width:length,height:42)
-                }.accessibilityLabel("Цвет инструмента")
+                }.accessibilityLabel("Цвет инструмента") }
                 if !compact {
                     ZStack {
                         if floating == nil && warning == nil {

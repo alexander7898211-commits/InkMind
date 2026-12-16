@@ -25,6 +25,8 @@ struct Book: Codable, Identifiable {
             .appendingPathComponent(id.uuidString, isDirectory: true)
     }
     var pdf: URL { folder.appendingPathComponent("book.pdf") }
+    var customCover: URL { folder.appendingPathComponent("custom-cover.jpg") }
+    var displayCover: URL { FileManager.default.fileExists(atPath:customCover.path) ? customCover : preview }
     var preview: URL { folder.appendingPathComponent("cover.jpg") }
     var media: URL { folder.appendingPathComponent("media.json") }
     func illustration(_ n: Int) -> URL { folder.appendingPathComponent("picture-\(n).jpg") }
@@ -295,7 +297,8 @@ final class Library: ObservableObject {
         var copy = books
         copy[i].author = book.author
         copy[i].genre = book.genre
-        copy[i].collection = book.collection
+        let name = book.collection?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
+        copy[i].collection = name.isEmpty ? nil : name
         copy[i].tags = book.tags
         copy[i].favorite = book.favorite
         do { try replace(copy) } catch { self.error = error.localizedDescription }

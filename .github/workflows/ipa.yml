@@ -39,6 +39,10 @@ jobs:
           test -x "$app/InkMind"
           test -s "$app/MarckScript-Regular.ttf"
           test -s "$app/OFL.txt"
+          for face in ptserif ptsans literata merriweather roboto lora opensans; do
+            test -s "$app/$face.ttf"
+            test -s "$app/$face-OFL.txt"
+          done
           plutil -lint "$app/Info.plist"
           xcrun lipo "$app/InkMind" -verify_arch arm64
           mkdir -p build/Payload

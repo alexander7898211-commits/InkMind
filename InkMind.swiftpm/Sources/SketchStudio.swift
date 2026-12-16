@@ -73,7 +73,7 @@ struct SketchStudio: View {
             Hairline()
             tools
             controls
-            swatches
+            if !InkMode.active {swatches}
             DrawingCanvas(document:doc,brush:brush,color:UIColor(color).withAlphaComponent(strength),
                           width:width * (0.65 + 0.35 * strength))
                 .background(Color.white).clipShape(RoundedRectangle(cornerRadius:10))
@@ -111,7 +111,7 @@ struct SketchStudio: View {
                 if Bundle.main.object(forInfoDictionaryKey:"NSPhotoLibraryAddUsageDescription") != nil {
                     Button { export(photo:true) } label: { Label("Сохранить в «Фото»",systemImage:"photo") }
                 }
-            } label: { Image(systemName:"square.and.arrow.up").frame(width:42,height:42) }
+            } label: { InkGlyph("square.and.arrow.up").frame(width:42,height:42) }
                 .disabled(doc.empty || busy).accessibilityLabel("Экспорт")
             Button("Сохранить") {
                 do {
@@ -130,20 +130,20 @@ struct SketchStudio: View {
                     ForEach(Brush.studio,id:\.self) { tool in
                         Button { brush = tool; naming = false } label: {
                             VStack(spacing:4) {
-                                Image(systemName:tool.symbol).font(.system(size:19))
+                                InkGlyph(tool.symbol).font(.system(size:19))
                                 Text(tool.rawValue).font(.caption2).lineLimit(1)
                             }.padding(.horizontal,7).frame(minWidth:56,minHeight:52)
                                 .foregroundStyle(brush == tool ? paper.color : paper.print)
-                                .background(brush == tool ? paper.print : .clear,in:RoundedRectangle(cornerRadius:7))
+                                .background(brush == tool ? paper.print : .clear,in:RoundedRectangle(cornerRadius:InkMode.active ? 0:7))
                         }.buttonStyle(.plain)
                     }
                 }
             }
-            Button { doc.undo() } label: { Image(systemName:"arrow.uturn.backward").frame(width:32,height:44) }
+            Button { doc.undo() } label: { InkGlyph("arrow.uturn.backward").frame(width:32,height:44) }
                 .disabled(!doc.canUndo).accessibilityLabel("Отменить")
-            Button { doc.redo() } label: { Image(systemName:"arrow.uturn.forward").frame(width:32,height:44) }
+            Button { doc.redo() } label: { InkGlyph("arrow.uturn.forward").frame(width:32,height:44) }
                 .disabled(!doc.canRedo).accessibilityLabel("Вернуть")
-            Button { doc.clear() } label: { Image(systemName:"trash").frame(width:32,height:44) }
+            Button { doc.clear() } label: { InkGlyph("trash").frame(width:32,height:44) }
                 .disabled(doc.empty).accessibilityLabel("Очистить")
         }
     }
@@ -154,7 +154,7 @@ struct SketchStudio: View {
             Slider(value:$width,in:0.5...14,step:0.5).accessibilityLabel("Толщина")
             Text("Нажим \(Int((strength*100).rounded())) %").monospacedDigit()
             Slider(value:$strength,in:0.1...1,step:0.02).accessibilityLabel("Нажим")
-            Capsule().fill(color.opacity(strength)).frame(width:39,height:width * 1.5)
+            Capsule().fill((InkMode.active ? Color.black : color).opacity(strength)).frame(width:39,height:width * 1.5)
         }.font(.subheadline).disabled(brush == .erase)
     }
 
@@ -180,7 +180,7 @@ struct SketchStudio: View {
             }
             ColorPicker("Смешать цвет",selection:$color,supportsOpacity:false).labelsHidden()
             Button { toggleColor(currentColor) } label: {
-                Image(systemName:custom.contains(currentColor) ? "minus.circle" : "plus.circle").frame(width:40,height:42)
+                InkGlyph(custom.contains(currentColor) ? "minus.circle" : "plus.circle").frame(width:40,height:42)
             }.accessibilityLabel(custom.contains(currentColor) ? "Убрать из моих цветов" : "Добавить в мои цвета")
         }
     }

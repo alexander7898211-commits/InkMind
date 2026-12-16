@@ -105,6 +105,13 @@ struct SketchGallery: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage("paper") private var paper = Paper.paper
     @AppStorage("shade") private var shade = 0.0
+    @State private var search=""
+    @State private var recent=true
+    @AppStorage("galleryLarge") private var large=false
+    private var pieces:[SketchItem] {
+        store.list.filter{ search.isEmpty || $0.title.localizedCaseInsensitiveContains(search) }
+            .sorted { recent ? $0.modified > $1.modified : $0.title.localizedStandardCompare($1.title) == .orderedAscending }
+    }
     @State private var draft: SketchDraft?
     @State private var deleting: SketchItem?
 
@@ -125,12 +132,22 @@ struct SketchGallery: View {
                         Button("Создать скетч") { create() }.buttonStyle(.bordered)
                     }.padding(.top,84)
                 } else {
-                    LazyVGrid(columns:[GridItem(.adaptive(minimum:195,maximum:320),spacing:22)],spacing:22) {
-                        ForEach(store.list) { item in card(item) }
+                    HStack(spacing:14) {
+                        Text("АЛЬБОМ   ·   \(pieces.count)").font(.caption.bold()).tracking(1.7)
+                        Spacer()
+                        Picker("Порядок",selection:$recent) {
+                            Text("Недавние").tag(true);Text("По имени").tag(false)
+                        }.pickerStyle(.segmented).frame(maxWidth:240)
+                        Button {large.toggle()} label:{Image(systemName:large ? "square.grid.3x3":"square.grid.2x2")}
+                            .accessibilityLabel("Масштаб скетчей")
+                    }.padding(.horizontal,24)
+                    if pieces.isEmpty {ContentUnavailableView.search(text:search)}
+                    LazyVGrid(columns:[GridItem(.adaptive(minimum:large ? 292:178,maximum:large ? 490:314),spacing:24)],spacing:27) {
+                        ForEach(pieces) { item in card(item) }
                     }.padding(24)
                 }
             }.background(PaperStock(paper:paper).ignoresSafeArea())
-                .navigationTitle("Скетчи")
+                .navigationTitle("Скетчи").searchable(text:$search,prompt:"Название рисунка")
                 .toolbar {
                     if onPick != nil {
                         ToolbarItem(placement:.cancellationAction) { Button("Назад") { dismiss() } }
@@ -164,8 +181,15 @@ struct SketchGallery: View {
     private func card(_ item: SketchItem) -> some View {
         VStack(alignment:.leading,spacing:9) {
             Button { open(item) } label: {
-                SketchImage(url:item.url).aspectRatio(1.34,contentMode:.fit)
-                    .overlay(RoundedRectangle(cornerRadius:7).stroke(paper.print.opacity(0.17),lineWidth:0.6))
+                SketchImage(url:item.url).aspectRatio(1.18,contentMode:.fit)
+                    .padding(11).background(.white)
+                    .overlay(Rectangle().inset(by:6).stroke(.black.opacity(0.15),lineWidth:0.6))
+                    .background(Color(white:0.84).offset(x:2,y:3))
+                    .shadow(color:.black.opacity(0.14),radius:6,y:5)
+                    .overlay(alignment:.top) {
+                        Rectangle().fill(Color(red:0.84,green:0.78,blue:0.64).opacity(0.64))
+                            .frame(width:58,height:16).rotationEffect(.degrees(-3)).offset(y:-6)
+                    }
             }.accessibilityLabel(item.title).buttonStyle(.plain)
             HStack {
                 Button { open(item) } label: {

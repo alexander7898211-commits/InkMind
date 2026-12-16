@@ -71,18 +71,19 @@ struct MarginTools:View {
             VStack(spacing:4){
                 ForEach(MarkTool.tools,id:\.self){mode in
                     Button{pick(mode)}label:{
-                        Image(systemName:mode.symbol).frame(width:38,height:40)
+                        InkGlyph(mode.symbol).frame(width:38,height:40)
                             .foregroundStyle(mode==tool ? paper.color:paper.print)
-                            .background(mode==tool ? paper.print:.clear,in:Circle())
+                            .background(mode==tool ? paper.print:.clear,in:RoundedRectangle(cornerRadius:InkMode.active ? 0 : 17))
                     }.accessibilityLabel(mode.rawValue)
                 }
             }.padding(4)
-        }.frame(width:46).frame(maxHeight:360).background(paper.color.opacity(opacity),in:RoundedRectangle(cornerRadius:17))
-            .overlay(RoundedRectangle(cornerRadius:17).stroke(paper.print.opacity(0.2)))
+        }.frame(width:46).frame(maxHeight:360).background(paper.color.opacity(InkMode.active ? 1:opacity),in:RoundedRectangle(cornerRadius:InkMode.active ? 1:17))
+            .overlay(RoundedRectangle(cornerRadius:InkMode.active ? 1:17).stroke(paper.print.opacity(0.2)))
             .shadow(color:.black.opacity(0.08),radius:4,y:3).padding(.horizontal,4)
     }
 }
 struct InkLook: View {
+    @AppStorage("paper") private var paper=Paper.paper
     @AppStorage("leftHand") private var leftHand=false
     @AppStorage("sideTools") private var side=true
     @AppStorage("railOpacity") private var opacity=0.94
@@ -90,10 +91,29 @@ struct InkLook: View {
     @AppStorage("paperGrain") private var grain=1.0
     var body:some View {
         Group {
-            Toggle("Боковая панель пера",isOn:$side)
-            Toggle("Панель справа для левшей",isOn:$leftHand)
-            HStack {Text("Фон панели");Slider(value:$opacity,in:0.36...1)}
-            HStack {Text("Фактура бумаги");Slider(value:$grain,in:0...1.8)}
+            Toggle("Инструменты сбоку страницы",isOn:$side)
+            if side { Toggle("Справа · для левшей",isOn:$leftHand) }
+            Text(side ? (leftHand ? "Перо и ластик будут у правого края, чтобы левая рука не перекрывала кнопки." : "При нажатии карандаша инструменты откроются слева.") : "При нажатии карандаша инструменты откроются под текстом.").font(.caption).foregroundStyle(.secondary)
+            ZStack(alignment:side ? (leftHand ? .trailing : .leading) : .bottom) {
+                PaperStock(paper:paper)
+                VStack(alignment:.leading,spacing:9) {
+                    Text("Вечерняя глава").font(.system(.title3,design:.serif))
+                    ForEach(0..<4,id:\.self) { n in
+                        Rectangle().fill(paper.print.opacity(0.5)).frame(height:3).padding(.trailing,n == 3 ? 62 : 0)
+                    }
+                }.padding(.horizontal,5)
+                let layout = side ? AnyLayout(VStackLayout(spacing:5)) : AnyLayout(HStackLayout(spacing:6))
+                layout {
+                    ForEach(["pencil","highlighter","eraser"],id:\.self) { icon in
+                        InkGlyph(icon,size:19).frame(width:30,height:30)
+                    }
+                }.padding(5).background(paper.color.opacity(side && !InkMode.active ? opacity : 1))
+                    .overlay(Rectangle().stroke(paper.print.opacity(0.25))).padding(6)
+            }.frame(height:134).overlay(Rectangle().stroke(paper.print.opacity(0.14)))
+            if !InkMode.active {
+                if side {HStack {Text("Фон · \(Int(opacity*100)) %");Slider(value:$opacity,in:0.36...1)}}
+                HStack {Text("Зерно · \(Int(grain/1.8*100)) %");Slider(value:$grain,in:0...1.8)}
+            }
             Toggle("Выравнивать фигуры при задержке",isOn:$snap)
         }.font(.subheadline)
     }

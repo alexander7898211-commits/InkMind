@@ -74,7 +74,7 @@ final class InkSheet: UIView {
             CTFontManagerRegisterFontsForURL(file as CFURL, .process, nil)
         }
     }()
-    static let ink = InkColor.seal.dye
+    static var ink:UIColor {InkColor.seal.dye}
 
     private let storage = NSTextStorage()
     let layout = NSLayoutManager()

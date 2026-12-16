@@ -351,7 +351,11 @@ struct BookNavigation: View {
                                 Image(systemName: bookmark ? "bookmark.fill" : item.tool.symbol)
                                     .foregroundStyle(Color(uiColor: item.pigment.color(paper == .night)))
                                 VStack(alignment: .leading, spacing: 5) {
-                                    if !item.comment.isEmpty { Text(item.comment).bold().lineLimit(2) }
+                                    if bookmark {
+                                        Text(item.bookmarkName).bold().lineLimit(2)
+                                        if let kind=item.bookmarkKind { Text(kind).font(.caption).foregroundStyle(.secondary) }
+                                    }
+                                    if !item.comment.isEmpty && (!bookmark || item.bookmarkTitle != nil) { Text(item.comment).bold().lineLimit(2) }
                                     Text(item.quote).font(.system(.body, design: .serif)).lineLimit(3)
                                     Text("\(book.isPDF ? "Страница" : "Часть") \(item.section + 1)").font(.caption)
                                 }.multilineTextAlignment(.leading)

@@ -87,20 +87,21 @@ struct Reader: View {
     private var page: some View {
         let id = jumpID
         return PageSurface(book: book, index: index, initialOffset: offset, jumpID: id, style: style, spread: spread,
-            selecting: selecting, circle: circle, tool: tool, pigment: pigment, pendingSticker: pendingSticker,
+            selecting: selecting, circle: circle, tool: tool, pigment: InkMode.active ? .graphite : pigment, pendingSticker: pendingSticker,
             choosingSticker:moving,strokeWidth:strokeWidth,onClip:{image in pick(nil);clip=BookClip(image:image)},intercept:intercept,
             marks: quiet ? [] : marks.items.filter { $0.section == index && $0.bookmark != true && (!hidden.contains($0.tool) || (moving && $0.tool == .sticker)) },
+            onTransform:{ item in marks.save(item); if moving {chosenSticker=item} },
             onMark: { mark, erase in
                 warning = nil
                 if erase { marks.save(mark, delete: true) }
                 else if mark.tool == .sticker {
                     if pendingSticker != nil {
                         var moved=mark
-                        if let prior=chosenSticker {moved.id=prior.id;moved.date=prior.date}
+                        if let prior=chosenSticker {moved.id=prior.id;moved.date=prior.date;moved.stickerScale=prior.stickerScale;moved.stickerAngle=prior.stickerAngle}
                         marks.save(moved)
                         pick(nil)
                     } else if moving {
-                        chosenSticker=mark;pendingSticker=mark.sticker;warning="Укажите новое место"
+                        chosenSticker=mark;warning="Тяните стикер или поверните двумя пальцами"
                     } else { sticker = mark; drawingEditor = true }
                 } else if mark.tool == .note { editing = mark }
                 else if mark.tool == .favorite && marks.items.contains(where: { $0.id == mark.id }) { editing = mark }
@@ -226,7 +227,7 @@ struct Reader: View {
             sticker = nil
         }) {
             StickerEditor(mark: sticker,move:{
-                moving=true;tool = .sticker;warning="Выберите подсвеченный стикер"
+                moving=true;tool = .sticker;warning="Тяните стикер • Два пальца для размера и поворота"
                 pendingSticker=nil;chosenSticker=nil
             }) { data in
                 if var item = sticker {
@@ -271,7 +272,7 @@ struct Reader: View {
             Button { toggleBookmark() } label: {
                 symbol(ribbon == nil ? "bookmark" : "bookmark.fill")
                     .foregroundStyle(Color(uiColor: (ribbon?.pigment ?? .graphite).color(paper == .night)))
-            }.accessibilityLabel(ribbon == nil ? "Добавить закладку" : "Изменить закладку")
+            }.accessibilityLabel(ribbon == nil ? "Добавить закладку" : "Снять закладку")
             Button {
                 answer.close()
                 selecting = false
@@ -300,7 +301,7 @@ struct Reader: View {
     }
 
     private func symbol(_ name: String) -> some View {
-        Image(systemName: name).font(.body).frame(width: 40, height: 44)
+        InkGlyph(name).font(.body).frame(width: 40, height: 44)
     }
 
     private var menu: some View {
@@ -341,9 +342,9 @@ struct Reader: View {
 
     private var currentPage: Int { meter.map.page(index, book.isPDF ? 0 : visible.location) }
 
-    private var ticks: [(Int,Color)] {
+    private var ticks: [(Int,Color,String)] {
         marks.items.filter { $0.bookmark == true }.map { item in
-            (meter.map.page(item.section, item.range.location), Color(uiColor: item.pigment.color(paper == .night)))
+            (meter.map.page(item.section, item.range.location), Color(uiColor: item.pigment.color(paper == .night)), item.bookmarkName)
         }
     }
 
@@ -376,9 +377,9 @@ struct Reader: View {
         } else if let tool,sideTools {
             HStack(spacing:16) {
                 Button{marks.undo()}label:{symbol("arrow.uturn.backward")}.disabled(!marks.canUndo)
-                Menu {
+                if !InkMode.active { Menu {
                     Picker("Цвет",selection:$pigment){ForEach(Pigment.allCases,id:\.self){Text($0.rawValue)}}
-                }label:{Circle().fill(Color(uiColor:pigment.color(paper == .night))).frame(width:24,height:24)}
+                }label:{Circle().fill(Color(uiColor:pigment.color(paper == .night))).frame(width:24,height:24)} }
                 if tool.freehand || tool == .highlight || tool == .underline {
                     Slider(value:tool == .highlight ? $highWidth:$nib,in:tool == .highlight ? 8...65:0.6...10).frame(maxWidth:175)
                 }
@@ -461,14 +462,16 @@ struct Reader: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("Страница").font(.system(.title2, design: .serif))
+                if !InkMode.active {
                 Picker("Тема", selection: $paper) {
                     ForEach(Paper.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented)
+                }
                 HStack {
-                    Image(systemName: "sun.min")
+                    InkGlyph("sun.min")
                     Slider(value: Binding(get: { 1 - shade }, set: { shade = 1 - $0 }), in: 0.45...1)
                         .accessibilityLabel("Яркость страницы")
-                    Image(systemName: "sun.max")
+                    InkGlyph("sun.max")
                 }
                 HStack {
                     Text("Холоднее")
@@ -543,16 +546,16 @@ struct Reader: View {
     }
 
     private func toggleBookmark() {
-        if let ribbon { editing = ribbon; return }
+        if let ribbon { marks.save(ribbon,delete:true); return }
         let text: String
         if book.isPDF {
             text = PDFDocument(url: book.pdf)?.page(at: index)?.string ?? ""
         } else { text = (try? String(contentsOf: book.section(index), encoding: .utf8)) ?? "" }
         let start = book.isPDF ? 0 : min(visible.location, (text as NSString).length)
         let quote = (text as NSString).substring(from: start).trimmingCharacters(in: .whitespacesAndNewlines)
-        marks.save(Annotation(section: index, range: NSRange(location: start, length: 1),
+        editing = Annotation(section: index, range: NSRange(location: start, length: 1),
                               quote: quote.isEmpty ? "Страница \(index + 1)" : String(quote.prefix(120)),
-                              tool: .note, pigment: pigment, bookmark: true, date: Date()))
+                              tool: .note, pigment: InkMode.active ? .graphite : pigment, bookmark: true, date: Date(), bookmarkKind:"Вернуться")
     }
 
     private func go(_ page: Int, _ fraction: Double) {
@@ -594,7 +597,7 @@ private struct NotesView: View {
                                     var edited = note
                                     edited.saved.toggle()
                                     notes.update(edited)
-                                } label: { Image(systemName: note.saved ? "bookmark.fill" : "bookmark") }
+                                } label: { InkGlyph(note.saved ? "bookmark.fill" : "bookmark") }
                                 .buttonStyle(.borderless)
                             }
                             Text(note.question).font(.subheadline).foregroundStyle(.secondary)

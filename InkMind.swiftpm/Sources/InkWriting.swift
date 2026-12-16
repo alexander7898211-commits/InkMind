@@ -1,22 +1,96 @@
 import SwiftUI
 import Vision
 import PencilKit
+import NaturalLanguage
+
+struct WritingLanguage: View {
+    @AppStorage("writingLanguage") var language = "ru"
+    var body: some View {
+        Picker("Язык рукописи",selection:$language) {
+            Text("Русский").tag("ru")
+            Text("Английский").tag("en")
+            Text("Авто").tag("auto")
+        }.pickerStyle(.segmented)
+    }
+}
 
 enum WrittenText {
     static func read(_ image:UIImage) async -> String {
-        guard let cg = image.cgImage else { return "" }
-        return await Task.detached(priority:.userInitiated) { () -> String in
-            do {
-                let request = VNRecognizeTextRequest()
-                request.recognitionLevel = .accurate
-                request.usesLanguageCorrection = true
-                let languages = try request.supportedRecognitionLanguages()
-                let preferred = languages.filter { $0.hasPrefix("ru") } + languages.filter { $0 == "en-US" }
-                if !preferred.isEmpty { request.recognitionLanguages = preferred }
-                try VNImageRequestHandler(cgImage:cg,options:[:]).perform([request])
-                return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator:"\n")
-            } catch { return "" }
+        await options(image).first ?? ""
+    }
+
+    static func options(_ image:UIImage) async -> [String] {
+        guard let cg = image.cgImage else { return [] }
+        let mode = UserDefaults.standard.string(forKey:"writingLanguage") ?? "ru"
+        return await Task.detached(priority:.userInitiated) { () -> [String] in
+            let request = VNRecognizeTextRequest()
+            request.recognitionLevel = .accurate
+            request.usesLanguageCorrection = true
+            let supported = (try? request.supportedRecognitionLanguages()) ?? []
+            let ordered = ["ru","en"].compactMap { code in supported.first { $0.hasPrefix(code) } }
+            request.recognitionLanguages = mode == "auto" ? ordered : ordered.filter { $0.hasPrefix(mode) }
+            if request.recognitionLanguages.isEmpty { request.recognitionLanguages = ["en-US"] }
+            request.automaticallyDetectsLanguage = mode == "auto"
+            if mode == "ru" { request.customWords = ["почему","объясни","персонаж","глава","цитата","заметка","означает","читатель","рассказчик"] }
+            do { try VNImageRequestHandler(cgImage:cg,options:[:]).perform([request]) }
+            catch { return [] }
+            let rows = (request.results ?? []).map { $0.topCandidates(5) }.filter { !$0.isEmpty }
+            guard !rows.isEmpty else { return [] }
+            let raw = rows.map { $0[0].string }.joined(separator:"\n")
+            let lang = mode == "auto" ? NLLanguageRecognizer.dominantLanguage(for:raw)?.rawValue : mode
+            let sorted = rows.map { row in
+                row.map { item -> (String,Double) in
+                    let value = repair(item.string,language:lang)
+                    let letters = value.unicodeScalars.filter { CharacterSet.letters.contains($0) }
+                    let matched = letters.filter { lang == "ru" ? (0x400...0x4FF).contains($0.value) : $0.value < 128 }
+                    let ratio = Double(matched.count)/Double(max(1,letters.count))
+                    let score = Double(item.confidence) + (lang == "ru" || lang == "en" ? 0.32*ratio : 0)
+                    return (value,score)
+                }.sorted { $0.1 > $1.1 }
+            }
+            var output = [sorted.map { $0[0].0 }.joined(separator:"\n")]
+            if raw != output[0] { output.append(raw) }
+            for index in sorted.indices where sorted[index].count > 1 {
+                var lines = sorted.map { $0[0].0 }
+                lines[index] = sorted[index][1].0
+                let value = lines.joined(separator:"\n")
+                if !output.contains(value) { output.append(value) }
+                if output.count >= 4 { break }
+            }
+            return output
         }.value
+    }
+
+    // Only harmonise look-alike characters within a mixed-alphabet word.
+    static func repair(_ source:String,language:String?) -> String {
+        guard language == "ru" || language == "en" else { return source }
+        let pairs = zip("ABCEHKMOPTXaceopxy","АВСЕНКМОРТХасеорху")
+        let mapping = Dictionary(uniqueKeysWithValues:pairs.map { language == "ru" ? ($0.0,$0.1) : ($0.1,$0.0) })
+        var word = "", result = ""
+        func flush() {
+            if word.unicodeScalars.contains(where:{ (0x400...0x4FF).contains($0.value) }),
+               word.unicodeScalars.contains(where:{ $0.value < 128 }) {
+                result += String(word.map { mapping[$0] ?? $0 })
+            } else { result += word }
+            word = ""
+        }
+        for c in source {
+            if c.isLetter { word.append(c) } else { flush(); result.append(c) }
+        }
+        flush()
+        return result
+    }
+}
+
+struct WritingChoices: View {
+    var options:[String]
+    @Binding var text:String
+    var body: some View {
+        if options.count > 1 {
+            Menu("Другие варианты") {
+                ForEach(options,id:\.self) { value in Button(String(value.prefix(100))) { text = value } }
+            }
+        }
     }
 }
 
@@ -29,6 +103,7 @@ struct WriteText: View {
     @AppStorage("paper") private var paper = Paper.paper
     @State private var busy = false
     @State private var error = ""
+    @State private var variants = [String]()
     var body: some View {
         VStack(spacing:14) {
             HStack {
@@ -38,11 +113,12 @@ struct WriteText: View {
                 Spacer()
                 Button("Вставить") { insert(text); dismiss() }.bold().disabled(busy || text.isEmpty)
             }
+            WritingLanguage().disabled(busy)
             if let image { Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:200) }
             else { PaperPad(doc:doc).frame(minHeight:142) }
             HStack {
                 Button("Распознать на iPad") { recognize() }.buttonStyle(.bordered).disabled(busy || (image == nil && doc.empty))
-                if busy { ProgressView() }
+                if busy { ProgressView() } else { WritingChoices(options:variants,text:$text) }
             }
             Text(error.isEmpty ? "Проверьте распознанный текст перед вставкой." : error).font(.footnote)
             TextEditor(text:$text).scrollContentBackground(.hidden).frame(minHeight:90,maxHeight:210)
@@ -53,7 +129,8 @@ struct WriteText: View {
         guard let sheet = image ?? SketchRenderer.image(doc.canvas.drawing,limit:2100,paper:true) else { return }
         busy = true
         Task {
-            let result = await WrittenText.read(sheet)
+            variants = await WrittenText.options(sheet)
+            let result = variants.first ?? ""
             if result.isEmpty { error = "Не удалось прочитать. Напишите крупнее печатными буквами или введите вручную." }
             else { text = result; error = "" }
             busy = false

@@ -26,6 +26,7 @@ enum MarkTool: String, Codable, CaseIterable {
 enum Pigment: String, CaseIterable, Codable {
     case graphite = "Графит", indigo = "Индиго", ochre = "Охра", sage = "Шалфей"
     func color(_ night: Bool) -> UIColor {
+        if InkMode.active {return .black}
         switch self {
         case .graphite: return night ? Paper.night.ink : Paper.paper.ink
         case .indigo: return night ? UIColor(red: 0.6, green: 0.76, blue: 1, alpha: 1)
@@ -41,8 +42,8 @@ enum Pigment: String, CaseIterable, Codable {
 struct Annotation: Identifiable, Codable, Equatable {
     var id = UUID()
     let section: Int
-    let range: NSRange
-    let quote: String
+    var range: NSRange
+    var quote: String
     let tool: MarkTool
     var pigment: Pigment
     var points = [CGPoint]()
@@ -51,6 +52,16 @@ struct Annotation: Identifiable, Codable, Equatable {
     var bookmark: Bool?
     var date: Date?
     var strokeWidth: Double?
+    var stickerScale:Double?
+    var stickerAngle:Double?
+    var bookmarkTitle:String?
+    var bookmarkKind:String?
+    var bookmarkName:String {
+        let name = (bookmarkTitle ?? "").trimmingCharacters(in:.whitespacesAndNewlines)
+        if !name.isEmpty { return name }
+        if !comment.isEmpty { return String(comment.prefix(60)) }
+        return String(quote.prefix(50))
+    }
     var isQuotation: Bool {
         [.favorite,.highlight,.underline,.note].contains(tool) && bookmark != true && range.length > 0 && !quote.isEmpty
     }
@@ -112,6 +123,7 @@ struct MarkEditor: View {
     @AppStorage("paper") private var paper = Paper.paper
     @State private var handwriting = false
     @FocusState private var writing: Bool
+    @FocusState private var naming:Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -125,17 +137,23 @@ struct MarkEditor: View {
             Button{writing=false;handwriting=true}label:{Label("Написать от руки",systemImage:"pencil.and.scribble")}
                 .sheet(isPresented:$handwriting){WriteText{ text in mark.comment += (mark.comment.isEmpty ? "" : " ") + text }}
             if mark.bookmark == true {
+                TextField("Название закладки",text:Binding(get:{mark.bookmarkTitle ?? ""},set:{mark.bookmarkTitle=$0}))
+                    .textFieldStyle(.roundedBorder).focused($naming)
+                Picker("Цель",selection:Binding(get:{mark.bookmarkKind ?? "Вернуться"},set:{mark.bookmarkKind=$0})) {
+                    ForEach(["Вернуться","Важное","Вопрос","Цитата"],id:\.self){ Text($0) }
+                }.pickerStyle(.segmented)
+                if !InkMode.active {
                 Picker("Цвет ленты", selection: $mark.pigment) {
                     ForEach(Pigment.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }.pickerStyle(.segmented)
-                TextField("Название закладки", text: $mark.comment).focused($writing)
-                Spacer()
-            } else {
+                }
+                Text("Заметка").font(.caption.bold())
+            }
             TextEditor(text: $mark.comment).scrollContentBackground(.hidden).focused($writing)
                 .font(.system(.body, design: .serif)).accessibilityLabel("Текст заметки")
-            }
-        }.padding(24).printed(on: paper).onAppear { writing = true }
-            .presentationDetents([.medium, .large])
+                .padding(8).background(paper.print.opacity(0.05),in:RoundedRectangle(cornerRadius:8))
+        }.padding(24).printed(on: paper).onAppear { if mark.bookmark == true { naming=true } else { writing=true } }
+            .presentationDetents([.large])
     }
 }
 
@@ -185,6 +203,17 @@ final class Marginalia: UIView {
         var picture: UIImage?
         var box: CGRect?
     }
+    var preview:(id:UUID,center:CGPoint,scale:Double,angle:Double)? { didSet { setNeedsDisplay() } }
+    func sticker(at point:CGPoint)->(Annotation,CGPoint)? {
+        for shape in drawings.reversed() where shape.mark.tool == .sticker {
+            guard let box=shape.box else {continue}
+            let center=CGPoint(x:box.midX,y:box.midY)
+            let local=CGPoint(x:point.x-center.x,y:point.y-center.y)
+                .applying(CGAffineTransform(rotationAngle:-(shape.mark.stickerAngle ?? 0)))
+            if abs(local.x)<=max(20,box.width/2+6) && abs(local.y)<=max(20,box.height/2+6) {return (shape.mark,center)}
+        }
+        return nil
+    }
     var choosing = false {didSet {if oldValue != choosing {setNeedsDisplay()}}}
     private var drawings = [Shape]()
     private var cache = [UUID: (Data, UIImage)]()
@@ -206,19 +235,20 @@ final class Marginalia: UIView {
                 return CGPoint(x: anchor.minX + p.x * anchor.height, y: anchor.minY + p.y * anchor.height)
             }
             if mark.tool == .sticker, let center = points.first, let data = mark.sticker {
+                if cache[mark.id]?.0 != data,let photo=UIImage(data:data) { cache[mark.id]=(data,photo) }
                 if cache[mark.id]?.0 != data, let drawing = try? PKDrawing(data: data), !drawing.bounds.isEmpty {
                     let bounds = drawing.bounds.insetBy(dx: -3, dy: -3)
-                    let scale = min(3, 380 / max(1, max(bounds.width, bounds.height)))
+                    let scale = min(3, 820 / max(1, max(bounds.width, bounds.height)))
                     UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
                         cache[mark.id] = (data, drawing.image(from: bounds, scale: scale))
                     }
                 }
                 guard let image = cache[mark.id]?.1 else { continue }
-                let length = max(72, min(125, (anchor?.height ?? 28) * 3.8))
+                let length = max(72, min(125, (anchor?.height ?? 28) * 3.8)) * (mark.stickerScale ?? 1)
                 let scale = length / max(1, max(image.size.width, image.size.height))
                 let w = image.size.width * scale, h = image.size.height * scale
                 var box = CGRect(x: center.x - w/2, y: center.y - h/2, width: w, height: h)
-                if pdfPoint == nil {
+                if pdfPoint == nil && mark.stickerScale == nil {
                     box.origin.x = min(max(0, box.minX), max(0, self.bounds.width - w))
                     box.origin.y = min(max(0, box.minY), max(0, self.bounds.height - h))
                 }
@@ -273,7 +303,8 @@ final class Marginalia: UIView {
     }
 
     func hit(_ points: [CGPoint]) -> Annotation? {
-        for shape in drawings.reversed() {
+        for p in points { if let (mark,_) = sticker(at:p) { return mark } }
+        for shape in drawings.reversed() where shape.mark.tool != .sticker {
             if let box = shape.box, points.contains(where: { box.insetBy(dx: -5, dy: -5).contains($0) }) { return shape.mark }
             let zone = shape.hit.cgPath.copy(strokingWithWidth: max(26, shape.hit.lineWidth), lineCap: .round,
                                              lineJoin: .round, miterLimit: 2)
@@ -285,12 +316,24 @@ final class Marginalia: UIView {
     override func draw(_ rect: CGRect) {
         for item in drawings {
             if let image = item.picture, let box = item.box {
-                if choosing && item.mark.tool == .sticker {
-                    let p=UIBezierPath(roundedRect:box.insetBy(dx:-8,dy:-8),cornerRadius:9)
-                    UIColor.systemOrange.withAlphaComponent(0.18).setFill();p.fill()
-                    UIColor.systemOrange.setStroke();p.lineWidth=2;p.setLineDash([6,3],count:2,phase:0);p.stroke()
+                guard item.mark.tool == .sticker, let ctx=UIGraphicsGetCurrentContext() else {image.draw(in:box);continue}
+                let transform = preview?.id == item.mark.id ? preview : nil
+                let center = transform?.center ?? CGPoint(x:box.midX,y:box.midY)
+                let factor = (transform?.scale ?? item.mark.stickerScale ?? 1)/max(0.01,item.mark.stickerScale ?? 1)
+                let w=box.width*factor, h=box.height*factor
+                let target=CGRect(x:-w/2,y:-h/2,width:w,height:h)
+                ctx.saveGState()
+                ctx.translateBy(x:center.x,y:center.y)
+                ctx.rotate(by:transform?.angle ?? item.mark.stickerAngle ?? 0)
+                if choosing || transform != nil {
+                    let p=UIBezierPath(roundedRect:target.insetBy(dx:-7,dy:-7),cornerRadius:5)
+                    let tint:UIColor = InkMode.active ? .black : .systemOrange
+                    tint.withAlphaComponent(0.12).setFill();p.fill()
+                    tint.setStroke();p.lineWidth=1.6;p.setLineDash([6,3],count:2,phase:0);p.stroke()
                 }
-                image.draw(in: box)
+                if transform != nil {ctx.setShadow(offset:CGSize(width:1,height:5),blur:8,color:UIColor.black.withAlphaComponent(0.24).cgColor)}
+                image.draw(in:target)
+                ctx.restoreGState()
             }
             else if !item.strips.isEmpty { MarkerPaint.paint(item.strips, color: item.color) }
             else {

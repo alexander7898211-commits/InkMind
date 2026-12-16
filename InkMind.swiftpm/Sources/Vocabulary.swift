@@ -37,7 +37,7 @@ final class Vocabulary: ObservableObject {
     private static func card(_ note: Note, _ book: Book) -> WordCard? {
         let term = note.text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !term.isEmpty, term.count <= 80, !term.contains(where: { $0.isWhitespace }),
-              note.question == ReadingAction.explain.rawValue else { return nil }
+              [ReadingAction.explain, .meaning, .translate].contains(where: { $0.rawValue == note.question }) else { return nil }
         return WordCard(id: book.id.uuidString + "|" + term.lowercased(),
                         word: term, meaning: note.answer, source: book.title, bookID: book.id, date: note.date)
     }

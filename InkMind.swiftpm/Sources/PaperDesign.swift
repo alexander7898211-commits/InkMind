@@ -5,6 +5,7 @@ enum Paper: String, CaseIterable {
     case light = "Светлая", paper = "Бумага", warm = "Кремовая", night = "Тёмная"
 
     var background: UIColor {
+        if InkMode.active {return UIColor(white:0.937,alpha:1)}
         switch self {
         case .light: return UIColor(white: 0.96, alpha: 1)
         case .paper: return UIColor(red: 0.898, green: 0.894, blue: 0.862, alpha: 1)
@@ -14,19 +15,20 @@ enum Paper: String, CaseIterable {
     }
 
     var ink: UIColor {
-        self == .night ? UIColor(red: 0.83, green: 0.82, blue: 0.76, alpha: 1)
+        if InkMode.active {return .black}
+        return self == .night ? UIColor(red: 0.83, green: 0.82, blue: 0.76, alpha: 1)
             : UIColor(red: 0.14, green: 0.139, blue: 0.124, alpha: 1)
     }
     var color: Color { Color(uiColor: background) }
     var print: Color { Color(uiColor: ink) }
-    var scheme: ColorScheme { self == .night ? .dark : .light }
+    var scheme: ColorScheme { !InkMode.active && self == .night ? .dark : .light }
 }
 
 /// A tiny tile of stationary grain. No timer, animation or full-page bitmap.
 struct PaperStock: View {
     @AppStorage("paperGrain") private var grain = 1.0
     let paper: Paper
-    private static let tile: CGImage? = {
+    static let tile: CGImage? = {
         let n = 160
         var state: UInt32 = 197
         let pixels: [UInt8] = (0..<(n * n)).map { _ in
@@ -41,15 +43,15 @@ struct PaperStock: View {
 
     var body: some View {
         paper.color.overlay {
-            if let tile = Self.tile, paper != .light {
+            if let tile = Self.tile, !InkMode.active {
                 Image(decorative: tile, scale: 2, orientation: .up)
-                    .resizable(resizingMode: .tile).opacity(grain * (paper == .night ? 0.016 : 0.035))
+                    .resizable(resizingMode: .tile).opacity(grain * (paper == .night ? 0.065 : 0.095))
             }
         }.allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 
-private struct ReadingLight: View {
+struct ReadingLight: View {
     @AppStorage("warmth") private var warmth = 0.0
     let shade: Double
     var body: some View {
@@ -65,9 +67,7 @@ extension View {
         self.foregroundStyle(paper.print)
             .tint(paper.print)
             .background(PaperStock(paper: paper).ignoresSafeArea())
-            .overlay {
-                ReadingLight(shade: shade)
-            }
+            .modifier(InkScreen(ordinaryShade:shade))
             .preferredColorScheme(paper.scheme)
     }
 }
@@ -91,6 +91,7 @@ struct FolioMark: View {
 enum InkColor: String, CaseIterable {
     case seal = "Бордо", graphite = "Графит", brown = "Сепия", navy = "Чернильный", forest = "Хвойный"
     var dye: UIColor {
+        if InkMode.active {return .black}
         switch self {
         case .seal: return UIColor(red: 0.39, green: 0.087, blue: 0.15, alpha: 1)
         case .graphite: return Paper.paper.ink
@@ -101,7 +102,7 @@ enum InkColor: String, CaseIterable {
     }
 
     func printed(on paper: Paper) -> UIColor {
-        if paper != .night { return dye }
+        if InkMode.active || paper != .night { return dye }
         if self == .graphite { return paper.ink }
         var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0
         dye.getRed(&r, green: &g, blue: &b, alpha: nil)
@@ -113,7 +114,7 @@ struct DyePicker: View {
     let title: String
     @Binding var selected: InkColor
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        if !InkMode.active { VStack(alignment: .leading, spacing: 6) {
             Text(title + " · " + selected.rawValue).font(.subheadline)
             HStack(spacing: 12) {
                 ForEach(InkColor.allCases, id: \.self) { color in
@@ -124,6 +125,6 @@ struct DyePicker: View {
                     }.buttonStyle(.plain).accessibilityLabel(color.rawValue)
                 }
             }
-        }
+        } }
     }
 }
