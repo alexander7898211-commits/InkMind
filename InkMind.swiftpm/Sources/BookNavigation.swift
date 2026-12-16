@@ -7,11 +7,28 @@ enum NavTab: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 }
 
-private struct Place: Identifiable {
-    let id = UUID()
-    let title: String
-    let index: Int
-    var offset = 0
+private typealias Place = Chapter
+
+extension Chapter {
+    static func outline(_ doc: PDFDocument) -> [Chapter] {
+        var result = [Chapter]()
+        var seen = Set<Int>()
+        func add(_ root: PDFOutline, depth: Int) {
+            guard depth < 16 else { return }
+            for n in 0..<root.numberOfChildren {
+                guard result.count < 6000, let node = root.child(at:n) else { return }
+                if let page = node.destination?.page, let title = node.label {
+                    let i = doc.index(for:page)
+                    if i >= 0 && i < doc.pageCount && seen.insert(i).inserted {
+                        result.append(Chapter(title:title,index:i))
+                    }
+                }
+                add(node,depth:depth+1)
+            }
+        }
+        if let root = doc.outlineRoot { add(root,depth:0) }
+        return result.sorted { $0.index < $1.index }
+    }
 }
 
 private struct ReadingIndex {
@@ -24,21 +41,7 @@ private struct ReadingIndex {
         var result = ReadingIndex()
         if book.isPDF {
             guard let doc = PDFDocument(url: book.pdf) else { return result }
-            func add(_ root: PDFOutline, depth: Int) {
-                guard depth < 16 else { return }
-                for n in 0..<root.numberOfChildren {
-                    guard result.contents.count < 6000, let node = root.child(at: n) else { return }
-                    if let page = node.destination?.page, let title = node.label {
-                        let index = doc.index(for: page)
-                        if index < book.count { result.contents.append(Place(title: title, index: index)) }
-                    }
-                    add(node, depth: depth + 1)
-                }
-            }
-            if let root = doc.outlineRoot { add(root, depth: 0) }
-            if result.contents.isEmpty {
-                result.contents = (0..<book.count).map { Place(title: "Страница \($0 + 1)", index: $0) }
-            }
+            result.contents = Chapter.outline(doc)
             var budget = 10_000_000
             if doc.allowsCopying {
                 for n in 0..<book.count {
@@ -56,24 +59,10 @@ private struct ReadingIndex {
                 if Task.isCancelled { break }
                 let s = (try? String(contentsOf: book.section(i), encoding: .utf8)) ?? ""
                 result.sections.append(s)
-                let ns = s as NSString
-                var start = 0
-                var found = false
-                while start < ns.length {
-                    let range = ns.lineRange(for: NSRange(location: start, length: 0))
-                    let line = ns.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !line.isEmpty && line.count < 180 && (headings.contains(line) ||
-                        line.range(of: #"^(глава|часть|книга|пролог|эпилог|chapter|part)\b"#,
-                                   options: [.regularExpression, .caseInsensitive]) != nil ||
-                        (start == 0 && line.count < 65 && s.hasPrefix(line + "\n\n"))) {
-                        result.contents.append(Place(title: line, index: i, offset: start))
-                        found = true
-                    }
-                    start = NSMaxRange(range)
-                }
-                if !found { result.contents.append(Place(title: String(s.prefix(64)), index: i)) }
+                result.contents += Chapter.scan(s,section:i,headings:headings)
             }
         }
+        result.contents = Chapter.finish(result.contents,count:book.count,pdf:book.isPDF)
         return result
     }
 
@@ -171,6 +160,23 @@ struct BookNavigation: View {
     @State private var newest = false
     @State private var asset: Figure?
     @State private var expanded = false
+    @State private var analysis: ReadingMaterial?
+
+    private var currentChapter: Int? {
+        guide.contents.lastIndex { $0.containsStart(index,book.isPDF ? 0 : visible.location) }
+    }
+    private func analyze(_ n: Int) {
+        guard guide.contents.indices.contains(n) else { return }
+        let start = guide.contents[n]
+        let end = guide.contents.indices.contains(n+1) ? guide.contents[n+1] : nil
+        let (text,cut) = ReadingMaterial.chapter(start,next:end,sections:guide.sections)
+        let excerpts = marks.items.filter { mark in
+            mark.isQuotation && start.containsStart(mark.section,mark.range.location)
+                && end?.containsStart(mark.section,mark.range.location) != true
+        }.sorted { ($0.section,$0.range.location) < ($1.section,$1.range.location) }
+        let quotes = excerpts.prefix(100).map { $0.quote }.joined(separator:"\n\n")
+        analysis = ReadingMaterial(title:start.title,text:text,quotes:quotes,excerpt:cut || (guide.limited && (end?.index ?? book.count) > guide.sections.count))
+    }
 
     private var last: Int { whole ? book.count : index }
     private var limit: Int { book.isPDF ? Int.max : NSMaxRange(visible) }
@@ -204,6 +210,7 @@ struct BookNavigation: View {
                 .toolbar { Button("Готово") { dismiss() } }
         }
         .printed(on: paper, shade: shade)
+        .sheet(item:$analysis) { item in BookAnalysis(source:item) }
         .sheet(item: $editing) { mark in MarkEditor(mark: mark) { marks.save($0) } }
         .sheet(item: $asset) { item in EnlargedFigure(item: item, book: book) }
         .task {
@@ -266,18 +273,28 @@ struct BookNavigation: View {
         }
         if guide.limited { Text("Поиск ограничен первыми 10 МБ текста PDF.") }
         if query.isEmpty {
+            if let current = currentChapter {
+                Button { analyze(current) } label: { Label("Разбор текущей главы и цитат",systemImage:"text.magnifyingglass") }
+                Text("Кнопка справа от заголовка открывает выжимку или анализ. В разбор может попасть текст до конца выбранной главы.")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
             ForEach(Array(guide.contents.enumerated()), id: \.element.id) { n, place in
-                Button { open(place) } label: {
+                HStack {
+                    Button { open(place) } label: {
                     HStack(alignment: .firstTextBaseline, spacing: 15) {
                         Text(String(format: "%02d", n + 1)).font(.system(.title3, design:.serif, weight:.bold))
                             .monospacedDigit().foregroundStyle(.secondary).frame(minWidth:36,alignment:.leading)
                         Text(place.title).font(.system(.headline,design:.serif,weight:.bold))
                             .multilineTextAlignment(.leading)
                         Spacer()
-                        if place.index == index { Image(systemName:"bookmark.fill").font(.caption) }
+                        if n == currentChapter { Image(systemName:"bookmark.fill").font(.caption) }
                         else { Text("\(book.isPDF ? "стр." : "ч.") \(place.index + 1)").font(.caption).foregroundStyle(.secondary) }
                     }.padding(.vertical,9)
-                }.listRowBackground(place.index == index ? paper.print.opacity(0.06) : Color.clear)
+                    }.buttonStyle(.borderless)
+                    Button { analyze(n) } label: {
+                        Image(systemName:"text.magnifyingglass").frame(width:44,height:44)
+                    }.buttonStyle(.borderless).accessibilityLabel("Разобрать с ИИ")
+                }.listRowBackground(n == currentChapter ? paper.print.opacity(0.06) : Color.clear)
             }
         } else { links(results) }
     }
@@ -342,6 +359,9 @@ struct BookNavigation: View {
                         }.disabled(!loaded).buttonStyle(.borderless)
                         Spacer()
                         Menu {
+                            if item.isQuotation {
+                                Button("Выжимка по цитате") { analysis = ReadingMaterial(title:"Цитата",text:item.quote) }
+                            }
                             Button("Изменить") { editing = item }
                             Button("Удалить", role: .destructive) { marks.save(item, delete: true) }
                         } label: { Image(systemName: "ellipsis").frame(width: 44, height: 44) }

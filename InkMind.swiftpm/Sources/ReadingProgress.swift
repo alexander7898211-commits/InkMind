@@ -1,9 +1,9 @@
 import SwiftUI
+import PDFKit
 
 enum ReadingDates {
     static func key(_ date: Date) -> String {
-        let c = Calendar(identifier: .gregorian).dateComponents([.year, .month, .day], from: date)
-        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+        ReadingLife.key(date)
     }
 
     static func duration(_ seconds: Double) -> String {
@@ -34,6 +34,15 @@ final class ReadingMeter: ObservableObject {
     private var start: TimeInterval?
     private var savedTime: TimeInterval?
     private var paceEligible = true
+    private var newSession = true
+    private var lastPause: TimeInterval?
+    private var dirty = false
+    private var lastWrite = 0.0
+    private let usage = PerformanceCheck()
+    func sampleUsage() { usage.sample() }
+    func foreground(_ active: Bool) {
+        if active { usage.begin() } else { usage.end() }
+    }
     private var signature = ""
     private var calculation: Task<Void, Never>?
 
@@ -57,7 +66,20 @@ final class ReadingMeter: ObservableObject {
             // Each section uses an independent layout stack, never shared
             // with a displayed page. Retain only offsets after measuring it.
             let work = Task.detached(priority: .utility) { () -> PageMap in
+                let slot = current.isPDF || size.width > size.height || columns == 2 ? "wide" : "tall"
+                let cache = current.folder.appendingPathComponent("layout-\(slot)-v3.plist")
+                if let data = try? Data(contentsOf:cache), let hit = try? PropertyListDecoder().decode(PageMap.self,from:data),
+                   hit.signature == key, hit.partCount == current.count, hit.count > 0 { return hit }
                 var result = PageMap()
+                result.signature = key
+                var headings = Set<String>()
+                if current.isPDF, let doc = PDFDocument(url:current.pdf) {
+                    result.chapters = Chapter.outline(doc)
+                } else if let bytes = try? Data(contentsOf:current.media),
+                          let media = try? JSONDecoder().decode(BookMedia.self,from:bytes) {
+                    headings = Set(media.headings)
+                }
+                var valid = true
                 for n in 0..<current.count {
                     if Task.isCancelled { break }
                     if current.isPDF {
@@ -66,6 +88,8 @@ final class ReadingMeter: ObservableObject {
                     }
                     autoreleasepool {
                         let s = (try? String(contentsOf: current.section(n), encoding: .utf8)) ?? ""
+                        if s.isEmpty { valid = false }
+                        result.chapters += Chapter.scan(s,section:n,headings:headings)
                         let text = Typesetter.typeset(s, style)
                         let spans = Typesetter.pages(text, size: size)
                         var ranges = [NSRange]()
@@ -75,6 +99,10 @@ final class ReadingMeter: ObservableObject {
                         }
                         result.add(section: n, ranges: ranges, length: text.length, leaves: spans.count)
                     }
+                }
+                result.chapters = Chapter.finish(result.chapters,count:current.count,pdf:current.isPDF)
+                if valid && !Task.isCancelled, let data = try? PropertyListEncoder().encode(result) {
+                    try? data.write(to:cache,options:[.atomic,.completeFileProtection])
                 }
                 return result
             }
@@ -87,41 +115,62 @@ final class ReadingMeter: ObservableObject {
         if flag {
             if start == nil {
                 let now = ProcessInfo.processInfo.systemUptime
+                if let lastPause, now - lastPause > 180 { newSession = true }
                 start = now
                 savedTime = now
             }
         } else {
             guard start != nil else { return }
-            checkpoint()
+            checkpoint(force:true)
+            lastPause = ProcessInfo.processInfo.systemUptime
             start = nil
             savedTime = nil
             paceEligible = false
         }
     }
 
-    func checkpoint() {
+    func checkpoint(force: Bool = false, sample: PageSample? = nil) {
         guard let start, let last = savedTime else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        let counted = min(start + 180, now) - last
-        guard counted > 0 else { return }
-        var copy = record
-        let day = Calendar.current.startOfDay(for: Date())
-        let today = min(counted, max(0, Date().timeIntervalSince(day)))
-        if today < counted { copy.recordTime(counted - today, day: ReadingDates.key(day.addingTimeInterval(-1))) }
-        copy.recordTime(today, day: ReadingDates.key(Date()))
-        record = copy
-        savedTime = now
-        persist()
+        let date = Date()
+        // Drop brief flick-throughs. Never credit more than 3 minutes
+        // without a page turn or other activity.
+        let counted = min(start + 180,now) - last
+        if counted > 0 && now - start >= 3 {
+            var copy = record
+            let day = Calendar.current.startOfDay(for:date)
+            let today = min(counted, max(0,date.timeIntervalSince(day)))
+            let activity = ReadingActivity.shared
+            if today < counted {
+                let yesterday = day.addingTimeInterval(-1)
+                copy.recordTime(counted-today,day:ReadingDates.key(yesterday))
+                activity.record(yesterday,seconds:counted-today,sample:nil,session:newSession)
+                newSession = false
+            }
+            copy.recordTime(today,day:ReadingDates.key(date))
+            activity.record(date,seconds:today,sample:sample,session:newSession)
+            newSession = false
+            if let sample, Double(sample.units) >= map.averageLeaf * 0.18 {
+                copy.pace(units:sample.units,duration:now-start,forward:true)
+            }
+            record = copy
+            savedTime = now
+            dirty = true
+            usage.sample()
+        }
+        if force || now - lastWrite >= 50 {
+            persist()
+            lastWrite = now
+        }
     }
 
-    func moved(units: Int, forward: Bool) {
+    func moved(sample: PageSample, forward: Bool) {
         guard let start else { return }
         let now = ProcessInfo.processInfo.systemUptime
-        checkpoint()
-        if paceEligible && forward && Double(units) >= map.averageLeaf * 0.18 {
-            record.pace(units: units, duration: now - start, forward: true)
-            persist()
-        }
+        let duration = now - start
+        let measured = paceEligible && forward && (3...180).contains(duration) && sample.pages > 0
+        checkpoint(sample:measured ? sample : nil)
+        if duration > 180 { newSession = true }
         paceEligible = true
         self.start = now
         savedTime = now
@@ -129,14 +178,19 @@ final class ReadingMeter: ObservableObject {
 
     func stop() {
         active(false)
+        usage.end()
+        persist()
         calculation?.cancel()
         signature = ""
     }
 
     private func persist() {
+        ReadingActivity.shared.flush()
+        guard dirty else { return }
         guard writable else { storageWarning = "Не удалось открыть журнал чтения."; return }
         do {
             try JSONEncoder().encode(record).write(to: book.recordFile, options: [.atomic, .completeFileProtection])
+            dirty = false
         } catch { storageWarning = error.localizedDescription }
     }
 }

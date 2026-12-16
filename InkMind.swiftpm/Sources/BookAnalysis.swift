@@ -1,0 +1,138 @@
+import SwiftUI
+
+struct BookAnalysis: View {
+    let source: ReadingMaterial
+    @Environment(\.dismiss) private var dismiss
+    @AppStorage("paper") private var paper = Paper.paper
+    @State private var useQuotes = false
+    @State private var detailed = false
+    @State private var work: Task<Void,Never>?
+    @State private var request = UUID()
+    @State private var status = ""
+    @State private var answer = ""
+    @State private var problem: String?
+    @State private var settings = false
+    private var input: String { useQuotes ? source.quotes : source.text }
+    private var pieces: [String] { ReadingMaterial.chunks(input) }
+    private var count: Int { pieces.count + (pieces.count > 1 ? 1 : 0) }
+    private var instruction: String {
+        if source.comparison {
+            return "Сравни две цитаты из разных книг. Назови общую идею и объясни, в чём сходятся и расходятся авторы. Подтверди вывод короткими словами каждого. Если связь поверхностная, объясни почему. Не придумывай сюжеты и биографии."
+        }
+        let kind = useQuotes ? "отмеченных читателем цитат" : (source.excerpt ? "начала главы" : "текста")
+        return detailed ?
+            "Сделай анализ \(kind). Раскрой основную мысль, мотивы или аргументы и одно важное противоречие. Подкрепи выводы деталями из материала." :
+            "Сделай краткую выжимку из \(kind) в трёх предложениях. Сохрани ключевые факты и мысль автора."
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment:.leading,spacing:16) {
+                    Text(source.title).font(.system(.title2,design:.serif,weight:.semibold))
+                    if !source.comparison {
+                        if !source.quotes.isEmpty {
+                            Picker("Материал",selection:$useQuotes) {
+                                Text("Текст").tag(false)
+                                Text("Мои цитаты").tag(true)
+                            }.pickerStyle(.segmented).disabled(work != nil)
+                        }
+                        Picker("Задача",selection:$detailed) {
+                            Text("Краткая выжимка").tag(false)
+                            Text("Анализ").tag(true)
+                        }.pickerStyle(.segmented).disabled(work != nil)
+                    }
+                    if input.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+                        Text("Нет доступного текста для разбора. Сканам PDF нужен текстовый слой.")
+                    } else {
+                        if source.excerpt && !useQuotes { Text("Доступно начало главы до 48 000 знаков.").bold() }
+                        if source.comparison { Text(input).lineSpacing(5) }
+                        else {
+                            DisclosureGroup("Показать текст для отправки") {
+                                Text(input).font(.system(.body,design:.serif)).lineSpacing(4).textSelection(.enabled).padding(.top,12)
+                            }
+                        }
+                        Text("После нажатия выбранный текст получит настроенный сервис ИИ. При включённом резерве возможна передача другому сервису. Запросов до переключений — \(count).")
+                            .font(.footnote).foregroundStyle(.secondary)
+                        if count > 1 {
+                            Text("Большой текст разбирается по частям. Последний запрос объединит краткие выводы.")
+                                .font(.footnote).foregroundStyle(.secondary)
+                        }
+                        if work == nil {
+                            Button(source.comparison ? "Сравнить с помощью ИИ" : "Отправить на разбор") { begin() }
+                                .buttonStyle(.borderedProminent)
+                        } else {
+                            HStack {
+                                ProgressView()
+                                Text(status)
+                                Spacer()
+                                Button("Остановить") { stop() }
+                            }
+                        }
+                    }
+                    if let problem {
+                        Text(problem)
+                        Button("Настройки ИИ") { settings = true }
+                    }
+                    if !answer.isEmpty {
+                        Hairline()
+                        Text(answer).font(.system(.title3,design:.serif)).lineSpacing(6).textSelection(.enabled)
+                        ShareLink(item:answer) { Label("Поделиться выводом",systemImage:"square.and.arrow.up") }
+                    }
+                }.frame(maxWidth:.infinity,alignment:.leading).padding(24)
+            }.background(PaperStock(paper:paper).ignoresSafeArea())
+                .navigationTitle(source.comparison ? "Параллели" : "Разбор с ИИ")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("Готово") { stop(); dismiss() } }
+        }.printed(on:paper)
+            .onChange(of:useQuotes) { _,_ in answer = ""; problem = nil }
+            .onChange(of:detailed) { _,_ in answer = ""; problem = nil }
+            .onDisappear { stop() }
+            .sheet(isPresented:$settings) { AISettings() }
+    }
+
+    private func stop() { work?.cancel(); request = UUID(); work = nil }
+    private func begin() {
+        let chunks = pieces, id = UUID(), prompt = instruction
+        request = id
+        problem = nil
+        answer = ""
+        work = Task { @MainActor in
+            defer { if request == id { work = nil } }
+            do {
+                var notes = [String]()
+                if chunks.count > 1 {
+                    for (n,part) in chunks.enumerated() {
+                        try Task.checkCancellation()
+                        status = "Часть \(n+1) из \(chunks.count)"
+                        let text = try await ask(part,"Сожми этот фрагмент до 4 предложений. Сохрани ключевые детали, события и аргументы для следующей задачи. " + prompt,id:id,preview:false)
+                        notes.append(String(text.prefix(650)))
+                    }
+                }
+                try Task.checkCancellation()
+                status = "Готовлю вывод"
+                let input = notes.isEmpty ? chunks[0] : notes.joined(separator:"\n")
+                let task = notes.isEmpty ? prompt : "Ниже конспекты частей в исходном порядке. Не выдавай пересказ за дословные цитаты. " + prompt
+                let result = try await ask(input,task,id:id,preview:true)
+                if request == id { answer = result }
+            } catch {
+                if request == id && !Task.isCancelled { problem = error.localizedDescription }
+            }
+        }
+    }
+
+    private func ask(_ input: String, _ prompt: String, id: UUID, preview: Bool) async throws -> String {
+        let defaults = UserDefaults.standard
+        let first = Provider(rawValue:defaults.string(forKey:"provider") ?? "") ?? .router
+        let passage = Passage(range:NSRange(location:0,length:input.utf16.count),text:input,context:"",action:.summarize)
+        let candidates = Rotation.order(first,enabled:defaults.bool(forKey:"rotate")).map {
+            Inquiry(provider:$0,model:$0.model,passage:passage,question:prompt,previous:"",detailed:true)
+        }
+        let (_,reply) = try await Rotation.run(candidates,key:Vault.read) { query,token in
+            try await query.ask(token:token) { part in
+                if preview && request == id && !Task.isCancelled { answer = part }
+            }
+        }
+        return reply
+    }
+}

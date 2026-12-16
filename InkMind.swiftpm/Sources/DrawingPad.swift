@@ -50,7 +50,7 @@ enum Brush: String, CaseIterable {
     }
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
         let next = canvasView.drawing
-        guard next.dataRepresentation() != current.dataRepresentation() else { return }
+        guard prior != nil || next.dataRepresentation() != current.dataRepresentation() else { return }
         undoStack.append(prior ?? current)
         if undoStack.count > 60 { undoStack.removeFirst() }
         prior = nil
@@ -219,9 +219,9 @@ struct StickerEditor: View {
             }
             PaperPad(doc: doc, colors: true)
             if let problem { Text(problem) }
-            if mark == nil && doc.empty {
+            if mark == nil {
                 Button { browse = true } label: { Label("Из скетчей",systemImage:"square.stack") }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.bordered).disabled(!doc.empty)
             }
             if mark != nil {
                 Button("Убрать со страницы", role: .destructive) { remove(); dismiss() }

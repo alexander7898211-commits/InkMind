@@ -3,6 +3,69 @@ import CoreGraphics
 
 @main
 struct CoreTests {
+    static func testActivity() throws {
+        var life = ReadingLife()
+        let cal = ReadingLife.calendar
+        let first = cal.date(from:DateComponents(year:2024,month:2,day:26,hour:12))!
+        func date(_ n: Int) -> Date { cal.date(byAdding:.day,value:n,to:first)! }
+        life.visit(first)
+        precondition(life.streak(first) == 0)
+        for i in 0..<100 {
+            life.add(date(i),seconds:65,pages:2,words:420,session:true)
+            let fresh = life.unlock(date(i))
+            if [5,10,20,50,100].contains(i+1) {
+                precondition(fresh.contains { $0.id == "streak\(i+1)" })
+            }
+            precondition(life.unlock(date(i)).isEmpty)
+        }
+        let stored = try JSONDecoder().decode(ReadingLife.self,from:JSONEncoder().encode(life))
+        precondition(stored.total.words == 42000 && stored.total.pages == 200)
+        precondition(stored.total.seconds == 6500 && stored.total.sessions == 100)
+        precondition(stored.streak(date(100)) == 100 && stored.streak(date(101)) == 0)
+        precondition(stored.earned["streak100"] == ReadingLife.key(date(99)))
+        precondition(PageSample.wordCount("Три разных слова.") == 3)
+        let texts = ["Глава 1\nДлинная глава","Текст без заголовка","Ещё один абзац\nГлава 2\nСекрет"]
+        var parts = [Chapter]()
+        for (i,s) in texts.enumerated() { parts += Chapter.scan(s,section:i,headings:[]) }
+        precondition(parts.count == 2)
+        let material = ReadingMaterial.chapter(parts[0],next:parts[1],sections:texts)
+        precondition(material.0.contains("Текст без заголовка") && material.0.hasSuffix("абзац") && !material.1)
+        let long = String(repeating:"привет 🌳! ",count:1600)
+        precondition(ReadingMaterial.chunks(long).joined() == long)
+        let a = TopicMatch.keys("Выбор и свободная воля")
+        let b = TopicMatch.keys("Ответственность и независимость")
+        precondition(TopicMatch.shared(a,b).count >= 2 && TopicMatch.shared(a,[]).isEmpty)
+        var pages = PageMap()
+        pages.add(section:0,ranges:[NSRange(location:0,length:100), NSRange(location:100,length:100)],length:200)
+        pages.add(section:1,ranges:[NSRange(location:0,length:200)],length:200)
+        pages.chapters = [Chapter(title:"А",index:0),Chapter(title:"Б",index:1,offset:50)]
+        let cache = try PropertyListEncoder().encode(pages)
+        let restored = try PropertyListDecoder().decode(PageMap.self,from:cache)
+        precondition(restored.chapterRemaining(1) == 150)
+        precondition(restored.chapterRemaining(2) == 50)
+    }
+
+    static func benchmark() {
+        let start = ProcessInfo.processInfo.systemUptime
+        let field = ClearingField(size:CGSize(width:810,height:1000),core:CGRect(x:100,y:300,width:550,height:280),
+                                  origin:CGPoint(x:320,y:408))
+        var bytes = [UInt8](repeating:0,count:1100*890)
+        for i in bytes.indices where i % 11 == 0 { bytes[i] = 238 }
+        let mask = InkMask(coverage:bytes,width:1100,height:890,lines:8)
+        let prepared = ProcessInfo.processInfo.systemUptime
+        var check = 0
+        for frame in 0..<60 {
+            let time = Double(frame)/59
+            let sheet = mask.stencil(at:time)
+            let cloud = field.stencil(time)
+            check += Int(sheet[0]) + Int(cloud[0])
+        }
+        let elapsed = ProcessInfo.processInfo.systemUptime - prepared
+        print("InkBench synthetic 810x1000 60 iterations. Prepare ms", (prepared - start)*1000,
+              "CPU mask pair mean ms",elapsed*1000/60,"check",check)
+        precondition(check > 0)
+    }
+
     static func testReading() throws {
         var map = PageMap()
         map.add(section:0, ranges:[NSRange(location:0,length:100), NSRange(location:100,length:100)],length:200)
@@ -132,6 +195,14 @@ struct CoreTests {
         precondition(final.prefix(previous.count) == previous && final.suffix(previous.count) == previous)
         let complete = InkMask(coverage: coverage, width: width, height: height, continuing: mask, progress: 1)
         precondition(complete.stencil(at: 0) == previous)
+        for t in [0.0, 0.42, 1.0] {
+            let back = taller.withdrawal(at:t)
+            precondition(back.stencil(at:1) == taller.stencil(at:t))
+            let half = back.stencil(at:0.5)
+            let first = back.stencil(at:1)
+            precondition(half.indices.allSatisfy { half[$0] >= first[$0] })
+            precondition(back.stencil(at:0).allSatisfy { $0 == 255 })
+        }
     }
 
     static func testStreaming() throws {
@@ -164,7 +235,9 @@ struct CoreTests {
     }
 
     @MainActor static func main() async throws {
+        try testActivity()
         try testReading()
+        benchmark()
         testInk()
         try testStreaming()
         for ext in ["epub", "fb2"] {

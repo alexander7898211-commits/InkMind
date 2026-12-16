@@ -51,7 +51,7 @@ struct PageSurface: UIViewRepresentable {
     var onError: (String) -> Void
     var onPlace: (Int, Int, Double, NSRange) -> Void
     var onSize: (CGSize, Int) -> Void
-    var onStep: (Int) -> Void
+    var onStep: (Int, PageSample) -> Void
     var onTurn: (Int) -> Void
     var onCenter: () -> Void
     var onRestore: () -> Void
@@ -274,16 +274,30 @@ final class ReadingSurface: UIView {
         turn(sender.direction == .left ? 1 : -1)
     }
 
+    private func sample(_ config: PageSurface, _ direction: Int) -> PageSample {
+        guard direction > 0 else { return PageSample(units:0,pages:0,words:0) }
+        if config.book.isPDF {
+            let document = pdfView.document
+            let text = document?.allowsCopying == true ? document?.page(at:config.index)?.string ?? "" : ""
+            return PageSample(units:1,pages:1,words:PageSample.wordCount(text))
+        }
+        guard spans.indices.contains(first) else { return PageSample(units:0,pages:0,words:0) }
+        let last = min(first + columns - 1, spans.count - 1)
+        let range = NSUnionRange(spans[first],spans[last])
+        let text = (section.string as NSString).substring(with:range)
+        return PageSample(units:range.length,pages:last-first+1,words:PageSample.wordCount(text))
+    }
+
     func turn(_ direction: Int) {
         guard let config, config.passage == nil else { return }
         let target = first + columns * direction
         guard !config.book.isPDF, spans.indices.contains(target) else {
             guard (0..<config.book.count).contains(config.index + direction) else { return }
-            config.onStep(direction)
+            config.onStep(direction, sample(config,direction))
             config.onTurn(direction)
             return
         }
-        config.onStep(direction)
+        config.onStep(direction, sample(config,direction))
         if !clearing.isHidden { clearInk() }
         first = target
         position = Double(spans[first].location) / Double(max(1, section.length))
@@ -528,7 +542,7 @@ final class ReadingSurface: UIView {
                         config.onMark(existing, false)
                     } else {
                         config.onMark(Annotation(section: config.index, range: paragraph.range,
-                                                quote: String(paragraph.text.prefix(220)), tool: .favorite,
+                                                quote: String(paragraph.text.prefix(1596)), tool: .favorite,
                                                 pigment: config.pigment, date: Date()), false)
                     }
                 } else {
@@ -554,7 +568,7 @@ final class ReadingSurface: UIView {
                 range = hit.range
             } else { range = NSUnionRange(word.range, last.range) }
             var mark = Annotation(section: config.index, range: range,
-                                  quote: String((text as NSString).substring(with: range).prefix(180)),
+                                  quote: String((text as NSString).substring(with: range).prefix(1596)),
                                   tool: tool, pigment: config.pigment)
             if tool.freehand || tool == .sticker || (tool == .highlight && path.count > 1) {
                 if tool == .sticker { mark.sticker = config.pendingSticker }

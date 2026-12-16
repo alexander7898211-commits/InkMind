@@ -62,14 +62,69 @@ enum PageGesture {
 
 /// Each offset refers to the same UTF-16 indices as the annotations. PDF
 /// entries each represent a single printed page.
-struct PageAddress: Equatable {
+struct PageAddress: Equatable, Codable {
     let section: Int
     let range: NSRange
     let length: Int
     var fraction: Double { Double(range.location) / Double(max(1, length)) }
 }
 
-struct PageMap {
+struct Chapter: Identifiable, Codable {
+    var id = UUID()
+    let title: String
+    let index: Int
+    var offset = 0
+    var kind = "главы"
+    func containsStart(_ part: Int, _ point: Int) -> Bool {
+        (index, offset) <= (part, point)
+    }
+    static func scan(_ text: String, section: Int, headings: Set<String>) -> [Chapter] {
+        let ns = text as NSString
+        var start = 0
+        var result = [Chapter]()
+        while start < ns.length {
+            let range = ns.lineRange(for:NSRange(location:start,length:0))
+            let line = ns.substring(with:range).trimmingCharacters(in:.whitespacesAndNewlines)
+            if !line.isEmpty && line.count < 180 && (headings.contains(line) ||
+                line.range(of:#"^(глава|часть|книга|пролог|эпилог|chapter|part)\b"#,
+                           options:[.regularExpression,.caseInsensitive]) != nil) {
+                result.append(Chapter(title:line,index:section,offset:start))
+            }
+            start = NSMaxRange(range)
+        }
+        return result
+    }
+    static func finish(_ chapters: [Chapter], count: Int, pdf: Bool) -> [Chapter] {
+        var items = chapters
+        if items.isEmpty {
+            return (0..<count).map { Chapter(title:(pdf ? "Страница " : "Часть ") + String($0+1), index:$0,
+                                             kind:pdf ? "страницы" : "части") }
+        }
+        if let first = items.first, first.index != 0 || first.offset != 0 {
+            items.insert(Chapter(title:"Начало книги",index:0,kind:"вступления"),at:0)
+        }
+        return items
+    }
+}
+
+struct PageMap: Codable {
+    var chapters = [Chapter]()
+    var signature = ""
+    var partCount: Int { starts.count }
+    func chapter(_ index: Int) -> Int? {
+        guard pages.indices.contains(index) else { return nil }
+        let page = pages[index]
+        return chapters.lastIndex { $0.containsStart(page.section,page.range.location) }
+    }
+    func chapterRemaining(_ index: Int) -> Int? {
+        guard let n = chapter(index) else { return nil }
+        guard chapters.indices.contains(n+1) else { return remaining(from:index) }
+        let boundary = chapters[n+1]
+        let end = page(boundary.index,boundary.offset)
+        guard pages.indices.contains(end), end >= index else { return nil }
+        return cumulative[end] - cumulative[index] + max(0, boundary.offset - pages[end].range.location)
+    }
+
     var pages: [PageAddress] = []
     private var starts = [Int]()
     private var cumulative = [0]

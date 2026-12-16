@@ -110,8 +110,8 @@ struct Reader: View {
                 UserDefaults.standard.set(Double(index) + value, forKey: book.positionKey)
             }, onSize: { size, count in
                 meter.measure(size: size, columns: count, style: style)
-            }, onStep: { step in
-                meter.moved(units: book.isPDF ? 1 : visible.length, forward: step > 0)
+            }, onStep: { step, sample in
+                meter.moved(sample: sample, forward: step > 0)
                 if !reduceMotion {
                     direction = step
                     animationID = UUID()
@@ -151,7 +151,11 @@ struct Reader: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.62), value: game != nil)
         .printed(on: paper, shade: shade)
         .statusBarHidden(quiet)
+        .overlay(alignment:.top) { BadgeToast(paper:paper) }
+        .onChange(of:scenePhase,initial:true) { _, phase in meter.foreground(phase == .active) }
         .onChange(of: reading, initial: true) { _, flag in meter.active(flag) }
+        .onChange(of:answer.pending) { _, flag in if !flag { meter.sampleUsage() } }
+        .onChange(of:drawingEditor) { _, flag in if !flag { meter.sampleUsage() } }
         .onDisappear { meter.stop(); stickerTask?.cancel() }
         .task {
             while !Task.isCancelled {
@@ -311,6 +315,12 @@ struct Reader: View {
         return "Изучаю темп чтения"
     }
 
+    private var chapterLabel: String? {
+        guard let i = meter.map.chapter(currentPage), let units = meter.map.chapterRemaining(currentPage),
+              let minutes = meter.record.estimate(units) else { return nil }
+        return "До конца \(meter.map.chapters[i].kind) · \(minutes) мин"
+    }
+
     @ViewBuilder private func footer(portrait: Bool) -> some View {
         if let message = answer.error {
             HStack {
@@ -343,11 +353,20 @@ struct Reader: View {
                         }
                         Spacer()
                         if !portrait { FolioMark(); Spacer() }
-                        Button(timeLabel) { timing = true }
+                        Button { timing = true } label: {
+                            VStack(alignment:.trailing,spacing:2) {
+                                Text(timeLabel).monospacedDigit()
+                                if let chapterLabel { Text(chapterLabel).font(.caption).foregroundStyle(.secondary) }
+                            }.lineLimit(1).minimumScaleFactor(0.78)
+                        }
                             .popover(isPresented:$timing) {
                                 VStack(alignment:.leading,spacing:10) {
                                     Text("До конца книги").font(.system(.title3,design:.serif))
                                     Text(timeLabel).bold()
+                                    if let chapterLabel, let i = meter.map.chapter(currentPage) {
+                                        Text(meter.map.chapters[i].title).font(.headline).lineLimit(2)
+                                        Text(chapterLabel)
+                                    }
                                     Hairline()
                                     if let rate = meter.record.pagesPerMinute(meter.map) {
                                         Text("\(rate, format: .number.precision(.fractionLength(2))) стр./мин")

@@ -3,12 +3,13 @@ import SwiftUI
 struct LibraryMenu: View {
     @ObservedObject var library: Library
     @AppStorage("paper") private var paper = Paper.paper
+    @Environment(\.scenePhase) private var phase
     @State private var selected = 0
     @State private var records = [UUID: ReadingRecord]()
     @AppStorage("shade") private var shade = 0.0
     private let tabs = [("Книги", "books.vertical"), ("Календарь", "calendar"),
                         ("Скетчи", "paintbrush.pointed"), ("Словарь", "text.book.closed"),
-                        ("Статистика", "chart.bar")]
+                        ("Статистика", "chart.bar"), ("Связи","link")]
     var body: some View {
         HStack(spacing: 0) {
             ScrollView(.vertical, showsIndicators:false) {
@@ -40,9 +41,17 @@ struct LibraryMenu: View {
                 case 2: SketchGallery()
                 case 3: DictionaryView(embedded:true)
                 case 4: StatisticsPage(books:library.books, records:records)
+                case 5: ConnectionsPage(library:library)
                 default: EmptyView()
                 }
             }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        }
+        .overlay(alignment:.top) { BadgeToast(paper:paper) }
+        .onChange(of:phase,initial:true) { _, state in
+            if state == .active { ReadingActivity.shared.visit() } else { ReadingActivity.shared.flush() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for:.NSCalendarDayChanged)) { _ in
+            if phase == .active { ReadingActivity.shared.visit() }
         }
         .onOpenURL { if $0.isFileURL { selected = 0 } }
         .tint(paper.print).preferredColorScheme(paper.scheme)
@@ -92,8 +101,10 @@ struct StatisticsPage: View {
     let records: [UUID:ReadingRecord]
     @AppStorage("paper") private var paper = Paper.paper
     @AppStorage("shade") private var shade = 0.0
+    @ObservedObject private var activity = ReadingActivity.shared
     @State private var week = 0
-    private var total: Double { records.values.reduce(0) { $0 + $1.seconds } }
+    private var summary: DayReading { activity.life.total }
+    private var total: Double { summary.seconds }
     private var activeBooks: [Book] {
         books.filter { (records[$0.id]?.seconds ?? 0) > 0 }
             .sorted { (records[$0.id]?.seconds ?? 0) > (records[$1.id]?.seconds ?? 0) }
@@ -104,7 +115,7 @@ struct StatisticsPage: View {
         return (0...6).compactMap { calendar.date(byAdding:.day,value:$0 - 6 - week * 7,to:now) }
     }
     private func duration(_ date: Date) -> Double {
-        records.values.reduce(0.0) { $0 + ($1.byDay[ReadingDates.key(date)] ?? 0) }
+        activity.life.days[ReadingDates.key(date)]?.seconds ?? 0
     }
     private func favorite(_ key: (Book) -> String) -> (String,Double)? {
         var times = [String:Double]()
@@ -135,6 +146,13 @@ struct StatisticsPage: View {
                         }
                     }
                     Hairline()
+                    if let warning = activity.warning { Text(warning) }
+                    HStack(alignment:.top,spacing:12) {
+                        figure("Средняя сессия",summary.sessions == 0 ? "—" : ReadingDates.duration(total / Double(summary.sessions)))
+                        figure("Сессий","\(summary.sessions)")
+                        figure("Страниц","\(summary.pages)")
+                        figure("Слов","\(summary.words.formatted())")
+                    }
                     weekly
                     Hairline()
                     HStack(alignment:.top,spacing:20) {
@@ -156,11 +174,21 @@ struct StatisticsPage: View {
                             ProgressView(value:(records[book.id]?.seconds ?? 0)/max(total,1)).tint(InkColor.seal.display(paper))
                         }
                     }
+                    BadgeCollection(life:activity.life,paper:paper)
+                    Hairline()
+                    UsagePanel()
                     Text("Автор и жанр определяются по времени чтения. Удерживайте обложку в библиотеке, чтобы указать недостающие данные. Учёт начался с версии 0.3.0.")
                         .font(.footnote).foregroundStyle(.secondary)
                 }.padding(30).frame(maxWidth:870)
             }.background(PaperStock(paper:paper).ignoresSafeArea()).navigationTitle("Статистика")
         }.printed(on:paper,shade:shade)
+    }
+
+    private func figure(_ title: String, _ value: String) -> some View {
+        VStack(alignment:.leading,spacing:6) {
+            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(value).font(.system(.title2,design:.serif)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.65)
+        }.frame(maxWidth:.infinity,alignment:.leading)
     }
 
     private func highlight(_ title: String, _ symbol: String, _ item: (String,Double)?) -> some View {

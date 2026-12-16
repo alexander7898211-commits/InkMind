@@ -48,6 +48,9 @@ struct Annotation: Identifiable, Codable, Equatable {
     var sticker: Data?
     var bookmark: Bool?
     var date: Date?
+    var isQuotation: Bool {
+        [.favorite,.highlight,.underline,.note].contains(tool) && bookmark != true && range.length > 0 && !quote.isEmpty
+    }
 }
 
 @MainActor

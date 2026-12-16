@@ -25,8 +25,8 @@ jobs:
           xcodebuild -version
           python3 tools/fixtures.py
           mkdir -p build
-          xcrun swiftc -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/{Archive,TextImport,Selection,Cloud,InkMask,ReadingCore}.swift Tests/CoreTests.swift -o build/core-tests
-          build/core-tests
+          xcrun swiftc -O -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/{Archive,TextImport,Selection,Cloud,InkMask,ReadingCore,Milestones,IdeasCore}.swift Tests/CoreTests.swift -o build/core-tests
+          /usr/bin/time -l build/core-tests
       - name: Compile native iPad application without signing keys
         if: ${{ !cancelled() }}
         run: |

@@ -39,6 +39,7 @@ struct InkMask {
         let index: Int32
         let arrival: Int16
         let amount: UInt8
+        let original: UInt8
     }
     private var samples: [Sample] = []
 
@@ -58,7 +59,7 @@ struct InkMask {
             while cursor < old.count && Int(old[cursor].index) < i { cursor += 1 }
             if cursor < old.count && Int(old[cursor].index) == i {
                 let arrival = Int16(max(-92, Int(old[cursor].arrival) - shift))
-                samples.append(Sample(index: Int32(i), arrival: arrival, amount: coverage[i]))
+                samples.append(Sample(index: Int32(i), arrival: arrival, amount: coverage[i], original: old[cursor].original))
                 continue
             }
             let x = i % width
@@ -99,7 +100,7 @@ struct InkMask {
                 let travel = (row * width + x) * 139 / (lines * width)
                 delay = travel + wet / 3
             }
-            samples.append(Sample(index: Int32(i), arrival: Int16(delay), amount: coverage[i]))
+            samples.append(Sample(index: Int32(i), arrival: Int16(delay), amount: coverage[i], original: UInt8(delay)))
         }
     }
 
@@ -118,6 +119,20 @@ struct InkMask {
         var seed = (UInt32(x) &* 0x9e3779b1) ^ (UInt32(y) &* 0x85ebca77)
         seed = (seed ^ (seed >> 16)) &* 0x7feb352d
         return Int(seed ^ (seed >> 15))
+    }
+
+    /// Streaming brings old letters forward in time, so their arrival can
+    /// be negative. Freeze their current coverage and restore the original
+    /// arrival order before running the mask in reverse.
+    func withdrawal(at fraction: Double) -> InkMask {
+        let visible = stencil(at: fraction)
+        var snapshot = self
+        snapshot.samples = samples.compactMap { pixel in
+            let amount = 255 - visible[Int(pixel.index)]
+            guard amount > 0 else { return nil }
+            return Sample(index:pixel.index, arrival:Int16(pixel.original), amount:amount, original:pixel.original)
+        }
+        return snapshot
     }
 
     /// Quartz image masks use zero for opaque ink and 255 for bare paper.

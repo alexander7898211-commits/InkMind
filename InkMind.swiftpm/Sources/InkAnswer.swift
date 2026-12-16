@@ -93,6 +93,7 @@ final class InkSheet: UIView {
     private var plateRect = CGRect.zero
     private var prefixLength = 0
     private var attemptedMask = false
+    private var reversingStream = false
     private var playback = InkPlayback(.still)
     private var onFinish: (() -> Void)?
     private var displayLink: CADisplayLink?
@@ -152,7 +153,21 @@ final class InkSheet: UIView {
 
     @discardableResult
     func withdraw() -> Double {
-        let amount = playback.fraction
+        var amount = playback.fraction
+        if prefixLength > 0 {
+            if !attemptedMask && width > 0 && fullHeight > 0 {
+                let glyphs = layout.glyphRange(forCharacterRange:focus,actualCharacterRange:nil)
+                inkMask = prepareMask(glyphs)
+                previousMask = nil
+                attemptedMask = true
+            }
+            if let mask = inkMask {
+                inkMask = mask.withdrawal(at:amount)
+                reversingStream = true
+            }
+            prefixLength = 0
+            amount = 1
+        }
         onFinish = nil
         playback = InkPlayback(.absorb, from: amount)
         startIfNeeded()
@@ -181,6 +196,7 @@ final class InkSheet: UIView {
     /// take part in the mask. The book on disk is never edited.
     func show(_ text: NSAttributedString, range: NSRange, phase: InkPlayback.Phase,
               extending: Bool = false, finished: (() -> Void)? = nil) {
+        reversingStream = false
         if extending && phase == .reveal && playback.phase == .reveal {
             if let inkMask {
                 previousMask = inkMask
@@ -315,7 +331,7 @@ final class InkSheet: UIView {
                 cg.fill(box.offsetBy(dx: 0, dy: 4))
             }
         }
-        if fraction >= 1 || focus.length == 0 {
+        if (fraction >= 1 && !reversingStream) || focus.length == 0 {
             lettering(entire)
             return
         }

@@ -98,7 +98,7 @@ final class InkClearing: UIView {
         guard animate, !isHidden, !reversing, !UIAccessibility.isReduceMotionEnabled else { reset(); return }
         let visible = 1 - playback.fraction
         reversing = true
-        delay = sheet.isHidden ? 0 : sheet.withdraw() * 0.68
+        delay = sheet.isHidden ? 0 : sheet.withdraw() * 0.88
         playback = InkPlayback(.absorb, from: visible)
         lastTime = nil
         start()

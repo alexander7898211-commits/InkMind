@@ -72,6 +72,7 @@ struct CalendarPage: View {
     let books: [Book]
     let records: [UUID:ReadingRecord]
     @StateObject private var journal = Daybook()
+    @ObservedObject private var activity = ReadingActivity.shared
     @AppStorage("paper") private var paper = Paper.paper
     @AppStorage("shade") private var shade = 0.0
     @State private var date = Date()
@@ -135,6 +136,7 @@ struct CalendarPage: View {
                 }
             }
             HStack(spacing:14) {
+                Label("Вход",systemImage:"seal.fill")
                 Label("Чтение",systemImage:"book")
                 Label("Запись",systemImage:"note.text")
                 Label("Рисунок",systemImage:"paintbrush")
@@ -148,12 +150,13 @@ struct CalendarPage: View {
         let selected = k == key
         let notes = journal.data.entries[k] ?? []
         let flag = journal.data.pins[k]
-        let read = records.values.contains { ($0.byDay[k] ?? 0) > 0 }
+        let info = activity.life.days[k] ?? DayReading()
         return Button { date = day } label: {
             VStack(spacing:4) {
                 Text("\(calendar.component(.day,from:day))").font(.system(.title3,design:.serif,weight:selected ? .bold : .regular))
                 HStack(spacing:3) {
-                    if read { Image(systemName:"book") }
+                    if info.visited { Image(systemName:"seal.fill") }
+                    if info.read { Image(systemName:"book") }
                     if notes.contains(where: { $0.drawing == nil }) { Image(systemName:"note.text") }
                     if notes.contains(where: { $0.drawing != nil }) { Image(systemName:"paintbrush") }
                 }.font(.system(size:10)).frame(height:10)
@@ -185,6 +188,20 @@ struct CalendarPage: View {
                         .foregroundStyle(Color(uiColor:(journal.data.pins[key] ?? .graphite).color(paper == .night)))
                         .frame(width:42,height:42)
                 }.accessibilityLabel("Цветная метка дня")
+            }
+            if let day = activity.life.days[key], day.visited {
+                VStack(alignment:.leading,spacing:8) {
+                    Label("Вы открывали InkMind",systemImage:"seal.fill")
+                        .foregroundStyle(InkColor.seal.display(paper)).font(.subheadline)
+                    HStack(spacing:15) {
+                        Text(ReadingDates.duration(day.seconds))
+                        Text("\(day.pages) стр.")
+                        Text("\(day.words) сл.")
+                    }.monospacedDigit().font(.system(.title3,design:.serif))
+                    ForEach(activity.life.badges(date).filter { activity.life.earned[$0.id] == key }) { badge in
+                        Label(badge.title,systemImage:badge.icon).font(.subheadline)
+                    }
+                }
             }
             HStack(spacing:16) {
                 Button { editing = DayEntry() } label: { Label("Запись",systemImage:"plus") }
