@@ -5,7 +5,7 @@ enum BookError: LocalizedError {
     case unsupported, invalid, encrypted, tooLarge, noText, missing
     var errorDescription: String? {
         switch self {
-        case .unsupported: return "Выберите EPUB, FB2, PDF или TXT."
+        case .unsupported: return "Выберите книгу, документ Office, изображение или текстовый файл."
         case .invalid: return "Не удалось разобрать книгу. Проверьте файл и его формат."
         case .encrypted: return "Эта книга защищена или требует пароль. Выберите доступную копию без защиты."
         case .tooLarge: return "Книга превышает лимит первой версии. Попробуйте меньший файл."
@@ -50,6 +50,7 @@ struct EPUBArchive {
         }
     }
 
+    var paths: [String] { Array(entries.keys) }
     mutating func read(_ name: String) throws -> Data {
         guard let entry = entries[name], entry.header + 30 <= data.count,
               data.u32(entry.header) == 0x04034b50 else { throw BookError.invalid }

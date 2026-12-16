@@ -234,7 +234,52 @@ struct CoreTests {
         precondition((try? empty.result()) == nil)
     }
 
+    static func testStudio() throws {
+        for (ext,word) in [("docx","Чернила"),("xlsx","Книга"),("pptx","Слайд")] {
+            let bytes=try Data(contentsOf:URL(fileURLWithPath:"build/fixtures/Test."+ext))
+            let book=try OfficeFiles.decode(bytes,type:ext)
+            precondition(book.sections.joined().contains(word))
+            if ext=="xlsx" {precondition(book.sections.joined().contains("126"))}
+        }
+        let points=(0...90).map { i -> CGPoint in
+            let a=CGFloat(i)*CGFloat.pi/45
+            return CGPoint(x:60+40*cos(a),y:60+38*sin(a))
+        }
+        precondition(SnapShape.refine(points)?.count == 97)
+        var motion=HangingMotion(angle:0.6,speed:1)
+        for _ in 0..<420 { motion.tick(1.0/30,length:119) }
+        precondition(!motion.awake)
+        var scene=Investigation()
+        let x=WallObject(caption:"A"),y=WallObject(caption:"B")
+        scene.items=[x,y];scene.threads=[ThreadLink(from:x.id,to:y.id)]
+        scene.remove(x.id);precondition(scene.threads.isEmpty && scene.items.count==1)
+        let pad=PadFile(title:"Тетрадь",pages:[PadPage(style:.week,text:"Задача")],section:3,anchor:42)
+        precondition(pad.follows(PageAddress(section:3,range:NSRange(location:32,length:15),length:100),pdf:false))
+        let decoded=try JSONDecoder().decode(PadFile.self,from:JSONEncoder().encode(pad))
+        precondition(decoded.bodyText=="Задача" && PadSync.valid(decoded))
+        precondition(PadSync.choose("a","b","c") == .conflict)
+        precondition(PadSync.choose("a","b","a") == .download)
+        precondition(PadSync.choose("a","b","b") == .upload)
+        let fm=FileManager.default
+        let dir=fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let source=dir.appendingPathComponent("test")
+        try fm.createDirectory(at:source,withIntermediateDirectories:true)
+        defer {try? fm.removeItem(at:dir)}
+        let data=Data(repeating:32,count:1100000)
+        try data.write(to:source.appendingPathComponent("item"))
+        let archive=dir.appendingPathComponent("backup")
+        let code=InkBackup.generate()
+        try InkBackup.seal(root:source,into:archive,code:code)
+        let target=dir.appendingPathComponent("restored")
+        try InkBackup.unpack(archive,into:target,code:code)
+        let restored=try Data(contentsOf:target.appendingPathComponent("item"))
+        precondition(data==restored)
+        do {try InkBackup.unpack(archive,into:dir.appendingPathComponent("invalid"),code:InkBackup.generate());preconditionFailure()}catch{}
+        print("Studio tests passed")
+    }
+
     @MainActor static func main() async throws {
+        try testStudio()
         try testActivity()
         try testReading()
         benchmark()

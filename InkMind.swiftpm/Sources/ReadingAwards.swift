@@ -9,7 +9,8 @@ import SwiftUI
     private var writable = true
     private var dirty = false
     private let file = URL.applicationSupportDirectory.appendingPathComponent("InkMind/activity.json")
-    private init() {
+    private init(){ reload() }
+    func reload() {
         do {
             try FileManager.default.createDirectory(at:file.deletingLastPathComponent(),withIntermediateDirectories:true)
             if FileManager.default.fileExists(atPath:file.path) {

@@ -18,7 +18,8 @@ final class Vocabulary: ObservableObject {
     private let file = URL.applicationSupportDirectory.appendingPathComponent("InkMind/words.json")
     private var writable = true
 
-    private init() {
+    private init(){ reload() }
+    func reload() {
         guard FileManager.default.fileExists(atPath: file.path) else { return }
         do { cards = try JSONDecoder().decode([WordCard].self, from: Data(contentsOf: file)) }
         catch { writable = false; self.error = "Словарь не удалось прочитать. Исходный файл сохранён." }

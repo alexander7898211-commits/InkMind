@@ -19,7 +19,8 @@ struct SketchItem: Codable, Identifiable {
     private var writable = true
     private var index: URL { Self.folder.appendingPathComponent("index.json") }
 
-    private init() {
+    private init(){ reload() }
+    func reload() {
         do {
             try FileManager.default.createDirectory(at:Self.folder,withIntermediateDirectories:true)
             if FileManager.default.fileExists(atPath:index.path) {

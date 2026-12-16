@@ -5,10 +5,12 @@ import Vision
 enum Brush: String, CaseIterable {
     case ink = "Ручка", pencil = "Карандаш", marker = "Маркер", erase = "Ластик"
     case fountain = "Перо", liner = "Линер", watercolor = "Акварель", crayon = "Мелок", wide = "Широкий маркер"
+    case lasso = "Лассо"
     static let basic: [Brush] = [.ink, .pencil, .marker, .erase]
-    static let studio: [Brush] = [.ink,.fountain,.liner,.pencil,.crayon,.marker,.wide,.watercolor,.erase]
+    static let studio: [Brush] = [.ink,.fountain,.liner,.pencil,.crayon,.marker,.wide,.watercolor,.lasso,.erase]
     var symbol: String {
         switch self {
+        case .lasso: return "lasso"
         case .ink: return "pencil.tip"
         case .pencil: return "pencil"
         case .marker: return "highlighter"
@@ -33,6 +35,10 @@ enum Brush: String, CaseIterable {
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
 
+    private var canRefine = true
+    private var initialCount = 0
+    private var strokeID = UUID()
+
     init(initial: Data? = nil) {
         super.init()
         if let initial, let drawing = try? PKDrawing(data: initial) { current = drawing }
@@ -43,6 +49,21 @@ enum Brush: String, CaseIterable {
         canvas.isScrollEnabled = false
         canvas.drawingPolicy = .anyInput
         canvas.delegate = self
+        let observer = HoldObserver(target:nil,action:nil)
+        observer.callback = { [weak self] held in
+            guard let self else { return }
+            if !held { self.strokeID = UUID(); self.initialCount = self.canvas.drawing.strokes.count; return }
+            let key = self.strokeID
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for:.milliseconds(100))
+                guard let self, self.strokeID == key, self.canRefine,
+                    UserDefaults.standard.object(forKey:"snapShapes") as? Bool != false,
+                    self.current.strokes.count == self.initialCount + 1,
+                    let corrected = self.current.refined() else { return }
+                self.show(corrected)
+            }
+        }
+        canvas.addGestureRecognizer(observer)
     }
 
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
@@ -64,6 +85,11 @@ enum Brush: String, CaseIterable {
         canvas.drawing = drawing
         version += 1
     }
+    func load(_ data:Data) {
+        strokeID = UUID()
+        undoStack.removeAll(); redoStack.removeAll()
+        show((try? PKDrawing(data:data)) ?? PKDrawing())
+    }
     func undo() {
         guard let last = undoStack.popLast() else { return }
         redoStack.append(current)
@@ -78,6 +104,7 @@ enum Brush: String, CaseIterable {
         if !empty { undoStack.append(current); redoStack.removeAll(); show(PKDrawing()) }
     }
     func configure(_ brush: Brush, _ color: UIColor, _ width: CGFloat) {
+        canRefine = brush != .erase && brush != .lasso
         let type: PKInkingTool.InkType
         let factor: CGFloat
         switch brush {
@@ -89,6 +116,7 @@ enum Brush: String, CaseIterable {
         case .fountain: type = .fountainPen; factor = 1.2
         case .watercolor: type = .watercolor; factor = 5
         case .crayon: type = .crayon; factor = 2
+        case .lasso: canvas.tool = PKLassoTool(); return
         case .erase: canvas.tool = PKEraserTool(.vector); return
         }
         let range = type.validWidthRange
@@ -131,7 +159,7 @@ private struct PencilSurface: UIViewRepresentable {
     func updateUIView(_ uiView: PKCanvasView, context: Context) { document.configure(brush, color, width) }
 }
 
-private struct PaperPad: View {
+struct PaperPad: View {
     @ObservedObject var doc: DrawingDocument
     var colors = false
     @State private var brush = Brush.ink
@@ -187,6 +215,7 @@ private struct PaperPad: View {
 
 struct StickerEditor: View {
     let mark: Annotation?
+    let move: (() -> Void)?
     let save: (Data) -> Void
     let remove: () -> Void
     @StateObject private var doc: DrawingDocument
@@ -196,7 +225,8 @@ struct StickerEditor: View {
     let title: String
     @State private var browse = false
     @State private var chosen: Data?
-    init(mark: Annotation?, initial: Data? = nil, title: String = "Рисунок-стикер", save: @escaping (Data) -> Void, remove: @escaping () -> Void) {
+    init(mark: Annotation?, initial: Data? = nil, title: String = "Рисунок-стикер", move: (() -> Void)? = nil, save: @escaping (Data) -> Void, remove: @escaping () -> Void) {
+        self.move = move
         self.title = title
         self.mark = mark
         self.save = save
@@ -222,6 +252,10 @@ struct StickerEditor: View {
             if mark == nil {
                 Button { browse = true } label: { Label("Из скетчей",systemImage:"square.stack") }
                     .buttonStyle(.bordered).disabled(!doc.empty)
+            }
+            if let move {
+                Button {move();dismiss()} label:{Label("Переместить текущий стикер",systemImage:"arrow.up.and.down.and.arrow.left.and.right")}
+                    .buttonStyle(.bordered)
             }
             if mark != nil {
                 Button("Убрать со страницы", role: .destructive) { remove(); dismiss() }

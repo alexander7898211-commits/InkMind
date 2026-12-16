@@ -4,8 +4,9 @@ import PencilKit
 enum MarkTool: String, Codable, CaseIterable {
     case pencil = "Карандаш", pen = "Ручка", highlight = "Маркер"
     case underline = "Подчеркнуть", note = "Заметка", erase = "Ластик"
+    case capture = "Вырезка"
     case sticker = "Стикер", favorite = "Избранное"
-    static let tools: [MarkTool] = [.pencil, .pen, .highlight, .underline, .note, .sticker, .erase]
+    static let tools: [MarkTool] = [.pencil, .pen, .highlight, .underline, .note, .sticker, .capture, .erase]
     var symbol: String {
         switch self {
         case .pencil: return "pencil"
@@ -14,6 +15,7 @@ enum MarkTool: String, Codable, CaseIterable {
         case .underline: return "underline"
         case .note: return "note.text"
         case .erase: return "eraser"
+        case .capture: return "scissors"
         case .sticker: return "scribble.variable"
         case .favorite: return "heart.fill"
         }
@@ -48,6 +50,7 @@ struct Annotation: Identifiable, Codable, Equatable {
     var sticker: Data?
     var bookmark: Bool?
     var date: Date?
+    var strokeWidth: Double?
     var isQuotation: Bool {
         [.favorite,.highlight,.underline,.note].contains(tool) && bookmark != true && range.length > 0 && !quote.isEmpty
     }
@@ -107,6 +110,7 @@ struct MarkEditor: View {
     let save: (Annotation) -> Void
     @Environment(\.dismiss) private var dismiss
     @AppStorage("paper") private var paper = Paper.paper
+    @State private var handwriting = false
     @FocusState private var writing: Bool
 
     var body: some View {
@@ -118,6 +122,8 @@ struct MarkEditor: View {
             }
             Text("«\(mark.quote)»").font(.system(.title3, design: .serif)).lineLimit(4)
             Hairline()
+            Button{writing=false;handwriting=true}label:{Label("Написать от руки",systemImage:"pencil.and.scribble")}
+                .sheet(isPresented:$handwriting){WriteText{ text in mark.comment += (mark.comment.isEmpty ? "" : " ") + text }}
             if mark.bookmark == true {
                 Picker("Цвет ленты", selection: $mark.pigment) {
                     ForEach(Pigment.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -179,6 +185,7 @@ final class Marginalia: UIView {
         var picture: UIImage?
         var box: CGRect?
     }
+    var choosing = false {didSet {if oldValue != choosing {setNeedsDisplay()}}}
     private var drawings = [Shape]()
     private var cache = [UUID: (Data, UIImage)]()
 
@@ -222,7 +229,7 @@ final class Marginalia: UIView {
                                                                                   renderingMode: .alwaysOriginal)
                 shape.box = CGRect(x: max(1,first.minX - 23), y: first.midY - 9, width: 18, height: 17)
             } else if mark.tool == .highlight {
-                let h = max(18, min(49, (anchor?.height ?? 28) * 1.12))
+                let h = mark.strokeWidth ?? max(18, min(49, (anchor?.height ?? 28) * 1.12))
                 path.lineWidth = h
                 var trails = [[CGPoint]]()
                 if points.count > 1 { trails = [points] }
@@ -246,13 +253,13 @@ final class Marginalia: UIView {
                     if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
                 }
                 if points.count == 1, let p = points.first { path.addLine(to: CGPoint(x: p.x+0.2,y:p.y)) }
-                path.lineWidth = mark.tool == .pencil ? 1.65 : 3
+                path.lineWidth = mark.strokeWidth ?? (mark.tool == .pencil ? 1.65 : 3)
             } else {
                 for word in words {
                     path.move(to: CGPoint(x: word.rect.minX, y: word.rect.maxY-1))
                     path.addLine(to: CGPoint(x: word.rect.maxX, y: word.rect.maxY-1))
                 }
-                path.lineWidth = 1.6
+                path.lineWidth = mark.strokeWidth ?? 1.6
                 if mark.tool == .note {
                     path.setLineDash([2,4], count: 2, phase: 0)
                     if let first = anchor {
@@ -277,7 +284,14 @@ final class Marginalia: UIView {
 
     override func draw(_ rect: CGRect) {
         for item in drawings {
-            if let image = item.picture, let box = item.box { image.draw(in: box) }
+            if let image = item.picture, let box = item.box {
+                if choosing && item.mark.tool == .sticker {
+                    let p=UIBezierPath(roundedRect:box.insetBy(dx:-8,dy:-8),cornerRadius:9)
+                    UIColor.systemOrange.withAlphaComponent(0.18).setFill();p.fill()
+                    UIColor.systemOrange.setStroke();p.lineWidth=2;p.setLineDash([6,3],count:2,phase:0);p.stroke()
+                }
+                image.draw(in: box)
+            }
             else if !item.strips.isEmpty { MarkerPaint.paint(item.strips, color: item.color) }
             else {
                 let opacity: CGFloat = item.mark.tool == .pencil ? 0.7 : 1

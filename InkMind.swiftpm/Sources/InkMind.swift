@@ -1,5 +1,6 @@
 import SwiftUI
 import UniformTypeIdentifiers
+import QuickLook
 
 @main
 struct InkMindApp: App {
@@ -21,6 +22,12 @@ struct Shelf: View {
     @AppStorage("paper") private var paper = Paper.paper
     @AppStorage("shade") private var shade = 0.0
     @State private var reader: Book?
+    @State private var quick: URL?
+    @State private var folder = ""
+    @State private var tag = ""
+    @State private var starred = false
+    @State private var converting: Book?
+    @AppStorage("showColor") private var showColor = true
     @State private var deleting: Book?
     @State private var details: Book?
     @State private var importing = false
@@ -28,16 +35,20 @@ struct Shelf: View {
     @State private var query = ""
     @State private var revision = UUID()
     private var filtered: [Book] {
-        library.books.filter { query.isEmpty || ($0.title + " " + $0.author).localizedCaseInsensitiveContains(query) }
+        library.books.filter {
+            (!starred || $0.favorite == true) && (folder.isEmpty || $0.collection == folder) &&
+            (tag.isEmpty || ($0.tags ?? []).contains(tag)) &&
+            (query.isEmpty || ([$0.title,$0.author,$0.collection ?? ""] + ($0.tags ?? [])).joined(separator:" ").localizedCaseInsensitiveContains(query))
+        }
     }
 
     var body: some View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
-                    if query.isEmpty, let book = library.books.first {
+                    if query.isEmpty, let book = filtered.first {
                         featured(book).contextMenu {
-                            Button("Автор и жанр") { details = book }
+                            bookActions(book)
                             Button("Удалить из библиотеки", role: .destructive) { deleting = book }
                         }
                         Hairline()
@@ -53,15 +64,15 @@ struct Shelf: View {
                         }.disabled(library.importing)
                     }
                     if library.importing { HStack { ProgressView(); Text(library.importStatus) } }
-                    if query.isEmpty && filtered.count == 1 {
+                    if query.isEmpty && filtered.count == 1 && library.books.count == 1 {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("Выберите одну или несколько книг в «Файлах».").font(.system(.body, design: .serif))
-                            Text("EPUB   ·   FB2   ·   PDF   ·   TXT").font(.caption).tracking(1.3)
+                            Text("EPUB   ·   FB2   ·   PDF   ·   Office   ·   Фото").font(.caption).tracking(1.3)
                         }.foregroundStyle(.secondary)
                     } else if filtered.isEmpty {
                         ContentUnavailableView(query.isEmpty ? "Пока нет книг" : "Ничего не найдено",
                                                systemImage: "books.vertical",
-                                               description: Text("Добавьте EPUB, FB2, PDF или TXT из приложения «Файлы»."))
+                                               description: Text("Проверьте фильтры или выберите документы в «Файлах»."))
                     } else {
                         LazyVGrid(columns: [GridItem(.adaptive(minimum: 146, maximum: 204), spacing: 30, alignment: .top)],
                                   alignment: .leading, spacing: 32) {
@@ -79,7 +90,7 @@ struct Shelf: View {
                                     }
                                 }.buttonStyle(.plain)
                                     .contextMenu {
-                                        Button("Автор и жанр") { details = book }
+                                        bookActions(book)
                                         Button("Удалить из библиотеки", role: .destructive) { deleting = book }
                                     }
                             }
@@ -96,10 +107,24 @@ struct Shelf: View {
             .searchable(text: $query, prompt: "Название или автор")
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    Menu {
+                        Toggle("Избранное",isOn:$starred)
+                        Picker("Папка",selection:$folder) {
+                            Text("Все папки").tag("")
+                            ForEach(Set(library.books.compactMap(\.collection)).sorted(),id:\.self) { Text($0).tag($0) }
+                        }
+                        Picker("Метка",selection:$tag) {
+                            Text("Все метки").tag("")
+                            ForEach(Set(library.books.flatMap { $0.tags ?? [] }).sorted(),id:\.self) { Text($0).tag($0) }
+                        }
+                        Button("Сбросить фильтры") { folder = ""; tag = ""; starred = false }
+                    } label: { Label("Фильтры",systemImage:!folder.isEmpty || !tag.isEmpty || starred ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
                     Button { settings = true } label: { Label("Настройки ИИ", systemImage: "gearshape") }
                 }
             }
         }.printed(on: paper, shade: shade)
+        .quickLookPreview($quick)
+        .sheet(item:$converting) { book in ConvertPad(book:book) }
         .sheet(item:$details) { book in BookDetails(book:book,save:library.updateDetails) }
         .sheet(isPresented: $settings) { AISettings() }
         .fullScreenCover(item: $reader, onDismiss: { revision = UUID() }) { book in
@@ -129,7 +154,26 @@ struct Shelf: View {
         }
     }
 
+    @ViewBuilder private func bookActions(_ book: Book) -> some View {
+        Button("Папка, метки, автор и жанр") { details = book }
+        Button(book.favorite == true ? "Убрать из избранного" : "В избранное") {
+            var next = book; next.favorite = book.favorite != true; library.updateDetails(next)
+        }
+        if !book.previewOnly {
+            Button("В блокнот") { converting = book }
+            Button("Повесить на стену") { WallStore.shared.put(.book(book)) }
+        }
+        if FileManager.default.fileExists(atPath:book.original.path) || book.format == "PDF" {
+            ShareLink(item:book.shareURL) { Label("Поделиться оригиналом",systemImage:"square.and.arrow.up") }
+        }
+    }
+
     private func open(_ book: Book) {
+        if book.previewOnly {
+            if QLPreviewController.canPreview(book.original as NSURL) { quick = book.original }
+            else { library.error = "Система не открывает файл. Сохраните копию в формате PDF, DOCX или XLSX." }
+            return
+        }
         library.opened(book)
         reader = book
     }
@@ -150,7 +194,7 @@ struct Shelf: View {
                     ProgressView(value: book.position / Double(book.count)).frame(maxWidth: 180).id(revision)
                 }
                 if library.books.count == 1 && book.author.contains("InkMind") {
-                    Text("В режиме «ИИ» обведите слово «астролябия».")
+                    Text("Коснитесь пера со звездой и обведите слово «астролябия».")
                         .foregroundStyle(.secondary).font(.subheadline)
                 }
                 Button { open(book) } label: {
@@ -164,7 +208,8 @@ struct Shelf: View {
     }
 }
 
-private struct Cover: View {
+struct Cover: View {
+    @AppStorage("showColor") private var color = true
     let book: Book
     @AppStorage("paper") private var paper = Paper.paper
     var body: some View {
@@ -173,7 +218,7 @@ private struct Cover: View {
             let h = geo.size.height
             ZStack {
                 if book.hasCover, let image = UIImage(contentsOfFile: book.preview.path) {
-                    Image(uiImage: image).resizable().scaledToFill().frame(width: w, height: h).saturation(0).contrast(0.84)
+                    Image(uiImage: image).resizable().scaledToFill().frame(width: w, height: h).saturation(color ? 0.88 : 0).contrast(color ? 1 : 0.84)
                 } else {
                     paper.print.opacity(0.058)
                     Rectangle().inset(by: 7).stroke(paper.print.opacity(0.57), lineWidth: 0.6)

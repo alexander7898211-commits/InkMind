@@ -9,7 +9,8 @@ struct LibraryMenu: View {
     @AppStorage("shade") private var shade = 0.0
     private let tabs = [("Книги", "books.vertical"), ("Календарь", "calendar"),
                         ("Скетчи", "paintbrush.pointed"), ("Словарь", "text.book.closed"),
-                        ("Статистика", "chart.bar"), ("Связи","link")]
+                        ("Статистика", "chart.bar"), ("Связи","link"), ("Кабинет","pin"),
+                        ("Блокноты","book.closed"), ("Обмен","arrow.triangle.2.circlepath"), ("Параметры","slider.horizontal.3")]
     var body: some View {
         HStack(spacing: 0) {
             ScrollView(.vertical, showsIndicators:false) {
@@ -42,10 +43,15 @@ struct LibraryMenu: View {
                 case 3: DictionaryView(embedded:true)
                 case 4: StatisticsPage(books:library.books, records:records)
                 case 5: ConnectionsPage(library:library)
+                case 6: Cabinet(library:library)
+                case 7: PadLibrary()
+                case 8: ExchangePage(library:library)
+                case 9: PreferencesPage()
                 default: EmptyView()
                 }
             }.frame(maxWidth:.infinity,maxHeight:.infinity)
         }
+        .background(LockInstaller())
         .overlay(alignment:.top) { BadgeToast(paper:paper) }
         .onChange(of:phase,initial:true) { _, state in
             if state == .active { ReadingActivity.shared.visit() } else { ReadingActivity.shared.flush() }
@@ -82,6 +88,7 @@ struct BookDetails: View {
                 Button("Сохранить") {
                     book.genre = book.genre?.trimmingCharacters(in:.whitespacesAndNewlines)
                     book.author = book.author.trimmingCharacters(in:.whitespacesAndNewlines)
+                    book.tags = book.tags?.map { $0.trimmingCharacters(in:.whitespacesAndNewlines) }.filter { !$0.isEmpty }
                     save(book)
                     dismiss()
                 }.bold()
@@ -90,9 +97,12 @@ struct BookDetails: View {
             Hairline()
             TextField("Автор",text:$book.author).textFieldStyle(.roundedBorder)
             TextField("Жанр",text:Binding(get:{ book.genre ?? "" },set:{ book.genre = $0 })).textFieldStyle(.roundedBorder)
+            TextField("Папка",text:Binding(get:{ book.collection ?? "" },set:{ book.collection = $0.isEmpty ? nil : $0 })).textFieldStyle(.roundedBorder)
+            TextField("Метки через запятую",text:Binding(get:{ (book.tags ?? []).joined(separator:",") },set:{ book.tags = $0.components(separatedBy:",") })).textFieldStyle(.roundedBorder)
+            Toggle("Избранное",isOn:Binding(get:{ book.favorite == true },set:{ book.favorite = $0 }))
             Text("Эти сведения используются в статистике. Файл книги останется прежним.").foregroundStyle(.secondary)
             Spacer()
-        }.padding(26).printed(on:paper).presentationDetents([.medium,.large])
+        }.padding(26).printed(on:paper).presentationDetents([.large])
     }
 }
 

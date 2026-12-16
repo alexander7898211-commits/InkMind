@@ -2,6 +2,10 @@ import SwiftUI
 
 struct BookAnalysis: View {
     let source: ReadingMaterial
+    var keep: ((String)->Void)? = nil
+    @State private var job = "Выжимка"
+    @State private var send = false
+    @State private var question = ""
     @Environment(\.dismiss) private var dismiss
     @AppStorage("paper") private var paper = Paper.paper
     @State private var useQuotes = false
@@ -16,8 +20,17 @@ struct BookAnalysis: View {
     private var pieces: [String] { ReadingMaterial.chunks(input) }
     private var count: Int { pieces.count + (pieces.count > 1 ? 1 : 0) }
     private var instruction: String {
+        switch job {
+        case "План действий": return "Составь чек-лист задач из записи. Сохрани явно указанные сроки и ответственных, пропуски не домысливай."
+        case "Подготовка встречи": return "Подготовь повестку, перечисли открытые вопросы и решения, которые нужно принять. Используй только сведения из записи."
+        case "Протокол": return "Выдели решения, разногласия, следующие шаги и сроки по итогам встречи. Не выдумывай фактов."
+        case "Идеи": return "Предложи три направления развития идеи из записи, объясни каждое и дай вопрос для проверки. Отделяй предположения от фактов."
+        case "Редактор": return "Исправь ошибки, сгруппируй по темам и верни аккуратно оформленный текст. Не меняй смысл."
+        case "Спросить": return "Ответь по материалу на вопрос читателя. Если сведений нет, скажи об этом. Вопрос: "+String(question.prefix(600))
+        default: break
+        }
         if source.comparison {
-            return "Сравни две цитаты из разных книг. Назови общую идею и объясни, в чём сходятся и расходятся авторы. Подтверди вывод короткими словами каждого. Если связь поверхностная, объясни почему. Не придумывай сюжеты и биографии."
+            return "Сравни две записи. Назови общую идею и объясни, в чём сходятся и расходятся авторы. Подтверди вывод короткими словами каждого. Если связь поверхностная, объясни почему. Не придумывай сюжеты и биографии."
         }
         let kind = useQuotes ? "отмеченных читателем цитат" : (source.excerpt ? "начала главы" : "текста")
         return detailed ?
@@ -37,10 +50,10 @@ struct BookAnalysis: View {
                                 Text("Мои цитаты").tag(true)
                             }.pickerStyle(.segmented).disabled(work != nil)
                         }
-                        Picker("Задача",selection:$detailed) {
-                            Text("Краткая выжимка").tag(false)
-                            Text("Анализ").tag(true)
-                        }.pickerStyle(.segmented).disabled(work != nil)
+                        Picker("Задача",selection:$job) {
+                            ForEach(["Выжимка","Анализ","План действий","Подготовка встречи","Протокол","Идеи","Редактор","Спросить"],id:\.self) { Text($0) }
+                        }.pickerStyle(.menu).disabled(work != nil)
+                        if job=="Спросить" {TextField("Вопрос",text:$question,axis:.vertical).textFieldStyle(.roundedBorder).disabled(work != nil)}
                     }
                     if input.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
                         Text("Нет доступного текста для разбора. Сканам PDF нужен текстовый слой.")
@@ -77,6 +90,9 @@ struct BookAnalysis: View {
                     if !answer.isEmpty {
                         Hairline()
                         Text(answer).font(.system(.title3,design:.serif)).lineSpacing(6).textSelection(.enabled)
+                        if let keep {Button("Вставить результат"){keep(answer)}}
+                        else {Button("Сохранить в блокноты"){if PadStore.shared.save(PadFile(title:source.title,pages:[PadPage(text:answer)])){dismiss()}}}
+                        Button("Slack или Miro"){send=true}
                         ShareLink(item:answer) { Label("Поделиться выводом",systemImage:"square.and.arrow.up") }
                     }
                 }.frame(maxWidth:.infinity,alignment:.leading).padding(24)
@@ -86,7 +102,8 @@ struct BookAnalysis: View {
                 .toolbar { Button("Готово") { stop(); dismiss() } }
         }.printed(on:paper)
             .onChange(of:useQuotes) { _,_ in answer = ""; problem = nil }
-            .onChange(of:detailed) { _,_ in answer = ""; problem = nil }
+            .sheet(isPresented:$send){TeamSend(text:answer)}
+            .onChange(of:job) { _,v in detailed=v=="Анализ"; answer = ""; problem = nil }
             .onDisappear { stop() }
             .sheet(isPresented:$settings) { AISettings() }
     }

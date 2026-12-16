@@ -24,6 +24,7 @@ enum Paper: String, CaseIterable {
 
 /// A tiny tile of stationary grain. No timer, animation or full-page bitmap.
 struct PaperStock: View {
+    @AppStorage("paperGrain") private var grain = 1.0
     let paper: Paper
     private static let tile: CGImage? = {
         let n = 160
@@ -42,7 +43,7 @@ struct PaperStock: View {
         paper.color.overlay {
             if let tile = Self.tile, paper != .light {
                 Image(decorative: tile, scale: 2, orientation: .up)
-                    .resizable(resizingMode: .tile).opacity(paper == .night ? 0.016 : 0.035)
+                    .resizable(resizingMode: .tile).opacity(grain * (paper == .night ? 0.016 : 0.035))
             }
         }.allowsHitTesting(false).accessibilityHidden(true)
     }

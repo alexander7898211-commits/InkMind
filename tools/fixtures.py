@@ -31,3 +31,11 @@ with ZipFile(dest / "Test.epub", "w") as archive:
                        ("nav", '<nav xmlns:epub="http://www.idpf.org/2007/ops" epub:type="toc"><ol><li><a href="b.xhtml">Курс</a></li></ol></nav>')]:
         archive.writestr(f"Book/{name}.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml">'
                          '<head><title>Скрытый заголовок</title></head><body>' + body + '</body></html>', ZIP_DEFLATED)
+
+with ZipFile(dest / "Test.docx", "w", ZIP_DEFLATED) as doc:
+    doc.writestr("word/document.xml", '<w:document xmlns:w="urn:test"><w:body><w:p><w:r><w:t>Чернила</w:t></w:r></w:p></w:body></w:document>')
+with ZipFile(dest / "Test.xlsx", "w", ZIP_DEFLATED) as doc:
+    doc.writestr("xl/sharedStrings.xml", '<sst><si><t>Книга</t></si></sst>')
+    doc.writestr("xl/worksheets/sheet1.xml", '<worksheet><sheetData><row><c r="A1" t="s"><v>0</v></c><c r="C1"><v>126</v></c></row></sheetData></worksheet>')
+with ZipFile(dest / "Test.pptx", "w", ZIP_DEFLATED) as doc:
+    doc.writestr("ppt/slides/slide1.xml", '<a:p xmlns:a="urn:test"><a:r><a:t>Слайд</a:t></a:r></a:p>')

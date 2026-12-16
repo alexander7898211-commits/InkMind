@@ -37,6 +37,10 @@ struct PageSurface: UIViewRepresentable {
     let tool: MarkTool?
     let pigment: Pigment
     let pendingSticker: Data?
+    let choosingSticker: Bool
+    let strokeWidth: Double
+    var onClip:(UIImage)->Void
+    var intercept:(Int)->Bool
     let marks: [Annotation]
     var onMark: (Annotation, Bool) -> Void
     var onGame: (DrawnBoard) -> Void
@@ -252,7 +256,7 @@ final class ReadingSurface: UIView {
             return
         }
         guard !config.selecting else { return }
-        if config.book.isPDF && pdfView.scaleFactor > pdfView.scaleFactorForSizeToFit * 1.03 { return }
+        if config.book.isPDF && pdfView.scaleFactor > pdfView.scaleFactorForSizeToFit * 1.03 { config.onCenter(); return }
         let location = gesture.location(in: self)
         if let leaf = leaves.first(where: { !$0.isHidden && $0.frame.contains(location) }),
            leaf.source.string.contains("⟦"),
@@ -267,7 +271,7 @@ final class ReadingSurface: UIView {
         let x = gesture.location(in: self).x / bounds.width
         if x < 0.28 { turn(-1) }
         else if x > 0.72 { turn(1) }
-        else if !config.book.isPDF { config.onCenter() }
+        else { config.onCenter() }
     }
 
     @objc private func swiped(_ sender: UISwipeGestureRecognizer) {
@@ -288,8 +292,9 @@ final class ReadingSurface: UIView {
         return PageSample(units:range.length,pages:last-first+1,words:PageSample.wordCount(text))
     }
 
-    func turn(_ direction: Int) {
+    func turn(_ direction: Int,skipInsert:Bool=false) {
         guard let config, config.passage == nil else { return }
+        if !skipInsert && config.intercept(direction) {return}
         let target = first + columns * direction
         guard !config.book.isPDF, spans.indices.contains(target) else {
             guard (0..<config.book.count).contains(config.index + direction) else { return }
@@ -331,7 +336,8 @@ final class ReadingSurface: UIView {
         pageTap.isEnabled = overlay.isHidden
         overlay.marking = next.tool != nil
         let color = next.tool == nil ? next.circle.dye : next.pigment.color(!next.book.isPDF && next.style.paper == .night)
-        overlay.setInk(color, tool: next.tool, thickness: next.book.isPDF ? 31 : min(49, max(18, next.style.size * 1.4)))
+        overlay.setInk(color, tool:next.tool, thickness:next.strokeWidth)
+        marginalia.choosing=next.choosingSticker
         marginalia.isHidden = next.passage != nil
         if needsPages { setNeedsLayout() }
         else {
@@ -478,6 +484,23 @@ final class ReadingSurface: UIView {
         guard let config, config.passage == nil, let start = path.first else { return }
         questionTask?.cancel()
         let gesture = (config.selecting || config.tool == .pencil || config.tool == .pen) ? PageGesture.recognize(path) : nil
+        if config.tool == .capture {
+            guard !config.book.isPDF || pdfView.document?.allowsCopying==true else {config.onError("В этом PDF копирование запрещено");return}
+            let region=path.reduce(CGRect.null){$0.union(CGRect(origin:$1,size:.zero))}.intersection(bounds).integral
+            guard region.width>14 && region.height>14 else {config.onError("Обведите фрагмент или проведите по диагонали");return}
+            let format=UIGraphicsImageRendererFormat();format.scale=min(2,1800/max(region.width,region.height))
+            overlay.isHidden=true
+            let capture=UIGraphicsImageRenderer(size:region.size,format:format).image { context in
+                context.cgContext.translateBy(x:-region.minX,y:-region.minY)
+                if let end=path.last,path.count>6,hypot(end.x-start.x,end.y-start.y)<max(region.width,region.height)*0.28 {
+                    let p=UIBezierPath();p.move(to:start);path.dropFirst().forEach{p.addLine(to:$0)};p.close();p.addClip()
+                }
+                config.style.paper.background.setFill();context.fill(region)
+                drawHierarchy(in:bounds,afterScreenUpdates:true)
+            }
+            overlay.isHidden=false
+            config.onClip(capture);return
+        }
         if let tool = config.tool {
             if tool == .sticker && config.pendingSticker == nil {
                 if let hit = marginalia.hit(path), hit.tool == .sticker { config.onMark(hit, false) }
@@ -589,7 +612,8 @@ private final class InkOverlay: UIView {
         marker = tool == .highlight ? color : nil
         self.thickness = thickness
         ink.strokeColor = color.withAlphaComponent(0.76).cgColor
-        ink.lineWidth = tool == .pen ? 3 : (tool == .pencil ? 1.65 : 2.4)
+        ink.lineWidth = tool?.freehand == true ? thickness : 2.4
+        canSnap = tool?.freehand == true
     }
     override func draw(_ rect: CGRect) {
         if let marker { MarkerPaint.paint(MarkerPaint.bands(points, thickness: thickness), color: marker) }
@@ -603,6 +627,9 @@ private final class InkOverlay: UIView {
     private let ink = CAShapeLayer()
     private var points: [CGPoint] = []
     private var path = UIBezierPath()
+    private var canSnap=false
+    private var moved=Date()
+    private var last=CGPoint.zero
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -631,6 +658,7 @@ private final class InkOverlay: UIView {
         let point = pan.location(in: self)
         switch pan.state {
         case .began:
+            moved=Date();last=point
             let delta = pan.translation(in: self)
             let start = CGPoint(x: point.x - delta.x, y: point.y - delta.y)
             points = [start, point]
@@ -639,6 +667,7 @@ private final class InkOverlay: UIView {
             path.addLine(to: point)
             preview()
         case .changed:
+            if hypot(point.x-last.x,point.y-last.y)>4 {moved=Date();last=point}
             if points.count < 1500 {
                 points.append(point)
                 path.addLine(to: point)
@@ -647,7 +676,9 @@ private final class InkOverlay: UIView {
         case .ended:
             ink.path = nil
             points.append(point)
-            completed?(points)
+            if canSnap && Date().timeIntervalSince(moved)>0.38 && UserDefaults.standard.object(forKey:"snapShapes") as? Bool != false {
+                completed?(SnapShape.refine(points) ?? points)
+            } else {completed?(points)}
             points = []
             setNeedsDisplay()
         default:

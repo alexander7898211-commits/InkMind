@@ -44,6 +44,18 @@ struct Reader: View {
     @State private var selecting = false
     @State private var tool: MarkTool?
     @State private var editing: Annotation?
+    @State private var moving=false
+    @State private var chosenSticker:Annotation?
+    @State private var clip:BookClip?
+    @State private var inserted:PadFile?
+    @State private var backward=false
+    @State private var leaving=0
+    @State private var extraIndex=0
+    @AppStorage("nibWidth") private var nib=2.4
+    @AppStorage("highlightWidth") private var highWidth=31.0
+    @AppStorage("sideTools") private var sideTools=true
+    @AppStorage("leftHand") private var leftHand=false
+    @State private var hidden=Set<MarkTool>()
     @State private var quiet = false
     @State private var showAppearance = false
     @State private var showSettings = false
@@ -76,19 +88,23 @@ struct Reader: View {
         let id = jumpID
         return PageSurface(book: book, index: index, initialOffset: offset, jumpID: id, style: style, spread: spread,
             selecting: selecting, circle: circle, tool: tool, pigment: pigment, pendingSticker: pendingSticker,
-            marks: marks.items.filter { $0.section == index && $0.bookmark != true },
+            choosingSticker:moving,strokeWidth:strokeWidth,onClip:{image in pick(nil);clip=BookClip(image:image)},intercept:intercept,
+            marks: quiet ? [] : marks.items.filter { $0.section == index && $0.bookmark != true && (!hidden.contains($0.tool) || (moving && $0.tool == .sticker)) },
             onMark: { mark, erase in
                 warning = nil
                 if erase { marks.save(mark, delete: true) }
                 else if mark.tool == .sticker {
                     if pendingSticker != nil {
-                        marks.save(mark)
-                        pendingSticker = nil
-                        tool = nil
+                        var moved=mark
+                        if let prior=chosenSticker {moved.id=prior.id;moved.date=prior.date}
+                        marks.save(moved)
+                        pick(nil)
+                    } else if moving {
+                        chosenSticker=mark;pendingSticker=mark.sticker;warning="Укажите новое место"
                     } else { sticker = mark; drawingEditor = true }
                 } else if mark.tool == .note { editing = mark }
                 else if mark.tool == .favorite && marks.items.contains(where: { $0.id == mark.id }) { editing = mark }
-                else { marks.save(mark) }
+                else { var item=mark;item.strokeWidth=strokeWidth;marks.save(item) }
             }, onGame: { grid in
                 marks.removeBoard(grid.ids)
                 game = grid
@@ -126,7 +142,7 @@ struct Reader: View {
     private var reading: Bool {
         scenePhase == .active && !showAppearance && !showSettings && !showNotes && !showDictionary &&
             navigation == nil && editing == nil && !followUp && game == nil && !drawingEditor && !timing &&
-            tool == nil && answer.passage == nil && !seeking
+            inserted == nil && clip == nil && tool == nil && answer.passage == nil && !seeking
     }
 
     private var layout: some View {
@@ -135,9 +151,11 @@ struct Reader: View {
             let bottom: CGFloat = portrait ? 82 : 54
             VStack(spacing: 0) {
                 header.frame(height: 52).opacity(quiet ? 0 : 1).allowsHitTesting(!quiet)
-                page
+                page.overlay(alignment:leftHand ? .trailing:.leading){
+                    if let tool,sideTools && !quiet && !moving {MarginTools(paper:paper,tool:tool,pick:{pick($0)})}
+                }
                 footer(portrait: portrait).frame(height: bottom).opacity(quiet ? 0 : 1)
-                    .allowsHitTesting(!quiet).zIndex(2)
+                    .allowsHitTesting(!quiet).overlay{if quiet {simpleFooter}}.zIndex(2)
             }
             .overlay {
                 if let game {
@@ -151,7 +169,7 @@ struct Reader: View {
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.62), value: game != nil)
         .printed(on: paper, shade: shade)
         .statusBarHidden(quiet)
-        .overlay(alignment:.top) { BadgeToast(paper:paper) }
+        .overlay(alignment:.top) { if !quiet {BadgeToast(paper:paper)} }
         .onChange(of:scenePhase,initial:true) { _, phase in meter.foreground(phase == .active) }
         .onChange(of: reading, initial: true) { _, flag in meter.active(flag) }
         .onChange(of:answer.pending) { _, flag in if !flag { meter.sampleUsage() } }
@@ -176,6 +194,16 @@ struct Reader: View {
         #else
         .task(id: answer.requestID) { await answer.fetch(notes) }
         #endif
+        .onAppear {hidden=Set((UserDefaults.standard.stringArray(forKey:"hide."+book.id.uuidString) ?? []).compactMap(MarkTool.init(rawValue:)))}
+        .onChange(of:hidden){_,v in UserDefaults.standard.set(v.map(\.rawValue),forKey:"hide."+book.id.uuidString)}
+        .sheet(item:$clip){piece in ClipOptions(image:piece.image,book:book,section:index,offset:visible.location)}
+        .fullScreenCover(item:$inserted,onDismiss:{
+            let step=leaving
+            leaving=0
+            if step != 0 {turns.page?.turn(step,skipInsert:true)}
+        }){pad in PadEditor(pad:pad,initial:extraIndex,turn:{step in
+            leaving=backward ? (step<0 ? -1:0) : (step>0 ? 1:0)
+        })}
         .sheet(isPresented: $showNotes) { NotesView(notes: notes) }
         .sheet(isPresented: $showDictionary) { DictionaryView() }
         .sheet(isPresented: $showSettings) {
@@ -194,10 +222,13 @@ struct Reader: View {
             }
         }
         .sheet(isPresented: $drawingEditor, onDismiss: {
-            if tool == .sticker && pendingSticker == nil { tool = .pencil }
+            if !moving && tool == .sticker && pendingSticker == nil { tool = .pencil }
             sticker = nil
         }) {
-            StickerEditor(mark: sticker) { data in
+            StickerEditor(mark: sticker,move:{
+                moving=true;tool = .sticker;warning="Выберите подсвеченный стикер"
+                pendingSticker=nil;chosenSticker=nil
+            }) { data in
                 if var item = sticker {
                     item.sticker = data
                     marks.save(item)
@@ -217,6 +248,8 @@ struct Reader: View {
 
     private func pick(_ mode: MarkTool?) {
         stickerTask?.cancel()
+        moving=false;chosenSticker=nil
+        if let mode {hidden.remove(mode)}
         tool = mode
         warning = nil
         pendingSticker = nil
@@ -251,7 +284,7 @@ struct Reader: View {
                 if answer.passage != nil { answer.close() }
                 else { selecting.toggle() }
             } label: {
-                Text(answer.passage == nil ? "ИИ" : "К тексту")
+                Group { if answer.passage == nil {QuillIcon()} else {Text("К тексту")} }
                     .font(.system(.subheadline, design: .serif, weight: .semibold))
                     .padding(.horizontal, 8).frame(minWidth: 42, minHeight: 34)
                     .foregroundStyle(selecting ? paper.color : paper.print)
@@ -261,6 +294,7 @@ struct Reader: View {
                 Text("Aa").font(.system(.title3, design: .serif)).frame(width: 44, height: 44)
             }.accessibilityLabel("Шрифт и свет")
                 .popover(isPresented: $showAppearance) { appearance }
+            Button{pick(nil);selecting=false;answer.close();quiet=true}label:{symbol("rectangle.dashed")}.accessibilityLabel("Только текст")
             menu
         }.padding(.horizontal, 10)
     }
@@ -290,6 +324,9 @@ struct Reader: View {
                 }
                 Divider()
             }
+            Button{newLeaf()}label:{Label("Чистый лист после страницы",systemImage:"doc.badge.plus")}
+            Button{answer.close();selecting=false;pick(.capture)}label:{Label("Вырезать фрагмент",systemImage:"scissors")}
+            layersMenu
             Button { navigation = .entities } label: { Label("X-Ray", systemImage: "person.text.rectangle") }
             Button { navigation = .marks } label: { Label("Закладки, избранное и пометки", systemImage: "bookmark") }
             Button { marks.undo() } label: { Label("Отменить действие", systemImage: "arrow.uturn.backward") }.disabled(!marks.canUndo)
@@ -330,6 +367,26 @@ struct Reader: View {
             }.padding(.horizontal)
         } else if answer.passage != nil {
             FolioMark().opacity(0.65)
+        } else if moving {
+            HStack(spacing:18) {
+                Text(warning ?? "Выберите стикер")
+                if let chosenSticker {Button("Удалить",role:.destructive){marks.save(chosenSticker,delete:true);pick(nil)}}
+                Button("Отмена"){pick(nil)}
+            }.font(.subheadline)
+        } else if let tool,sideTools {
+            HStack(spacing:16) {
+                Button{marks.undo()}label:{symbol("arrow.uturn.backward")}.disabled(!marks.canUndo)
+                Menu {
+                    Picker("Цвет",selection:$pigment){ForEach(Pigment.allCases,id:\.self){Text($0.rawValue)}}
+                }label:{Circle().fill(Color(uiColor:pigment.color(paper == .night))).frame(width:24,height:24)}
+                if tool.freehand || tool == .highlight || tool == .underline {
+                    Slider(value:tool == .highlight ? $highWidth:$nib,in:tool == .highlight ? 8...65:0.6...10).frame(maxWidth:175)
+                }
+                Text(warning ?? (tool == .capture ? "Обведите фрагмент":tool.rawValue)).font(.footnote).lineLimit(2)
+                Spacer()
+                layersMenu
+                Button("Готово"){pick(nil)}
+            }.padding(.horizontal,18)
         } else if let tool {
             ToolRibbon(tool:tool, paper:paper, warning:warning, pigment:$pigment,
                        canUndo:marks.canUndo, undo:{ marks.undo() }, choose:{ pick($0) },
@@ -434,12 +491,55 @@ struct Reader: View {
                     HStack { Text("Поля"); Slider(value: $margin, in: 14...104, step: 2) }
                     Toggle("Разворот в альбомном режиме", isOn: $spread).font(.subheadline)
                 }
+                InkLook()
+                HStack {Text("Перо");Slider(value:$nib,in:0.6...10)}
+                HStack {Text("Маркер");Slider(value:$highWidth,in:8...65)}
                 Button("Вернуть обычный вид") {
                     shade = 0; warmth = 0; paper = .paper; typeface = .georgia
                     printColor = .graphite; size = 23; spacing = 7; margin = 52; spread = true
                 }
             }.padding(20)
         }.frame(width: 365, height: book.isPDF ? 320 : 550).printed(on: paper, shade: shade)
+    }
+
+    private var strokeWidth:Double {
+        if tool == .highlight {return highWidth}
+        return tool == .pencil ? nib*0.68:nib
+    }
+    private var simpleFooter:some View {
+        HStack {
+            Text("Стр. \(currentPage+1) / \(max(1,meter.map.count))")
+            Spacer()
+            if let rate=meter.record.pagesPerMinute(meter.map) {
+                Text("\(rate,format:.number.precision(.fractionLength(2))) стр./мин")
+            } else {Text("— стр./мин")}
+        }.monospacedDigit().foregroundStyle(.secondary).font(.footnote).padding(.horizontal,34)
+            .contentShape(Rectangle()).onTapGesture{quiet=false}
+    }
+    private var layersMenu:some View {
+        Menu {
+            ForEach(MarkTool.allCases.filter{$0 != .erase && $0 != .capture},id:\.self){type in
+                Button {
+                    if hidden.contains(type){hidden.remove(type)}else{hidden.insert(type)}
+                }label:{Label(type.rawValue,systemImage:hidden.contains(type) ? "eye.slash":"eye")}
+            }
+            Button("Показать всё"){hidden=[]}
+        }label:{Label("Слои пометок",systemImage:"square.3.layers.3d")}
+    }
+    private func extra(at i:Int)->PadFile? {
+        guard meter.map.pages.indices.contains(i) else {return nil}
+        let address=meter.map.pages[i]
+        return PadStore.shared.pads.first{$0.source==book.id && $0.follows(address,pdf:book.isPDF)}
+    }
+    private func intercept(_ step:Int)->Bool {
+        guard inserted==nil,let pad=extra(at:currentPage+(step<0 ? -1:0)) else{return false}
+        backward=step<0;extraIndex=backward ? pad.pages.count-1:0;inserted=pad;return true
+    }
+    private func newLeaf(){
+        pick(nil);selecting=false;answer.close();backward=false
+        var item=extra(at:currentPage) ?? PadFile(title:"\(book.title) · стр. \(currentPage+1)",pages:[],source:book.id,section:index,anchor:visible.location)
+        item.pages.append(PadPage());extraIndex=item.pages.count-1
+        if PadStore.shared.save(item){inserted=item}
     }
 
     private func toggleBookmark() {

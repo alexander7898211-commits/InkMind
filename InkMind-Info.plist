@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSFaceIDUsageDescription</key>
+    <string>InkMind проверяет владельца при включённой защите книг и записей.</string>
+    <key>NSCalendarsFullAccessUsageDescription</key>
+    <string>По вашему запросу InkMind показывает встречи выбранного дня для создания конспекта.</string>
     <key>NSPhotoLibraryAddUsageDescription</key>
     <string>InkMind добавляет рисунок в «Фото», когда вы выбираете «Сохранить в Фото».</string>
     <key>LSSupportsOpeningDocumentsInPlace</key>
@@ -18,6 +22,16 @@
                 <string>org.idpf.epub-container</string>
                 <string>public.plain-text</string>
                 <string>org.gribuser.fb2</string>
+                <string>public.image</string>
+                <string>public.html</string>
+                <string>public.rtf</string>
+                <string>org.openxmlformats.wordprocessingml.document</string>
+                <string>org.openxmlformats.spreadsheetml.sheet</string>
+                <string>org.openxmlformats.presentationml.presentation</string>
+                <string>com.microsoft.word.doc</string>
+                <string>com.microsoft.excel.xls</string>
+                <string>com.microsoft.powerpoint.ppt</string>
+                <string>org.oasis-open.opendocument.text</string>
             </array>
         </dict>
     </array>

@@ -11,7 +11,13 @@ struct Book: Codable, Identifiable {
     var genre: String?
     var hasCover = false
     var lastRead: Date?
-    var isPDF: Bool { format == "PDF" }
+    var collection: String?
+    var tags: [String]?
+    var favorite: Bool?
+    var previewOnly: Bool { OfficeFiles.previews.contains(format.lowercased()) }
+    var isPDF: Bool { format == "PDF" || OfficeFiles.images.contains(format.lowercased()) }
+    var original: URL { folder.appendingPathComponent("source." + format.lowercased()) }
+    var shareURL: URL { format == "PDF" ? pdf : (FileManager.default.fileExists(atPath:original.path) ? original : section(0)) }
 
     var folder: URL {
         URL.applicationSupportDirectory.appendingPathComponent("InkMind", isDirectory: true)
@@ -58,8 +64,24 @@ private enum ShelfFiles {
                         author: "", format: type.uppercased(), count: 0)
         try FileManager.default.createDirectory(at: book.folder, withIntermediateDirectories: true)
         do {
-            if type == "pdf" {
-                try FileManager.default.copyItem(at: input, to: book.pdf)
+            if type != "pdf" { try FileManager.default.copyItem(at:input,to:book.original) }
+            if book.previewOnly {
+                book.count = 1
+                return book
+            }
+            if book.isPDF {
+                if type == "pdf" { try FileManager.default.copyItem(at: input, to: book.pdf) }
+                else {
+                    let opts = [kCGImageSourceCreateThumbnailFromImageAlways:true,
+                                kCGImageSourceCreateThumbnailWithTransform:true,
+                                kCGImageSourceThumbnailMaxPixelSize:3500] as CFDictionary
+                    guard let image = CGImageSourceCreateWithURL(input as CFURL,nil),
+                          let cg = CGImageSourceCreateThumbnailAtIndex(image,0,opts),
+                          let page = PDFPage(image:UIImage(cgImage:cg)) else { throw BookError.invalid }
+                    let file = PDFDocument()
+                    file.insert(page,at:0)
+                    guard file.write(to:book.pdf) else { throw BookError.invalid }
+                }
                 guard let document = PDFDocument(url: book.pdf), !document.isLocked else { throw BookError.encrypted }
                 guard document.pageCount > 0 else { throw BookError.invalid }
                 book.count = document.pageCount
@@ -76,7 +98,12 @@ private enum ShelfFiles {
             } else {
                 let data = try Data(contentsOf: input, options: .mappedIfSafe)
                 guard data.count <= limit else { throw BookError.tooLarge }
-                let parsed = try BookText.decode(data, type: type)
+                var parsed = BookText()
+                if type == "rtf" {
+                    let string = try NSAttributedString(data:data,options:[.documentType:NSAttributedString.DocumentType.rtf],documentAttributes:nil).string
+                    try parsed.append(string)
+                    guard !parsed.sections.isEmpty else { throw BookError.noText }
+                } else { parsed = try OfficeFiles.decode(data,type:type) }
                 if !parsed.title.isEmpty { book.title = parsed.title }
                 book.author = parsed.author
                 book.genre = parsed.genre
@@ -196,7 +223,7 @@ final class Library: ObservableObject {
             done += 1
             importStatus = "Добавляю \(done) из \(done + queue.count)"
             do {
-                guard ["epub", "fb2", "pdf", "txt"].contains(url.pathExtension.lowercased()) else {
+                guard OfficeFiles.supported.contains(url.pathExtension.lowercased()) else {
                     throw BookError.unsupported
                 }
                 let item = try await Task.detached(priority: .userInitiated) { try ShelfFiles.ingest(url) }.value
@@ -211,11 +238,33 @@ final class Library: ObservableObject {
         if !failed.isEmpty { error = failed.prefix(6).joined(separator: "\n") }
     }
 
+    func restoreBooks(_ incoming:[Book],from stage:URL)throws->Int {
+        guard !importing,canWrite,Set(incoming.map(\.id)).count == incoming.count else{throw BookError.invalid}
+        let fm=FileManager.default
+        let fresh=incoming.filter{entry in !books.contains{$0.id==entry.id}}
+        var moved=[URL]()
+        do {
+            for item in fresh {
+                guard OfficeFiles.supported.contains(item.format.lowercased()),(1...50000).contains(item.count) else {throw BookError.invalid}
+                try fm.moveItem(at:stage.appendingPathComponent(item.id.uuidString),to:item.folder)
+                moved.append(item.folder)
+            }
+            try replace(books+fresh)
+        }catch{
+            for url in moved {try? fm.moveItem(at:url,to:stage.appendingPathComponent(url.lastPathComponent))}
+            throw error
+        }
+        return fresh.count
+    }
+
     func updateDetails(_ book: Book) {
         guard let i = books.firstIndex(where: { $0.id == book.id }) else { return }
         var copy = books
         copy[i].author = book.author
         copy[i].genre = book.genre
+        copy[i].collection = book.collection
+        copy[i].tags = book.tags
+        copy[i].favorite = book.favorite
         do { try replace(copy) } catch { self.error = error.localizedDescription }
     }
 
