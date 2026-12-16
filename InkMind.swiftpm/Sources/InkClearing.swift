@@ -14,6 +14,9 @@ final class InkClearing: UIView {
     private var text: NSAttributedString?
     private var displayed: String?
     private var animate = false
+    private var reversing = false
+    private var delay = 0.0
+    private var lastTime: Double?
     private var writingWidth: CGFloat = 0
 
     @MainActor private final class Relay: NSObject {
@@ -49,6 +52,9 @@ final class InkClearing: UIView {
         link?.invalidate()
         link = nil
         playback = InkPlayback(.still)
+        reversing = false
+        lastTime = nil
+        delay = 0
         field = nil
         text = nil
         displayed = nil
@@ -88,14 +94,29 @@ final class InkClearing: UIView {
         link = timer
     }
 
+    func restorePage() {
+        guard animate, !isHidden, !reversing, !UIAccessibility.isReduceMotionEnabled else { reset(); return }
+        let visible = 1 - playback.fraction
+        reversing = true
+        delay = sheet.isHidden ? 0 : sheet.withdraw() * 0.68
+        playback = InkPlayback(.absorb, from: visible)
+        lastTime = nil
+        start()
+    }
+
     private func tick(_ time: Double) {
         guard window != nil, window?.windowScene?.activationState != .background else { return }
+        if reversing && delay > 0 {
+            if let lastTime { delay -= min(0.08, max(0, time - lastTime)) }
+            lastTime = time
+            return
+        }
         playback.tick(time)
         setNeedsDisplay()
         if playback.finished {
             link?.invalidate()
             link = nil
-            writeIfReady()
+            if reversing { reset() } else { writeIfReady() }
         }
     }
 
@@ -150,7 +171,7 @@ final class InkClearing: UIView {
     override func draw(_ rect: CGRect) {
         guard let field, let cg = UIGraphicsGetCurrentContext() else { return }
         cg.clear(rect)
-        let progress = animate ? 1 - playback.fraction : 1
+        let progress = reversing ? playback.fraction : (animate ? 1 - playback.fraction : 1)
         #if INK_CHECK && targetEnvironment(simulator)
         SimulatorCheck.frame(self, phase: .absorb, progress: 1 - progress)
         #endif

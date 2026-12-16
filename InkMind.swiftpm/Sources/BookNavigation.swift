@@ -265,7 +265,21 @@ struct BookNavigation: View {
             }.disabled(!(1...book.count).contains(Int(page) ?? -1))
         }
         if guide.limited { Text("Поиск ограничен первыми 10 МБ текста PDF.") }
-        links(query.isEmpty ? guide.contents : results)
+        if query.isEmpty {
+            ForEach(Array(guide.contents.enumerated()), id: \.element.id) { n, place in
+                Button { open(place) } label: {
+                    HStack(alignment: .firstTextBaseline, spacing: 15) {
+                        Text(String(format: "%02d", n + 1)).font(.system(.title3, design:.serif, weight:.bold))
+                            .monospacedDigit().foregroundStyle(.secondary).frame(minWidth:36,alignment:.leading)
+                        Text(place.title).font(.system(.headline,design:.serif,weight:.bold))
+                            .multilineTextAlignment(.leading)
+                        Spacer()
+                        if place.index == index { Image(systemName:"bookmark.fill").font(.caption) }
+                        else { Text("\(book.isPDF ? "стр." : "ч.") \(place.index + 1)").font(.caption).foregroundStyle(.secondary) }
+                    }.padding(.vertical,9)
+                }.listRowBackground(place.index == index ? paper.print.opacity(0.06) : Color.clear)
+            }
+        } else { links(results) }
     }
 
     @ViewBuilder private var entities: some View {
@@ -299,13 +313,18 @@ struct BookNavigation: View {
             Text("По книге").tag(false)
             Text("Сначала новые").tag(true)
         }.pickerStyle(.segmented)
-        ForEach([true, false], id: \.self) { bookmark in
-            let group = marks.items.filter { ($0.bookmark == true) == bookmark }
+        ForEach(0..<3, id: \.self) { kind in
+            let bookmark = kind == 0
+            let group = marks.items.filter { mark in
+                if bookmark { return mark.bookmark == true }
+                if kind == 1 { return mark.tool == .favorite }
+                return mark.bookmark != true && mark.tool != .favorite
+            }
             let ordered = newest ? Array(group.reversed()) : group.sorted {
                 ($0.section, $0.range.location) < ($1.section, $1.range.location)
             }
-            Section(bookmark ? "Закладки" : "Пометки и заметки") {
-                if group.isEmpty { Text(bookmark ? "Коснитесь ленты вверху страницы." : "Включите карандаш над текстом.") }
+            Section(bookmark ? "Закладки" : (kind == 1 ? "Избранное" : "Пометки и заметки")) {
+                if group.isEmpty { Text(bookmark ? "Коснитесь ленты вверху страницы." : (kind == 1 ? "Нарисуйте сердечко на абзаце." : "Включите карандаш над текстом.")) }
                 ForEach(ordered) { item in
                     HStack {
                         Button {

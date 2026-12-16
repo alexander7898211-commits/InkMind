@@ -8,6 +8,7 @@ struct Book: Codable, Identifiable {
     var author: String
     var format: String
     var count: Int
+    var genre: String?
     var hasCover = false
     var lastRead: Date?
     var isPDF: Bool { format == "PDF" }
@@ -78,6 +79,7 @@ private enum ShelfFiles {
                 let parsed = try BookText.decode(data, type: type)
                 if !parsed.title.isEmpty { book.title = parsed.title }
                 book.author = parsed.author
+                book.genre = parsed.genre
                 book.count = parsed.sections.count
                 var media = parsed.media
                 media.pictures = []
@@ -209,6 +211,14 @@ final class Library: ObservableObject {
         if !failed.isEmpty { error = failed.prefix(6).joined(separator: "\n") }
     }
 
+    func updateDetails(_ book: Book) {
+        guard let i = books.firstIndex(where: { $0.id == book.id }) else { return }
+        var copy = books
+        copy[i].author = book.author
+        copy[i].genre = book.genre
+        do { try replace(copy) } catch { self.error = error.localizedDescription }
+    }
+
     func opened(_ book: Book) {
         var updated = book
         updated.lastRead = Date()
@@ -227,12 +237,14 @@ final class Library: ObservableObject {
 
 @MainActor
 final class Notebook: ObservableObject {
+    let book: Book
     @Published private(set) var entries: [Note] = []
     @Published var error: String?
     private let file: URL
     private var canWrite = true
 
     init(book: Book) {
+        self.book = book
         file = book.notesURL
         guard FileManager.default.fileExists(atPath: file.path) else { return }
         do { entries = try JSONDecoder().decode([Note].self, from: Data(contentsOf: file)) }

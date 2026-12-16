@@ -29,12 +29,14 @@ struct PageSurface: UIViewRepresentable {
     let book: Book
     let index: Int
     let initialOffset: Double
+    let jumpID: UUID
     let style: Typography
     let spread: Bool
     let selecting: Bool
     let circle: InkColor
     let tool: MarkTool?
     let pigment: Pigment
+    let pendingSticker: Data?
     let marks: [Annotation]
     var onMark: (Annotation, Bool) -> Void
     var onGame: (DrawnBoard) -> Void
@@ -48,6 +50,8 @@ struct PageSurface: UIViewRepresentable {
     var onSelection: (Passage) -> Void
     var onError: (String) -> Void
     var onPlace: (Int, Int, Double, NSRange) -> Void
+    var onSize: (CGSize, Int) -> Void
+    var onStep: (Int) -> Void
     var onTurn: (Int) -> Void
     var onCenter: () -> Void
     var onRestore: () -> Void
@@ -64,7 +68,7 @@ final class PageTurns: ObservableObject {
 
 /// The same zero-padding TextKit geometry is used to break pages and paint them.
 /// Offsets always refer to the unmodified UTF-16 text of this book section.
-private enum Typesetter {
+enum Typesetter {
     static func typeset(_ text: String, _ style: Typography) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = style.spacing
@@ -191,6 +195,7 @@ final class ReadingSurface: UIView {
     private var canShow = true
     private var strokes = [(id: UUID, path: [CGPoint])]()
     private var strokeTime: TimeInterval = 0
+    private var questionTask: Task<Void, Never>?
 
     private func record(_ mark: Annotation, path: [CGPoint], config: PageSurface) {
         let now = ProcessInfo.processInfo.systemUptime
@@ -242,11 +247,12 @@ final class ReadingSurface: UIView {
     @objc private func tapped(_ gesture: UITapGestureRecognizer) {
         guard let config else { return }
         if config.passage != nil { config.onRestore(); return }
-        if let mark = marginalia.hit([gesture.location(in: self)]), mark.tool == .note {
+        if let mark = marginalia.hit([gesture.location(in: self)]), [.note, .sticker, .favorite].contains(mark.tool) {
             config.onMark(mark, false)
             return
         }
-        guard !config.selecting, !config.book.isPDF else { return }
+        guard !config.selecting else { return }
+        if config.book.isPDF && pdfView.scaleFactor > pdfView.scaleFactorForSizeToFit * 1.03 { return }
         let location = gesture.location(in: self)
         if let leaf = leaves.first(where: { !$0.isHidden && $0.frame.contains(location) }),
            leaf.source.string.contains("⟦"),
@@ -261,7 +267,7 @@ final class ReadingSurface: UIView {
         let x = gesture.location(in: self).x / bounds.width
         if x < 0.28 { turn(-1) }
         else if x > 0.72 { turn(1) }
-        else { config.onCenter() }
+        else if !config.book.isPDF { config.onCenter() }
     }
 
     @objc private func swiped(_ sender: UISwipeGestureRecognizer) {
@@ -272,16 +278,21 @@ final class ReadingSurface: UIView {
         guard let config, config.passage == nil else { return }
         let target = first + columns * direction
         guard !config.book.isPDF, spans.indices.contains(target) else {
+            guard (0..<config.book.count).contains(config.index + direction) else { return }
+            config.onStep(direction)
             config.onTurn(direction)
             return
         }
+        config.onStep(direction)
+        if !clearing.isHidden { clearInk() }
         first = target
         position = Double(spans[first].location) / Double(max(1, section.length))
         showLeaves()
     }
 
     func configure(_ next: PageSurface) {
-        let changed = config?.index != next.index || config?.book.id != next.book.id
+        let changed = config?.index != next.index || config?.book.id != next.book.id || config?.jumpID != next.jumpID
+        if changed || !next.selecting || next.passage != nil { questionTask?.cancel(); questionTask = nil }
         if changed || config?.style != next.style || config?.spread != next.spread {
             needsPages = true
             if changed { position = next.initialOffset }
@@ -305,8 +316,8 @@ final class ReadingSurface: UIView {
         overlay.isHidden = (!next.selecting && next.tool == nil) || next.passage != nil || !canShow
         pageTap.isEnabled = overlay.isHidden
         overlay.marking = next.tool != nil
-        overlay.setInk(next.tool == nil ? next.circle.dye
-                       : next.pigment.color(!next.book.isPDF && next.style.paper == .night))
+        let color = next.tool == nil ? next.circle.dye : next.pigment.color(!next.book.isPDF && next.style.paper == .night)
+        overlay.setInk(color, tool: next.tool, thickness: next.book.isPDF ? 31 : min(49, max(18, next.style.size * 1.4)))
         marginalia.isHidden = next.passage != nil
         if needsPages { setNeedsLayout() }
         else {
@@ -338,12 +349,14 @@ final class ReadingSurface: UIView {
             pdfView.autoScales = true
             if let page = pdfView.document?.page(at: config.index) { pdfView.go(to: page) }
             repaint()
+            reportSize(bounds.size, columns: 1)
         } else {
             columns = config.spread && bounds.width >= 880 && bounds.width > bounds.height ? 2 : 1
             let width = floor(bounds.width / CGFloat(columns))
             let padding = margins(width, config.style)
             let size = CGSize(width: width - 2 * padding, height: max(1, bounds.height - 38))
             spans = Typesetter.pages(section, size: size)
+            reportSize(size, columns: columns)
             let anchor = Int((position * Double(section.length)).rounded())
             let page = spans.lastIndex(where: { $0.location <= anchor }) ?? 0
             first = page - page % columns
@@ -353,6 +366,14 @@ final class ReadingSurface: UIView {
             showLeaves()
         }
         showInk()
+    }
+
+    private func reportSize(_ size: CGSize, columns: Int) {
+        let id = config?.jumpID
+        DispatchQueue.main.async { [weak self] in
+            guard let config = self?.config, config.jumpID == id else { return }
+            config.onSize(size, columns)
+        }
     }
 
     private func margins(_ width: CGFloat, _ style: Typography) -> CGFloat {
@@ -377,7 +398,7 @@ final class ReadingSurface: UIView {
         guard spans.indices.contains(first) else { return }
         let visible = NSUnionRange(spans[first], spans[min(first + columns - 1, spans.count - 1)])
         DispatchQueue.main.async { [weak self] in
-            guard self?.config?.index == config.index else { return }
+            guard self?.config?.jumpID == config.jumpID else { return }
             config.onPlace(page, count, saved, visible)
         }
     }
@@ -390,7 +411,10 @@ final class ReadingSurface: UIView {
     private func showInk() {
         guard let config, canShow else { return }
         guard let passage = config.passage else {
-            if currentID != nil { clearInk() }
+            if currentID != nil {
+                currentID = nil
+                clearing.restorePage()
+            }
             return
         }
         let id = config.requestID
@@ -438,7 +462,14 @@ final class ReadingSurface: UIView {
 
     private func select(_ path: [CGPoint]) {
         guard let config, config.passage == nil, let start = path.first else { return }
+        questionTask?.cancel()
+        let gesture = (config.selecting || config.tool == .pencil || config.tool == .pen) ? PageGesture.recognize(path) : nil
         if let tool = config.tool {
+            if tool == .sticker && config.pendingSticker == nil {
+                if let hit = marginalia.hit(path), hit.tool == .sticker { config.onMark(hit, false) }
+                else { config.onError("Нажмите инструмент стикера для нового рисунка.") }
+                return
+            }
             if tool == .erase {
                 if let hit = marginalia.hit(path) { config.onMark(hit, true) }
                 return
@@ -447,10 +478,11 @@ final class ReadingSurface: UIView {
                 config.onMark(hit, false)
                 return
             }
-            if tool.freehand && config.book.isPDF, let page = pdfView.document?.page(at: config.index) {
-                let mark = Annotation(section: config.index, range: NSRange(location: 0, length: 0),
+            if (tool.freehand || tool == .sticker || tool == .highlight) && gesture != .heart && config.book.isPDF, let page = pdfView.document?.page(at: config.index), path.count > 1 || tool == .sticker || tool.freehand {
+                var mark = Annotation(section: config.index, range: NSRange(location: 0, length: 0),
                                       quote: "Рисунок", tool: tool, pigment: config.pigment,
                                       points: path.map { pdfView.convert($0, to: page) })
+                if tool == .sticker { mark.points = [pdfView.convert(start, to: page)]; mark.sticker = config.pendingSticker }
                 record(mark, path: path, config: config)
                 return
             }
@@ -458,6 +490,7 @@ final class ReadingSurface: UIView {
         do {
             let text: String
             let boxes: [WordBox]
+            let visible: NSRange
             if config.book.isPDF {
                 guard let document = pdfView.document, document.allowsCopying,
                       let page = document.page(at: config.index),
@@ -465,6 +498,7 @@ final class ReadingSurface: UIView {
                 text = string
                 let length = min(page.numberOfCharacters, (string as NSString).length)
                 guard length < 60000 else { throw BookError.tooLarge }
+                visible = NSRange(location: 0, length: length)
                 boxes = InkSelection.words(in: text, range: NSRange(location: 0, length: length)) { [self] range in
                     guard let selection = page.selection(for: range) else { return nil }
                     let rect = pdfView.convert(selection.bounds(for: page), from: page)
@@ -475,11 +509,8 @@ final class ReadingSurface: UIView {
                     throw SelectionError.missed
                 }
                 text = section.string
+                visible = leaf.span
                 boxes = leaf.words(text, in: overlay)
-            }
-            guard let tool = config.tool else {
-                config.onSelection(try InkSelection.select(path: path, words: boxes, text: text))
-                return
             }
             func nearest(_ p: CGPoint) -> WordBox? {
                 func distance(_ box: WordBox) -> CGFloat {
@@ -488,18 +519,49 @@ final class ReadingSurface: UIView {
                 }
                 return boxes.min { distance($0) < distance($1) }
             }
+            if gesture == .heart || (gesture == .question && config.selecting) {
+                let box = path.reduce(CGRect.null) { $0.union(CGRect(origin: $1, size: .zero)) }
+                guard let anchor = nearest(CGPoint(x: box.midX, y: box.midY)) else { throw SelectionError.missed }
+                let paragraph = try PageGesture.paragraph(text, at: anchor.range.location, within: visible)
+                if gesture == .heart {
+                    if let existing = config.marks.first(where: { $0.tool == .favorite && $0.range == paragraph.range }) {
+                        config.onMark(existing, false)
+                    } else {
+                        config.onMark(Annotation(section: config.index, range: paragraph.range,
+                                                quote: String(paragraph.text.prefix(220)), tool: .favorite,
+                                                pigment: config.pigment, date: Date()), false)
+                    }
+                } else {
+                    // Let the reader finish the dot before a tap can dismiss the answer.
+                    questionTask = Task { @MainActor [weak self] in
+                        try? await Task.sleep(for: .milliseconds(520))
+                        guard !Task.isCancelled, self?.config?.jumpID == config.jumpID,
+                              self?.config?.selecting == true else { return }
+                        config.onSelection(paragraph)
+                    }
+                }
+                return
+            }
+            guard let tool = config.tool else {
+                config.onSelection(try InkSelection.select(path: path, words: boxes, text: text))
+                return
+            }
             guard let word = nearest(start), let last = nearest(path.last ?? start) else { throw SelectionError.missed }
             let range: NSRange
-            if tool.freehand { range = word.range }
+            if tool.freehand || tool == .sticker { range = word.range }
+            else if tool == .highlight { range = NSUnionRange(word.range, last.range) }
             else if let hit = try? InkSelection.select(path: path, words: boxes, text: text) {
                 range = hit.range
             } else { range = NSUnionRange(word.range, last.range) }
             var mark = Annotation(section: config.index, range: range,
                                   quote: String((text as NSString).substring(with: range).prefix(180)),
                                   tool: tool, pigment: config.pigment)
-            if tool.freehand {
-                mark.points = path.map { CGPoint(x: ($0.x - word.rect.minX) / word.rect.height,
-                                                 y: ($0.y - word.rect.minY) / word.rect.height) }
+            if tool.freehand || tool == .sticker || (tool == .highlight && path.count > 1) {
+                if tool == .sticker { mark.sticker = config.pendingSticker }
+                let points = tool == .sticker ? [start] : path
+                let base = boxes.first(where: { $0.range.location == range.location }) ?? word
+                mark.points = points.map { CGPoint(x: ($0.x - base.rect.minX) / base.rect.height,
+                                                 y: ($0.y - base.rect.minY) / base.rect.height) }
             }
             record(mark, path: path, config: config)
         } catch { config.onError(error.localizedDescription) }
@@ -507,7 +569,20 @@ final class ReadingSurface: UIView {
 }
 
 private final class InkOverlay: UIView {
-    func setInk(_ color: UIColor) { ink.strokeColor = color.withAlphaComponent(0.76).cgColor }
+    private var marker: UIColor?
+    private var thickness: CGFloat = 30
+    func setInk(_ color: UIColor, tool: MarkTool?, thickness: CGFloat) {
+        marker = tool == .highlight ? color : nil
+        self.thickness = thickness
+        ink.strokeColor = color.withAlphaComponent(0.76).cgColor
+        ink.lineWidth = tool == .pen ? 3 : (tool == .pencil ? 1.65 : 2.4)
+    }
+    override func draw(_ rect: CGRect) {
+        if let marker { MarkerPaint.paint(MarkerPaint.bands(points, thickness: thickness), color: marker) }
+    }
+    private func preview() {
+        if marker != nil { setNeedsDisplay() } else { ink.path = path.cgPath }
+    }
     var marking = false { didSet { tap?.numberOfTapsRequired = marking ? 1 : 2 } }
     private var tap: UITapGestureRecognizer?
     var completed: (([CGPoint]) -> Void)?
@@ -518,6 +593,7 @@ private final class InkOverlay: UIView {
     override init(frame: CGRect) {
         super.init(frame: frame)
         isMultipleTouchEnabled = false
+        isOpaque = false
         backgroundColor = .clear
         ink.strokeColor = UIColor.darkGray.cgColor
         ink.fillColor = UIColor.clear.cgColor
@@ -547,21 +623,23 @@ private final class InkOverlay: UIView {
             path = UIBezierPath()
             path.move(to: start)
             path.addLine(to: point)
-            ink.path = path.cgPath
+            preview()
         case .changed:
             if points.count < 1500 {
                 points.append(point)
                 path.addLine(to: point)
-                ink.path = path.cgPath
+                preview()
             }
         case .ended:
             ink.path = nil
             points.append(point)
             completed?(points)
             points = []
+            setNeedsDisplay()
         default:
             ink.path = nil
             points = []
+            setNeedsDisplay()
         }
     }
 }

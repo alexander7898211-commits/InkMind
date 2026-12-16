@@ -1,0 +1,205 @@
+import SwiftUI
+
+struct LibraryMenu: View {
+    @ObservedObject var library: Library
+    @AppStorage("paper") private var paper = Paper.paper
+    @State private var selected = 0
+    @State private var records = [UUID: ReadingRecord]()
+    @AppStorage("shade") private var shade = 0.0
+    private let tabs = [("Книги", "books.vertical"), ("Календарь", "calendar"),
+                        ("Скетчи", "paintbrush.pointed"), ("Словарь", "text.book.closed"),
+                        ("Статистика", "chart.bar")]
+    var body: some View {
+        HStack(spacing: 0) {
+            ScrollView(.vertical, showsIndicators:false) {
+                VStack(spacing: 10) {
+                    ForEach(tabs.indices, id:\.self) { i in
+                        if i == 1 { Hairline().frame(width: 38).padding(.vertical, 7) }
+                        Button { selected = i } label: {
+                            VStack(spacing:6) {
+                                Image(systemName:tabs[i].1).font(.system(size:21,weight:.medium))
+                                    .symbolVariant(i == selected ? .fill : .none)
+                                Text(tabs[i].0).font(.system(size:11,weight:.medium))
+                                    .lineLimit(1).minimumScaleFactor(0.73)
+                            }.frame(width:68, height:62)
+                                .foregroundStyle(i == selected ? paper.color : paper.print)
+                                .background(i == selected ? paper.print : .clear,in:RoundedRectangle(cornerRadius:12))
+                        }.buttonStyle(.plain)
+                            .accessibilityAddTraits(i == selected ? .isSelected : [])
+                    }
+                }.padding(.top,18).frame(width:82)
+            }.frame(width:82).background(PaperStock(paper:paper).ignoresSafeArea())
+                .overlay(Color.black.opacity(shade).ignoresSafeArea().allowsHitTesting(false))
+            Rectangle().fill(paper.print.opacity(0.17)).frame(width:0.6).ignoresSafeArea()
+            ZStack {
+                // Keep the shelf and its file-open handler alive on every tab.
+                Shelf(library:library).opacity(selected == 0 ? 1 : 0)
+                    .allowsHitTesting(selected == 0).accessibilityHidden(selected != 0)
+                switch selected {
+                case 1: CalendarPage(books:library.books, records:records)
+                case 2: SketchGallery()
+                case 3: DictionaryView(embedded:true)
+                case 4: StatisticsPage(books:library.books, records:records)
+                default: EmptyView()
+                }
+            }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        }
+        .onOpenURL { if $0.isFileURL { selected = 0 } }
+        .tint(paper.print).preferredColorScheme(paper.scheme)
+        .task { await Vocabulary.shared.importHistory(library.books) }
+        .task(id:selected) {
+            guard selected == 1 || selected == 4 else { return }
+            let books = library.books
+            let snapshot = await Task.detached(priority:.utility) { () -> [UUID:ReadingRecord] in
+                var entries = [UUID:ReadingRecord]()
+                for book in books { entries[book.id] = book.record() }
+                return entries
+            }.value
+            if !Task.isCancelled { records = snapshot }
+        }
+    }
+}
+
+struct BookDetails: View {
+    @State var book: Book
+    let save: (Book) -> Void
+    @AppStorage("paper") private var paper = Paper.paper
+    @Environment(\.dismiss) private var dismiss
+    var body: some View {
+        VStack(alignment:.leading,spacing:22) {
+            HStack {
+                Button("Отмена") { dismiss() }
+                Spacer()
+                Button("Сохранить") {
+                    book.genre = book.genre?.trimmingCharacters(in:.whitespacesAndNewlines)
+                    book.author = book.author.trimmingCharacters(in:.whitespacesAndNewlines)
+                    save(book)
+                    dismiss()
+                }.bold()
+            }
+            Text(book.title).font(.system(.title2,design:.serif))
+            Hairline()
+            TextField("Автор",text:$book.author).textFieldStyle(.roundedBorder)
+            TextField("Жанр",text:Binding(get:{ book.genre ?? "" },set:{ book.genre = $0 })).textFieldStyle(.roundedBorder)
+            Text("Эти сведения используются в статистике. Файл книги останется прежним.").foregroundStyle(.secondary)
+            Spacer()
+        }.padding(26).printed(on:paper).presentationDetents([.medium,.large])
+    }
+}
+
+struct StatisticsPage: View {
+    let books: [Book]
+    let records: [UUID:ReadingRecord]
+    @AppStorage("paper") private var paper = Paper.paper
+    @AppStorage("shade") private var shade = 0.0
+    @State private var week = 0
+    private var total: Double { records.values.reduce(0) { $0 + $1.seconds } }
+    private var activeBooks: [Book] {
+        books.filter { (records[$0.id]?.seconds ?? 0) > 0 }
+            .sorted { (records[$0.id]?.seconds ?? 0) > (records[$1.id]?.seconds ?? 0) }
+    }
+    private var days: [Date] {
+        let calendar = Calendar.current
+        let now = calendar.startOfDay(for:Date())
+        return (0...6).compactMap { calendar.date(byAdding:.day,value:$0 - 6 - week * 7,to:now) }
+    }
+    private func duration(_ date: Date) -> Double {
+        records.values.reduce(0.0) { $0 + ($1.byDay[ReadingDates.key(date)] ?? 0) }
+    }
+    private func favorite(_ key: (Book) -> String) -> (String,Double)? {
+        var times = [String:Double]()
+        var names = [String:String]()
+        for book in activeBooks {
+            let name = key(book).trimmingCharacters(in:.whitespacesAndNewlines)
+            guard !name.isEmpty, name != "Рассказ для знакомства с InkMind" else { continue }
+            names[name.lowercased()] = name
+            times[name.lowercased(),default:0] += records[book.id]?.seconds ?? 0
+        }
+        guard let pair = times.max(by:{ $0.value < $1.value }) else { return nil }
+        return (names[pair.key] ?? pair.key,pair.value)
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment:.leading,spacing:24) {
+                    HStack(alignment:.lastTextBaseline) {
+                        VStack(alignment:.leading,spacing:6) {
+                            Text("Время чтения").foregroundStyle(.secondary)
+                            Text(ReadingDates.duration(total)).font(.system(size:42,weight:.medium,design:.serif))
+                        }
+                        Spacer()
+                        VStack(alignment:.trailing,spacing:4) {
+                            Text("За сегодня").foregroundStyle(.secondary)
+                            Text(ReadingDates.duration(duration(Date()))).font(.system(.title2,design:.serif))
+                        }
+                    }
+                    Hairline()
+                    weekly
+                    Hairline()
+                    HStack(alignment:.top,spacing:20) {
+                        highlight("Любимый автор", "person", favorite { $0.author })
+                        highlight("Любимый жанр", "books.vertical", favorite { $0.genre ?? "" })
+                    }
+                    Hairline()
+                    Text("Больше всего времени").font(.system(.title2,design:.serif))
+                    if activeBooks.isEmpty {
+                        Text("Откройте книгу и начните читать. Первые результаты появятся здесь после выхода из книги.")
+                    }
+                    ForEach(activeBooks.prefix(8)) { book in
+                        VStack(alignment:.leading,spacing:8) {
+                            HStack {
+                                Text(book.title).font(.system(.headline,design:.serif))
+                                Spacer()
+                                Text(ReadingDates.duration(records[book.id]?.seconds ?? 0)).monospacedDigit()
+                            }
+                            ProgressView(value:(records[book.id]?.seconds ?? 0)/max(total,1)).tint(InkColor.seal.display(paper))
+                        }
+                    }
+                    Text("Автор и жанр определяются по времени чтения. Удерживайте обложку в библиотеке, чтобы указать недостающие данные. Учёт начался с версии 0.3.0.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }.padding(30).frame(maxWidth:870)
+            }.background(PaperStock(paper:paper).ignoresSafeArea()).navigationTitle("Статистика")
+        }.printed(on:paper,shade:shade)
+    }
+
+    private func highlight(_ title: String, _ symbol: String, _ item: (String,Double)?) -> some View {
+        VStack(alignment:.leading,spacing:7) {
+            Label(title,systemImage:symbol).font(.footnote).foregroundStyle(.secondary)
+            Text(item?.0 ?? "Пока нет данных").font(.system(.title2,design:.serif))
+            if let item { Text(ReadingDates.duration(item.1)).font(.footnote.monospacedDigit()) }
+        }.frame(maxWidth:.infinity,alignment:.leading)
+    }
+
+    private var weekly: some View {
+        let high = max(1, days.map { duration($0) }.max() ?? 1)
+        return VStack(spacing:16) {
+            HStack {
+                Button { week += 1 } label: { Image(systemName:"chevron.left").frame(width:40,height:40) }
+                Spacer()
+                Text(week == 0 ? "Последние 7 дней" : "За неделю").font(.system(.title3,design:.serif))
+                Spacer()
+                Button { week = max(0,week - 1) } label: { Image(systemName:"chevron.right").frame(width:40,height:40) }
+                    .disabled(week == 0)
+            }
+            HStack(alignment:.bottom, spacing:6) {
+                ForEach(days,id:\.self) { date in
+                    let seconds = duration(date)
+                    let today = Calendar.current.isDateInToday(date)
+                    VStack(spacing:7) {
+                        Text(seconds > 0 ? ReadingDates.duration(seconds) : "—")
+                            .font(.caption2.monospacedDigit()).lineLimit(1).minimumScaleFactor(0.62)
+                        RoundedRectangle(cornerRadius:4)
+                            .fill(today ? InkColor.seal.display(paper) : paper.print.opacity(seconds == 0 ? 0.16 : 0.6))
+                            .frame(width:26,height:max(2,118*seconds/high))
+                        Text(date,format:.dateTime.day().month(.abbreviated)).font(.caption)
+                    }.frame(maxWidth:.infinity)
+                }
+            }.frame(height:166,alignment:.bottom)
+        }
+    }
+}
+
+extension InkColor {
+    func display(_ paper: Paper) -> Color { Color(uiColor:printed(on:paper)) }
+}

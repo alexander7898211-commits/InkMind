@@ -19,13 +19,13 @@ jobs:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Test import, selection and AI routing without network calls
+      - name: Test reading, gestures, ink, import and AI routing offline
         run: |
           set -euo pipefail
           xcodebuild -version
           python3 tools/fixtures.py
           mkdir -p build
-          xcrun swiftc -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/{Archive,TextImport,Selection,Cloud,InkMask}.swift Tests/CoreTests.swift -o build/core-tests
+          xcrun swiftc -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/{Archive,TextImport,Selection,Cloud,InkMask,ReadingCore}.swift Tests/CoreTests.swift -o build/core-tests
           build/core-tests
       - name: Compile native iPad application without signing keys
         if: ${{ !cancelled() }}

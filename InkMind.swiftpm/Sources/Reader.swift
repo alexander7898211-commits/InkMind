@@ -6,6 +6,17 @@ struct Reader: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.scenePhase) private var scenePhase
+    @StateObject private var meter: ReadingMeter
+    @State private var seeking = false
+    @State private var timing = false
+    @State private var direction = 0
+    @State private var animationID = UUID()
+    @State private var showDictionary = false
+    @State private var drawingEditor = false
+    @State private var sticker: Annotation?
+    @State private var pendingSticker: Data?
+    @State private var stickerTask: Task<Void, Never>?
     @StateObject private var notes: Notebook
     @StateObject private var marks: Marks
     @StateObject private var answer = AnswerSession()
@@ -40,11 +51,11 @@ struct Reader: View {
     @State private var navigation: NavTab?
     @State private var warning: String?
     @State private var followUp = false
-    @State private var draft = ""
     @State private var skip = false
 
     init(book: Book) {
         self.book = book
+        _meter = StateObject(wrappedValue: ReadingMeter(book: book))
         _notes = StateObject(wrappedValue: Notebook(book: book))
         _marks = StateObject(wrappedValue: Marks(book))
         let page = min(book.count - 1, Int(book.position))
@@ -63,15 +74,23 @@ struct Reader: View {
 
     private var page: some View {
         let id = jumpID
-        return PageSurface(book: book, index: index, initialOffset: offset, style: style, spread: spread,
-            selecting: selecting, circle: circle, tool: tool, pigment: pigment,
+        return PageSurface(book: book, index: index, initialOffset: offset, jumpID: id, style: style, spread: spread,
+            selecting: selecting, circle: circle, tool: tool, pigment: pigment, pendingSticker: pendingSticker,
             marks: marks.items.filter { $0.section == index && $0.bookmark != true },
             onMark: { mark, erase in
                 warning = nil
-                if !erase && mark.tool == .note { editing = mark }
-                else { marks.save(mark, delete: erase) }
+                if erase { marks.save(mark, delete: true) }
+                else if mark.tool == .sticker {
+                    if pendingSticker != nil {
+                        marks.save(mark)
+                        pendingSticker = nil
+                        tool = nil
+                    } else { sticker = mark; drawingEditor = true }
+                } else if mark.tool == .note { editing = mark }
+                else if mark.tool == .favorite && marks.items.contains(where: { $0.id == mark.id }) { editing = mark }
+                else { marks.save(mark) }
             }, onGame: { grid in
-                for item in marks.items where grid.ids.contains(item.id) { marks.save(item, delete: true) }
+                marks.removeBoard(grid.ids)
                 game = grid
             }, onFigure: { title in
                 figure = title
@@ -89,28 +108,61 @@ struct Reader: View {
                 visible = range
                 offset = value
                 UserDefaults.standard.set(Double(index) + value, forKey: book.positionKey)
+            }, onSize: { size, count in
+                meter.measure(size: size, columns: count, style: style)
+            }, onStep: { step in
+                meter.moved(units: book.isPDF ? 1 : visible.length, forward: step > 0)
+                if !reduceMotion {
+                    direction = step
+                    animationID = UUID()
+                }
             }, onTurn: { go(index + $0, $0 < 0 && !book.isPDF ? 0.99999 : 0) },
             onCenter: { quiet.toggle() }, onRestore: { answer.close() })
-            .id(id)
+            .overlay {
+                if direction != 0 { PageTurn(direction: direction).id(animationID) }
+            }
     }
 
-    var body: some View {
-        VStack(spacing: 0) {
-            header.frame(height: 52).opacity(quiet ? 0 : 1).allowsHitTesting(!quiet)
-            page
-            footer.frame(minHeight: 50).opacity(quiet ? 0 : 1).allowsHitTesting(!quiet)
-        }
-        .overlay {
-            if let game {
-                PaperGame(grid: game) { self.game = nil }
-                    .transition(.opacity)
-                    .padding(.top, 52).padding(.bottom, 50)
-                    .background(PaperStock(paper: paper))
+    private var reading: Bool {
+        scenePhase == .active && !showAppearance && !showSettings && !showNotes && !showDictionary &&
+            navigation == nil && editing == nil && !followUp && game == nil && !drawingEditor && !timing &&
+            tool == nil && answer.passage == nil && !seeking
+    }
+
+    private var layout: some View {
+        GeometryReader { geo in
+            let portrait = geo.size.height >= geo.size.width
+            let bottom: CGFloat = portrait ? 82 : 54
+            VStack(spacing: 0) {
+                header.frame(height: 52).opacity(quiet ? 0 : 1).allowsHitTesting(!quiet)
+                page
+                footer(portrait: portrait).frame(height: bottom).opacity(quiet ? 0 : 1)
+                    .allowsHitTesting(!quiet).zIndex(2)
+            }
+            .overlay {
+                if let game {
+                    PaperGame(grid: game) { self.game = nil }
+                        .transition(.opacity)
+                        .padding(.top, 52).padding(.bottom, bottom)
+                        .background(PaperStock(paper: paper))
+                }
             }
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.62), value: game != nil)
         .printed(on: paper, shade: shade)
         .statusBarHidden(quiet)
+        .onChange(of: reading, initial: true) { _, flag in meter.active(flag) }
+        .onDisappear { meter.stop(); stickerTask?.cancel() }
+        .task {
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(25))
+                if !Task.isCancelled { meter.checkpoint() }
+            }
+        }
+    }
+
+    var body: some View {
+        layout
         #if INK_CHECK && targetEnvironment(simulator)
         .task {
             try? await Task.sleep(for: .seconds(1))
@@ -121,6 +173,7 @@ struct Reader: View {
         .task(id: answer.requestID) { await answer.fetch(notes) }
         #endif
         .sheet(isPresented: $showNotes) { NotesView(notes: notes) }
+        .sheet(isPresented: $showDictionary) { DictionaryView() }
         .sheet(isPresented: $showSettings) {
             AISettings { if answer.error != nil { answer.retry() } }
         }
@@ -128,15 +181,48 @@ struct Reader: View {
         .sheet(item: $navigation, onDismiss: { figure = "" }) { tab in
             BookNavigation(book: book, index: index, visible: visible, marks: marks, tab: tab, figure: figure, jump: go)
         }
-        .alert("Уточнить", isPresented: $followUp) {
-            TextField("Ваш вопрос", text: $draft)
-            Button("Спросить") { answer.followUp(draft); draft = "" }
-            Button("Отмена", role: .cancel) {}
+        .sheet(isPresented: $followUp) {
+            if let passage = answer.passage {
+                HandwrittenQuestion(passage: passage) { question in
+                    skip = false
+                    answer.followUp(question)
+                }
+            }
         }
-        .alert("Записи", isPresented: Binding(get: { notes.error != nil || marks.error != nil },
-            set: { if !$0 { notes.error = nil; marks.error = nil } })) {
+        .sheet(isPresented: $drawingEditor, onDismiss: {
+            if tool == .sticker && pendingSticker == nil { tool = .pencil }
+            sticker = nil
+        }) {
+            StickerEditor(mark: sticker) { data in
+                if var item = sticker {
+                    item.sticker = data
+                    marks.save(item)
+                } else {
+                    pendingSticker = data
+                    warning = "Коснитесь страницы, чтобы разместить стикер"
+                }
+            } remove: {
+                if let sticker { marks.save(sticker, delete: true) }
+            }
+        }
+        .alert("Записи", isPresented: Binding(get: { notes.error != nil || marks.error != nil || meter.storageWarning != nil },
+            set: { if !$0 { notes.error = nil; marks.error = nil; meter.storageWarning = nil } })) {
             Button("Закрыть") {}
-        } message: { Text(marks.error ?? notes.error ?? "") }
+        } message: { Text(marks.error ?? notes.error ?? meter.storageWarning ?? "") }
+    }
+
+    private func pick(_ mode: MarkTool?) {
+        stickerTask?.cancel()
+        tool = mode
+        warning = nil
+        pendingSticker = nil
+        if mode == .sticker {
+            sticker = nil
+            stickerTask = Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(810))
+                if !Task.isCancelled && tool == .sticker { drawingEditor = true }
+            }
+        }
     }
 
     private var header: some View {
@@ -144,7 +230,7 @@ struct Reader: View {
             Button { dismiss() } label: { symbol("chevron.backward") }.accessibilityLabel("Библиотека")
             Button { navigation = .contents } label: { symbol("list.bullet") }.accessibilityLabel("Оглавление и поиск")
             Text(book.title).font(.system(.subheadline, design: .serif)).lineLimit(1)
-                .frame(maxWidth: .infinity).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(.leading, 7).foregroundStyle(.secondary)
             Button { toggleBookmark() } label: {
                 symbol(ribbon == nil ? "bookmark" : "bookmark.fill")
                     .foregroundStyle(Color(uiColor: (ribbon?.pigment ?? .graphite).color(paper == .night)))
@@ -153,10 +239,10 @@ struct Reader: View {
                 answer.close()
                 selecting = false
                 warning = nil
-                tool = tool == nil ? .pencil : nil
+                pick(tool == nil ? .pencil : nil)
             } label: { symbol(tool == nil ? "pencil" : "pencil.circle.fill") }.accessibilityLabel("Пометки")
             Button {
-                tool = nil
+                pick(nil)
                 warning = nil
                 if answer.passage != nil { answer.close() }
                 else { selecting.toggle() }
@@ -183,12 +269,12 @@ struct Reader: View {
         Menu {
             if answer.passage != nil {
                 if let item = notes.entries.first(where: { $0.id == answer.noteID }) {
-                    Button(item.saved ? "Убрать из словаря" : "Сохранить в словарь") {
+                    Button(item.saved ? "Снять закладку ответа" : "Сохранить ответ") {
                         var edited = item
                         edited.saved.toggle()
                         notes.update(edited)
                     }
-                    Button("Уточнить") { followUp = true }
+                    Button("Задать вопрос от руки") { followUp = true }
                 }
                 if answer.reply != nil && !skip && !reduceMotion && animation {
                     Button("Показать сразу") { skip = true }
@@ -201,60 +287,97 @@ struct Reader: View {
                 Divider()
             }
             Button { navigation = .entities } label: { Label("X-Ray", systemImage: "person.text.rectangle") }
-            Button { navigation = .marks } label: { Label("Закладки и пометки", systemImage: "bookmark") }
+            Button { navigation = .marks } label: { Label("Закладки, избранное и пометки", systemImage: "bookmark") }
+            Button { marks.undo() } label: { Label("Отменить действие", systemImage: "arrow.uturn.backward") }.disabled(!marks.canUndo)
             if !book.isPDF {
                 Button { navigation = .figures } label: { Label("Рисунки и таблицы", systemImage: "photo") }
             }
-            Button { showNotes = true } label: { Label("История ИИ и словарь", systemImage: "text.book.closed") }
+            Button { showDictionary = true } label: { Label("Мой словарь", systemImage: "text.book.closed") }
+            Button { showNotes = true } label: { Label("История ИИ", systemImage: "clock") }
             Button { showSettings = true } label: { Label("Настройки ИИ", systemImage: "gearshape") }
         } label: { symbol("ellipsis") }.accessibilityLabel("Меню книги")
     }
 
-    @ViewBuilder private var footer: some View {
+    private var currentPage: Int { meter.map.page(index, book.isPDF ? 0 : visible.location) }
+
+    private var ticks: [(Int,Color)] {
+        marks.items.filter { $0.bookmark == true }.map { item in
+            (meter.map.page(item.section, item.range.location), Color(uiColor: item.pigment.color(paper == .night)))
+        }
+    }
+
+    private var timeLabel: String {
+        if let n = meter.record.estimate(meter.map.remaining(from:currentPage)) { return "Осталось \(n) мин" }
+        return "Изучаю темп чтения"
+    }
+
+    @ViewBuilder private func footer(portrait: Bool) -> some View {
         if let message = answer.error {
             HStack {
-                Text(message).font(.footnote)
+                Text(message).font(.footnote).lineLimit(3)
                 Button("Настроить") { showSettings = true }
                 Button("Повторить") { answer.retry() }
             }.padding(.horizontal)
         } else if answer.passage != nil {
             FolioMark().opacity(0.65)
         } else if let tool {
-            HStack(spacing: 5) {
-                ForEach(MarkTool.allCases, id: \.self) { mode in
-                    Button { self.tool = mode; warning = nil } label: {
-                        symbol(mode.symbol).background(mode == tool ? paper.print.opacity(0.14) : .clear, in: Circle())
-                    }.accessibilityLabel(mode.rawValue)
-                }
-                Menu {
-                    Picker("Цвет", selection: $pigment) {
-                        ForEach(Pigment.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                } label: {
-                    Circle().fill(Color(uiColor: pigment.color(paper == .night))).frame(width: 20, height: 20).padding(10)
-                }
-                Text(warning ?? tool.rawValue).font(.footnote).foregroundStyle(.secondary).lineLimit(2)
-                Button("Готово") { self.tool = nil; warning = nil }.padding(.horizontal, 6)
-            }
+            ToolRibbon(tool:tool, paper:paper, warning:warning, pigment:$pigment,
+                       canUndo:marks.canUndo, undo:{ marks.undo() }, choose:{ pick($0) },
+                       finish:{ pick(nil) }).padding(.horizontal, 10)
         } else {
-            HStack {
-                Button { turns.turn(-1) } label: { symbol("chevron.left") }
-                    .disabled(index == 0 && leaf == 1).accessibilityLabel("Назад")
-                Spacer()
-                if selecting {
-                    Text(warning ?? "Обведите слово или фразу пальцем").multilineTextAlignment(.center)
-                } else {
-                    Button { navigation = .contents } label: {
-                        HStack(spacing: 12) {
-                            if !book.isPDF && leafCount > 1 { Text("\(leaf) / \(leafCount)"); FolioMark() }
-                            Text("\(book.isPDF ? "Стр." : "Часть") \(index + 1) из \(book.count)")
-                        }.frame(minHeight: 42)
+            VStack(spacing: 0) {
+                HStack(spacing:8) {
+                    Button { turns.turn(-1) } label: { symbol("chevron.left") }
+                        .disabled(index == 0 && leaf == 1).accessibilityLabel("Назад")
+                    if selecting {
+                        Spacer()
+                        Text(warning ?? "Обведите слово · ? — объяснить абзац · ♡ — в избранное")
+                            .multilineTextAlignment(.center).lineLimit(3)
+                        Spacer()
+                    } else {
+                        Button { navigation = .contents } label: {
+                            if meter.map.count > 0 {
+                                Text("\(spread && !portrait && !book.isPDF ? "Разворот" : "Стр.") \(currentPage + 1) из \(meter.map.count)")
+                                    .monospacedDigit()
+                            } else { Text("Часть \(index + 1) из \(book.count)") }
+                        }
+                        Spacer()
+                        if !portrait { FolioMark(); Spacer() }
+                        Button(timeLabel) { timing = true }
+                            .popover(isPresented:$timing) {
+                                VStack(alignment:.leading,spacing:10) {
+                                    Text("До конца книги").font(.system(.title3,design:.serif))
+                                    Text(timeLabel).bold()
+                                    Hairline()
+                                    if let rate = meter.record.pagesPerMinute(meter.map) {
+                                        Text("\(rate, format: .number.precision(.fractionLength(2))) стр./мин")
+                                            .font(.system(.title,design:.serif)).monospacedDigit()
+                                        Text("Темп для текущей вёрстки. Учтено последних переходов вперёд — \(min(16,meter.record.samples)).")
+                                    } else {
+                                        Text("Скорость в страницах в минуту появится после двух обычных перелистываний вперёд.")
+                                    }
+                                    Text("Время рассчитывается до конца книги. Поиск по шкале, возвраты, быстрое листание и долгие остановки пропускаются.")
+                                    Hairline()
+                                    Text("Вы читали · \(ReadingDates.duration(meter.record.seconds))")
+                                        .foregroundStyle(.secondary)
+                                }.font(.subheadline).padding(20).frame(width:310).printed(on:paper)
+                            }
                     }
+                    Button { turns.turn(1) } label: { symbol("chevron.right") }
+                        .disabled(index + 1 >= book.count && leaf >= leafCount).accessibilityLabel("Вперёд")
+                }.font(.system(.footnote, design:.serif)).frame(height:40)
+                if portrait && !selecting {
+                    if meter.map.count > 0 {
+                        PageRail(count:meter.map.count, current:currentPage, bookmarks:ticks, paper:paper,
+                                 jump:{ i in
+                                     guard meter.map.pages.indices.contains(i) else { return }
+                                     let position = meter.map.pages[i]
+                                     go(position.section,position.fraction)
+                                 }, searching:{ seeking = $0 })
+                            .padding(.horizontal,16)
+                    } else { ProgressView().controlSize(.small).frame(height:37) }
                 }
-                Spacer()
-                Button { turns.turn(1) } label: { symbol("chevron.right") }
-                    .disabled(index + 1 >= book.count && leaf >= leafCount).accessibilityLabel("Вперёд")
-            }.font(.system(.footnote, design: .serif)).foregroundStyle(.secondary).padding(.horizontal, 18)
+            }.padding(.horizontal,16)
         }
     }
 
@@ -337,11 +460,11 @@ private struct NotesView: View {
             VStack {
                 Picker("Записи", selection: $savedOnly) {
                     Text("История").tag(false)
-                    Text("Словарь").tag(true)
+                    Text("Сохранённые").tag(true)
                 }.pickerStyle(.segmented).padding(.horizontal)
                 if visible.isEmpty {
-                    ContentUnavailableView(savedOnly ? "Словарь пуст" : "Пока нет вопросов",
-                        systemImage: "bookmark", description: Text("Нажмите на закладку в окне ответа, чтобы сохранить объяснение."))
+                    ContentUnavailableView(savedOnly ? "Пока нет сохранённых ответов" : "Пока нет вопросов",
+                        systemImage: "bookmark", description: Text("Откройте меню «…» над ответом, чтобы сохранить объяснение."))
                 } else {
                     List(visible) { note in
                         VStack(alignment: .leading, spacing: 8) {

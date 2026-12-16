@@ -10,10 +10,11 @@ struct InkPlayback {
     private let duration: Double
     private let pause: Double
 
-    init(_ phase: Phase, length: Int = 0) {
+    init(_ phase: Phase, length: Int = 0, from startingFraction: Double = 1) {
         self.phase = phase
         duration = phase == .absorb ? 0.88 : 2.4 + min(2.4, Double(length) * 0.012)
         pause = phase == .absorb ? 0.13 : 0
+        if phase == .absorb { elapsed = duration * (1 - min(1, max(0, startingFraction))) }
     }
 
     var finished: Bool { phase == .still || elapsed >= duration + pause }

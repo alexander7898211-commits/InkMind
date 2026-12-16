@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSPhotoLibraryAddUsageDescription</key>
+    <string>InkMind добавляет рисунок в «Фото», когда вы выбираете «Сохранить в Фото».</string>
     <key>LSSupportsOpeningDocumentsInPlace</key>
     <true/>
     <key>CFBundleDocumentTypes</key>

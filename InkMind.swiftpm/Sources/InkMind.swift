@@ -9,19 +9,20 @@ struct InkMindApp: App {
             #if INK_CHECK && targetEnvironment(simulator)
             if let book = library.books.first { Reader(book: book) }
             #else
-            Shelf(library: library)
+            LibraryMenu(library: library)
                 .environment(\.locale, Locale(identifier: "ru_RU"))
             #endif
         }
     }
 }
 
-private struct Shelf: View {
+struct Shelf: View {
     @ObservedObject var library: Library
     @AppStorage("paper") private var paper = Paper.paper
     @AppStorage("shade") private var shade = 0.0
     @State private var reader: Book?
     @State private var deleting: Book?
+    @State private var details: Book?
     @State private var importing = false
     @State private var settings = false
     @State private var query = ""
@@ -36,6 +37,7 @@ private struct Shelf: View {
                 VStack(alignment: .leading, spacing: 26) {
                     if query.isEmpty, let book = library.books.first {
                         featured(book).contextMenu {
+                            Button("Автор и жанр") { details = book }
                             Button("Удалить из библиотеки", role: .destructive) { deleting = book }
                         }
                         Hairline()
@@ -77,6 +79,7 @@ private struct Shelf: View {
                                     }
                                 }.buttonStyle(.plain)
                                     .contextMenu {
+                                        Button("Автор и жанр") { details = book }
                                         Button("Удалить из библиотеки", role: .destructive) { deleting = book }
                                     }
                             }
@@ -97,6 +100,7 @@ private struct Shelf: View {
                 }
             }
         }.printed(on: paper, shade: shade)
+        .sheet(item:$details) { book in BookDetails(book:book,save:library.updateDetails) }
         .sheet(isPresented: $settings) { AISettings() }
         .fullScreenCover(item: $reader, onDismiss: { revision = UUID() }) { book in
             Reader(book: book)

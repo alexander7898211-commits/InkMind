@@ -3,6 +3,62 @@ import CoreGraphics
 
 @main
 struct CoreTests {
+    static func testReading() throws {
+        var map = PageMap()
+        map.add(section:0, ranges:[NSRange(location:0,length:100), NSRange(location:100,length:100)],length:200)
+        map.add(section:1, ranges:[NSRange(location:0,length:200)],length:200,leaves:2)
+        precondition(map.page(0,99) == 0 && map.page(0,100) == 1 && map.page(1,0) == 2)
+        precondition(map.remaining(from:1) == 300 && map.averageLeaf == 100)
+        precondition(PageMap.seek(210,width:420,count:101) == 50)
+        precondition(PageMap.seek(-8,width:420,count:101,origin:20) == 19)
+        precondition(PageMap.seek(8,width:420,count:101,origin:20) == 21)
+        precondition(PageMap.seek(-50,width:420,count:101,origin:1) == 0)
+        precondition(PageMap.seek(600,width:420,count:101) == 100)
+        var record = ReadingRecord()
+        record.recordTime(60,day:"d1")
+        record.recordTime(200,day:"d1")
+        precondition(record.seconds == 60 && record.byDay["d1"] == 60)
+        record.pace(units:100,duration:1,forward:true)
+        record.pace(units:100,duration:181,forward:true)
+        record.pace(units:100,duration:22,forward:false)
+        precondition(record.samples == 0)
+        record.pace(units:100,duration:30,forward:true)
+        precondition(record.pagesPerMinute(map) == nil)
+        record.pace(units:200,duration:60,forward:true)
+        precondition(abs((record.pagesPerMinute(map) ?? 0) - 2) < 0.001)
+        precondition(record.estimate(map.remaining(from:1)) == 2)
+        var smaller = PageMap()
+        smaller.add(section:0,ranges:[NSRange(location:0,length:50)],length:50)
+        precondition(abs((record.pagesPerMinute(smaller) ?? 0) - 4) < 0.001)
+        for _ in 0..<18 { record.pace(units:100,duration:30,forward:true) }
+        record.pace(units:100,duration:175,forward:true)
+        let back = try JSONDecoder().decode(ReadingRecord.self,from:JSONEncoder().encode(record))
+        precondition((back.pagesPerMinute(map) ?? 0) > 1.8)
+        let question: [CGPoint] = [(0,20),(10,4),(25,0),(45,8),(50,25),(43,38),(25,55),(24,75)]
+            .map { CGPoint(x:$0.0,y:$0.1) }
+        let heart: [CGPoint] = [(50,22),(25,0),(0,17),(0,42),(50,100),(100,42),(100,17),(75,0),(50,22)]
+            .map { CGPoint(x:$0.0,y:$0.1) }
+        let oval: [CGPoint] = (0...60).map { n in
+            let t = Double(n) * Double.pi / 30
+            return CGPoint(x:60 + 56*cos(t), y:38 + 33*sin(t))
+        }
+        precondition(PageGesture.recognize(heart) == .heart)
+        precondition(PageGesture.recognize(question) == .question)
+        precondition(PageGesture.recognize(oval) == nil)
+        let text = "Вчера.\nОстров 🌴 и море.\nСледующая глава."
+        let part = (text as NSString).range(of:"Остров 🌴")
+        let visible = NSRange(location:0,length:NSMaxRange(part))
+        let selection = try PageGesture.paragraph(text,at:part.location+2,within:visible)
+        precondition(selection.text == "Остров 🌴" && selection.context == "Вчера.\n")
+        var returning = InkPlayback(.absorb,from:0.4)
+        returning.tick(2)
+        precondition(abs(returning.fraction - 0.4) < 0.001)
+        returning.tick(2.07)
+        precondition(returning.fraction > 0 && returning.fraction < 0.4)
+        for frame in 1...19 { returning.tick(2.07 + Double(frame)/30) }
+        precondition(returning.finished && returning.fraction == 0)
+    }
+
     static func testInk() {
         let field = ClearingField(size: CGSize(width: 720, height: 900),
                                   core: CGRect(x: 150, y: 300, width: 420, height: 190),
@@ -108,6 +164,7 @@ struct CoreTests {
     }
 
     @MainActor static func main() async throws {
+        try testReading()
         testInk()
         try testStreaming()
         for ext in ["epub", "fb2"] {
@@ -115,6 +172,7 @@ struct CoreTests {
             let data = try Data(contentsOf: url)
             let book = try BookText.decode(data, type: ext)
             precondition(book.title == (ext == "epub" ? "Морской ветер" : "Звёздный порт"))
+            precondition(book.genre == (ext == "epub" ? "Приключения" : "Фэнтези"))
             precondition(book.author == (ext == "epub" ? "Иван Синицын" : "Ирина Белова"))
             precondition(book.sections[0].contains("Старая астролябия блестела"))
             precondition(!book.sections[0].contains("Скрытый"))

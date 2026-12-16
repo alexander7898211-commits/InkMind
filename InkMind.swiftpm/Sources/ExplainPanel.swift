@@ -68,6 +68,7 @@ final class AnswerSession: ObservableObject {
         defer { if current == requestID && !Task.isCancelled { pending = false } }
         for candidate in candidates {
             if let hit = notebook.entries.first(where: { $0.key == candidate.key }) {
+                Vocabulary.shared.collect(hit, book: notebook.book)
                 noteID = hit.id
                 reply = hit.answer
                 return
@@ -85,6 +86,7 @@ final class AnswerSession: ObservableObject {
                             question: question.isEmpty ? action.rawValue : question, answer: answer,
                             provider: inquiry.provider.rawValue)
             notebook.update(item)
+            Vocabulary.shared.collect(item, book: notebook.book)
             noteID = item.id
             reply = answer
         } catch {
@@ -113,6 +115,7 @@ struct AISettings: View {
     @State private var model = ""
     @State private var token = ""
     @State private var hasKey = false
+    @State private var available = Set<Provider>()
     @State private var longAnswer = false
     @State private var error: String?
     var onSave: () -> Void = {}
@@ -170,8 +173,19 @@ struct AISettings: View {
                 Section {
                     Toggle("Переключаться при лимите", isOn: $allowFallback)
                     if allowFallback {
-                        Text(Rotation.order(provider, enabled: true).map(\.rawValue).joined(separator: " → "))
-                            .font(.subheadline)
+                        let enabled = Rotation.order(provider, enabled: true).filter { $0 == provider || available.contains($0) }
+                        Text(enabled.map(\.rawValue).joined(separator: " → ")).font(.subheadline.bold())
+                        if enabled.count == 1 {
+                            Text("Для резерва добавьте ключ ещё одного сервиса.").font(.footnote)
+                        }
+                        ForEach(Provider.allCases, id: \.self) { service in
+                            HStack {
+                                Image(systemName: available.contains(service) ? "checkmark.circle.fill" : "circle")
+                                Text(service.rawValue)
+                                Spacer()
+                                Text(available.contains(service) ? "Ключ сохранён" : "Без ключа").foregroundStyle(.secondary)
+                            }.font(.subheadline)
+                        }
                     }
                 } header: {
                     Text("Резервные сервисы")
@@ -208,6 +222,7 @@ struct AISettings: View {
         model = provider.model
         error = nil
         hasKey = false
+        available = Set(Provider.allCases.filter { (try? Vault.read($0)) != nil })
         do { hasKey = try Vault.read(provider) != nil }
         catch { self.error = error.localizedDescription }
     }

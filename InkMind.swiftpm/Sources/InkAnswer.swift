@@ -150,6 +150,15 @@ final class InkSheet: UIView {
         }
     }
 
+    @discardableResult
+    func withdraw() -> Double {
+        let amount = playback.fraction
+        onFinish = nil
+        playback = InkPlayback(.absorb, from: amount)
+        startIfNeeded()
+        return amount
+    }
+
     func load(_ string: String, size: DynamicTypeSize, phase: InkPlayback.Phase, finished: @escaping () -> Void) {
         guard string != storage.string || size != sizeCategory || phase != playback.phase else { return }
         sizeCategory = size

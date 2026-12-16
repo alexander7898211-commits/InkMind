@@ -1,8 +1,11 @@
 import SwiftUI
+import PencilKit
 
 enum MarkTool: String, Codable, CaseIterable {
     case pencil = "Карандаш", pen = "Ручка", highlight = "Маркер"
     case underline = "Подчеркнуть", note = "Заметка", erase = "Ластик"
+    case sticker = "Стикер", favorite = "Избранное"
+    static let tools: [MarkTool] = [.pencil, .pen, .highlight, .underline, .note, .sticker, .erase]
     var symbol: String {
         switch self {
         case .pencil: return "pencil"
@@ -11,18 +14,22 @@ enum MarkTool: String, Codable, CaseIterable {
         case .underline: return "underline"
         case .note: return "note.text"
         case .erase: return "eraser"
+        case .sticker: return "scribble.variable"
+        case .favorite: return "heart.fill"
         }
     }
     var freehand: Bool { self == .pencil || self == .pen }
 }
 
 enum Pigment: String, CaseIterable, Codable {
-    case graphite = "Графит", indigo = "Индиго", ochre = "Охра"
+    case graphite = "Графит", indigo = "Индиго", ochre = "Охра", sage = "Шалфей"
     func color(_ night: Bool) -> UIColor {
         switch self {
         case .graphite: return night ? Paper.night.ink : Paper.paper.ink
         case .indigo: return night ? UIColor(red: 0.6, green: 0.76, blue: 1, alpha: 1)
             : UIColor(red: 0.16, green: 0.29, blue: 0.5, alpha: 1)
+        case .sage: return night ? UIColor(red: 0.62, green: 0.83, blue: 0.62, alpha: 1)
+            : UIColor(red: 0.18, green: 0.45, blue: 0.32, alpha: 1)
         case .ochre: return night ? UIColor(red: 1, green: 0.76, blue: 0.46, alpha: 1)
             : UIColor(red: 0.68, green: 0.32, blue: 0.08, alpha: 1)
         }
@@ -38,6 +45,7 @@ struct Annotation: Identifiable, Codable, Equatable {
     var pigment: Pigment
     var points = [CGPoint]()
     var comment = ""
+    var sticker: Data?
     var bookmark: Bool?
     var date: Date?
 }
@@ -48,6 +56,8 @@ final class Marks: ObservableObject {
     @Published var error: String?
     private let file: URL
     private var writable = true
+    private var history = [[Annotation]]()
+    var canUndo: Bool { !history.isEmpty }
 
     init(_ book: Book) {
         file = book.folder.appendingPathComponent("margins.json")
@@ -59,10 +69,33 @@ final class Marks: ObservableObject {
         guard writable else { error = "Не удалось открыть файл пометок."; return }
         var copy = items.filter { $0.id != mark.id }
         if !delete { copy.append(mark) }
-        do {
-            try JSONEncoder().encode(copy).write(to: file, options: [.atomic, .completeFileProtection])
+        guard copy != items else { return }
+        if write(copy) {
+            history.append(items)
+            if history.count > 30 { history.removeFirst() }
             items = copy
-        } catch { self.error = error.localizedDescription }
+        }
+    }
+
+    private func write(_ value: [Annotation]) -> Bool {
+        do {
+            try JSONEncoder().encode(value).write(to: file, options: [.atomic, .completeFileProtection])
+            return true
+        } catch { self.error = error.localizedDescription; return false }
+    }
+
+    func undo() {
+        guard let last = history.last, write(last) else { return }
+        history.removeLast()
+        items = last
+    }
+
+    func removeBoard(_ ids: [UUID]) {
+        let cleaned = items.filter { !ids.contains($0.id) }
+        guard writable, write(cleaned) else { return }
+        history = history.map { snapshot in snapshot.filter { !ids.contains($0.id) } }
+        while history.last == cleaned { history.removeLast() }
+        items = cleaned
     }
 }
 
@@ -97,63 +130,157 @@ struct MarkEditor: View {
     }
 }
 
-/// A stroke in a reflowable book is anchored to a word and measured in units
-/// of its line height. A PDF stroke uses native PDF page coordinates.
+/// A broad chisel nib. The translucent fringes overlap gradually and retain
+/// small variations along a pass instead of rounding off each individual word.
+enum MarkerPaint {
+    static func bands(_ points: [CGPoint], thickness: CGFloat) -> [UIBezierPath] {
+        guard points.count > 1 else { return [] }
+        let a = points.first!, b = points.last!
+        let vertical = abs(b.y-a.y) > abs(b.x-a.x)
+        var strips = [UIBezierPath]()
+        for band in 0..<7 {
+            let path = UIBezierPath()
+            let shift = CGFloat(band - 3) * thickness * 0.125
+            let lag = sin(CGFloat(band) * 2.4) * 1.6
+            path.lineWidth = thickness * (band == 0 || band == 6 ? 0.22 : 0.315)
+            path.lineCapStyle = .butt
+            path.lineJoinStyle = .round
+            for (i,p) in points.enumerated() {
+                let t = (vertical ? p.y : p.x) * 0.068
+                let wobble = 0.84 * sin(t + CGFloat(band) * 0.47) + 0.4 * cos(2.2 * t)
+                let dx = vertical ? shift + wobble : -0.23 * shift + lag
+                let dy = vertical ? -0.23 * shift + lag : shift + wobble
+                let v = CGPoint(x: p.x + dx, y: p.y + dy)
+                if i == 0 { path.move(to: v) } else { path.addLine(to: v) }
+            }
+            strips.append(path)
+        }
+        return strips
+    }
+
+    static func paint(_ paths: [UIBezierPath], color: UIColor) {
+        for (i, path) in paths.enumerated() {
+            let opacity: CGFloat = [0.07, 0.13, 0.17, 0.19, 0.17, 0.13, 0.07][i % 7]
+            color.withAlphaComponent(opacity).setStroke()
+            path.stroke()
+        }
+    }
+}
+
 final class Marginalia: UIView {
-    private var drawings: [(Annotation, UIBezierPath, UIColor)] = []
-    func render(_ marks: [Annotation], boxes: [WordBox], night: Bool,
-                pdfPoint: ((CGPoint) -> CGPoint)?) {
+    private struct Shape {
+        let mark: Annotation
+        let hit: UIBezierPath
+        let color: UIColor
+        var strips: [UIBezierPath] = []
+        var picture: UIImage?
+        var box: CGRect?
+    }
+    private var drawings = [Shape]()
+    private var cache = [UUID: (Data, UIImage)]()
+
+    func render(_ marks: [Annotation], boxes: [WordBox], night: Bool, pdfPoint: ((CGPoint) -> CGPoint)?) {
         drawings = []
+        let ids = Set(marks.map(\.id))
+        cache = cache.filter { ids.contains($0.key) }
         for mark in marks {
+            let words = boxes.filter { NSIntersectionRange($0.range, mark.range).length > 0 }
+            let anchor = words.first?.rect
             let path = UIBezierPath()
             path.lineCapStyle = .round
             path.lineJoinStyle = .round
-            let ink = mark.pigment.color(night)
-            var color = ink
-            let words = boxes.filter { NSIntersectionRange($0.range, mark.range).length > 0 }
-            if mark.tool.freehand {
-                let origin = words.first?.rect
-                guard pdfPoint != nil || origin != nil else { continue }
-                for (i, p) in mark.points.enumerated() {
-                    let point: CGPoint
-                    if let pdfPoint { point = pdfPoint(p) }
-                    else if let origin {
-                        point = CGPoint(x: origin.minX + p.x * origin.height, y: origin.minY + p.y * origin.height)
-                    } else { continue }
-                    if i == 0 { path.move(to: point) } else { path.addLine(to: point) }
+            var shape = Shape(mark: mark, hit: path, color: mark.pigment.color(night))
+            let points = mark.points.compactMap { p -> CGPoint? in
+                if let pdfPoint { return pdfPoint(p) }
+                guard let anchor else { return nil }
+                return CGPoint(x: anchor.minX + p.x * anchor.height, y: anchor.minY + p.y * anchor.height)
+            }
+            if mark.tool == .sticker, let center = points.first, let data = mark.sticker {
+                if cache[mark.id]?.0 != data, let drawing = try? PKDrawing(data: data), !drawing.bounds.isEmpty {
+                    let bounds = drawing.bounds.insetBy(dx: -3, dy: -3)
+                    let scale = min(3, 380 / max(1, max(bounds.width, bounds.height)))
+                    UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+                        cache[mark.id] = (data, drawing.image(from: bounds, scale: scale))
+                    }
                 }
+                guard let image = cache[mark.id]?.1 else { continue }
+                let length = max(72, min(125, (anchor?.height ?? 28) * 3.8))
+                let scale = length / max(1, max(image.size.width, image.size.height))
+                let w = image.size.width * scale, h = image.size.height * scale
+                var box = CGRect(x: center.x - w/2, y: center.y - h/2, width: w, height: h)
+                if pdfPoint == nil {
+                    box.origin.x = min(max(0, box.minX), max(0, self.bounds.width - w))
+                    box.origin.y = min(max(0, box.minY), max(0, self.bounds.height - h))
+                }
+                shape.picture = image
+                shape.box = box
+            } else if mark.tool == .favorite, let first = anchor {
+                shape.picture = UIImage(systemName: "heart.fill")?.withTintColor(InkColor.seal.printed(on: night ? .night : .paper),
+                                                                                  renderingMode: .alwaysOriginal)
+                shape.box = CGRect(x: max(1,first.minX - 23), y: first.midY - 9, width: 18, height: 17)
+            } else if mark.tool == .highlight {
+                let h = max(18, min(49, (anchor?.height ?? 28) * 1.12))
+                path.lineWidth = h
+                var trails = [[CGPoint]]()
+                if points.count > 1 { trails = [points] }
+                else {
+                    // Older highlights only stored a text range.
+                    for word in words {
+                        let p = CGPoint(x: word.rect.minX - 2, y: word.rect.midY)
+                        let q = CGPoint(x: word.rect.maxX + 2, y: word.rect.midY + 0.5)
+                        if let prior = trails.last?.last, abs(p.y - prior.y) < h * 0.38, p.x >= prior.x - 6, p.x - prior.x < h {
+                            trails[trails.count-1].append(q)
+                        } else { trails.append([p, q]) }
+                    }
+                }
+                for trail in trails {
+                    shape.strips += MarkerPaint.bands(trail, thickness: h)
+                    if let p = trail.first { path.move(to: p) }
+                    for p in trail.dropFirst() { path.addLine(to: p) }
+                }
+            } else if mark.tool.freehand {
+                for (i,p) in points.enumerated() {
+                    if i == 0 { path.move(to: p) } else { path.addLine(to: p) }
+                }
+                if points.count == 1, let p = points.first { path.addLine(to: CGPoint(x: p.x+0.2,y:p.y)) }
                 path.lineWidth = mark.tool == .pencil ? 1.65 : 3
-                if mark.tool == .pencil { color = ink.withAlphaComponent(0.7) }
             } else {
                 for word in words {
-                    let rect = word.rect
-                    let y = mark.tool == .highlight ? rect.midY : rect.maxY - 1
-                    path.move(to: CGPoint(x: rect.minX, y: y))
-                    path.addLine(to: CGPoint(x: rect.maxX, y: y))
-                    path.lineWidth = mark.tool == .highlight ? rect.height * 0.83 : 1.6
+                    path.move(to: CGPoint(x: word.rect.minX, y: word.rect.maxY-1))
+                    path.addLine(to: CGPoint(x: word.rect.maxX, y: word.rect.maxY-1))
                 }
-                if mark.tool == .highlight { color = ink.withAlphaComponent(0.22) }
+                path.lineWidth = 1.6
                 if mark.tool == .note {
-                    path.setLineDash([2, 4], count: 2, phase: 0)
-                    if let first = words.first?.rect {
-                        path.append(UIBezierPath(ovalIn: CGRect(x: first.minX - 6, y: first.minY, width: 5, height: 5)))
+                    path.setLineDash([2,4], count: 2, phase: 0)
+                    if let first = anchor {
+                        path.append(UIBezierPath(ovalIn: CGRect(x: first.minX-6,y:first.minY,width:5,height:5)))
                     }
                 }
             }
-            if !path.isEmpty { drawings.append((mark, path, color)) }
+            if !path.isEmpty || shape.picture != nil { drawings.append(shape) }
         }
         setNeedsDisplay()
     }
 
     func hit(_ points: [CGPoint]) -> Annotation? {
-        for (mark, path, _) in drawings.reversed() {
-            let zone = path.cgPath.copy(strokingWithWidth: max(26, path.lineWidth), lineCap: .round,
-                                        lineJoin: .round, miterLimit: 2)
-            if points.contains(where: { zone.contains($0) }) { return mark }
+        for shape in drawings.reversed() {
+            if let box = shape.box, points.contains(where: { box.insetBy(dx: -5, dy: -5).contains($0) }) { return shape.mark }
+            let zone = shape.hit.cgPath.copy(strokingWithWidth: max(26, shape.hit.lineWidth), lineCap: .round,
+                                             lineJoin: .round, miterLimit: 2)
+            if points.contains(where: { zone.contains($0) }) { return shape.mark }
         }
         return nil
     }
+
     override func draw(_ rect: CGRect) {
-        for (_, path, color) in drawings { color.setStroke(); path.stroke() }
+        for item in drawings {
+            if let image = item.picture, let box = item.box { image.draw(in: box) }
+            else if !item.strips.isEmpty { MarkerPaint.paint(item.strips, color: item.color) }
+            else {
+                let opacity: CGFloat = item.mark.tool == .pencil ? 0.7 : 1
+                item.color.withAlphaComponent(opacity).setStroke()
+                item.hit.stroke()
+            }
+        }
     }
 }

@@ -7,6 +7,7 @@ struct BookMedia: Codable {
 }
 
 struct BookText {
+    var genre: String?
     var media = BookMedia()
     var images = [Int: Data]()
     private var remainingPictures = 24 * 1024 * 1024
@@ -53,6 +54,7 @@ struct BookText {
             let xml = try BookXML.read(data, kind: .fb2)
             book.title = xml.title
             book.author = xml.author
+            book.genre = xml.genre
             book.cover = xml.cover
             book.media.headings = xml.headings
             book.media.tables = xml.tables
@@ -67,6 +69,7 @@ struct BookText {
             let package = try BookXML.read(archive.read(opf), kind: .metadata)
             book.title = package.title
             book.author = package.author
+            book.genre = package.genre
             if let href = package.manifest[package.coverID] {
                 book.cover = try? archive.read(try resolve(href, relativeTo: opf))
             }
@@ -116,6 +119,7 @@ struct BookText {
 
 private final class BookXML: NSObject, XMLParserDelegate {
     enum Kind { case metadata, fb2, xhtml }
+    var genre: String?
     private var kind = Kind.metadata
     private var tags: [String] = []
     private var buffer = ""
@@ -252,8 +256,15 @@ private final class BookXML: NSObject, XMLParserDelegate {
         if kind == .metadata {
             if tag == "title", title.isEmpty { title = value }
             if tag == "creator", author.isEmpty { author = value }
+            if tag == "subject", genre == nil, !value.isEmpty { genre = String(value.prefix(60)) }
         } else if kind == .fb2 && tags.contains("title-info") {
             if tag == "book-title" { title = value }
+            if tag == "genre", genre == nil, !value.isEmpty {
+                let names = ["sf_fantasy": "Фэнтези", "sf": "Фантастика", "sf_space": "Космическая фантастика",
+                             "prose_classic": "Классика", "prose_contemporary": "Современная проза",
+                             "det_classic": "Детектив", "history": "История", "love": "Роман", "adventure": "Приключения"]
+                genre = names[value] ?? String(value.prefix(60)).replacingOccurrences(of: "_", with: " ")
+            }
             if tags.contains("author"), ["first-name","middle-name","last-name","nickname"].contains(tag), !value.isEmpty {
                 author += (author.isEmpty ? "" : " ") + value
             }

@@ -6,7 +6,7 @@ dest = Path("build/fixtures")
 dest.mkdir(parents=True, exist_ok=True)
 data = """<?xml version="1.0" encoding="utf-8"?>
 <FictionBook xmlns="http://www.gribuser.ru/xml/fictionbook/2.0">
-<description><title-info><author><first-name>Ирина</first-name><last-name>Белова</last-name></author>
+<description><title-info><genre>sf_fantasy</genre><author><first-name>Ирина</first-name><last-name>Белова</last-name></author>
 <book-title>Звёздный порт</book-title></title-info></description>
 <body><section><title><p>Первая глава</p></title><p>Старая <emphasis>астролябия</emphasis> блестела на солнце.</p>
 <p>Корабль изменил курс.</p></section></body></FictionBook>"""
@@ -19,7 +19,7 @@ with ZipFile(dest / "Test.epub", "w") as archive:
     archive.writestr("Book/package.opf", """<package xmlns="http://www.idpf.org/2007/opf" unique-identifier="id" version="3.0">
     <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
     <dc:identifier id="id">urn:uuid:38b87bc8-33b9-4adf-8403-78828941ce77</dc:identifier>
-    <dc:title>Морской ветер</dc:title><dc:language>ru</dc:language><dc:creator>Иван Синицын</dc:creator>
+    <dc:title>Морской ветер</dc:title><dc:subject>Приключения</dc:subject><dc:language>ru</dc:language><dc:creator>Иван Синицын</dc:creator>
     <meta property="dcterms:modified">2026-01-01T00:00:00Z</meta></metadata>
     <manifest>
     <item id="b" href="b.xhtml" media-type="application/xhtml+xml"/>
