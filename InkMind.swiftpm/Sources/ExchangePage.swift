@@ -14,6 +14,7 @@ struct ExchangePage:View {
     @State private var status=""
     @State private var web=""
     @State private var team=false
+    @State private var family=false
     @State private var title=""
     @State private var folder=UserDefaults.standard.data(forKey:"pad.folder")
     private func pick(_ type:String){operation=type;show=true}
@@ -21,6 +22,10 @@ struct ExchangePage:View {
         NavigationStack {
             Form {
                 if !status.isEmpty {Section {Text(status).textSelection(.enabled)}}
+                Section("Семейная полка"){
+                    Button{family=true}label:{Label("Общая библиотека на ПК",systemImage:"person.2")}
+                    Text("По домашней сети передаются только выбранные оригиналы книг. У каждого свои заметки, закладки и место чтения.").font(.footnote)
+                }
                 Section("Файлы и облачные диски"){
                     Button("Добавить книги и документы"){pick("books")}
                     Button("Получить один блокнот · JSON"){pick("notebook")}
@@ -63,6 +68,7 @@ struct ExchangePage:View {
                 }
             }.navigationTitle("Обмен").disabled(busy || library.importing)
                 .overlay{if busy{ProgressView("Работаю с файлами…").padding(30).background(.regularMaterial,in:RoundedRectangle(cornerRadius:20))}}
+                .fullScreenCover(isPresented:$family){FamilyShelf(library:library)}
                 .sheet(item:$export){SystemShare(item:$0.item)}
                 .sheet(isPresented:$team){TeamSend(text:web)}
                 .fileImporter(isPresented:$show,allowedContentTypes:operation=="folder" ? [.folder]:[.data],allowsMultipleSelection:operation=="books"){result in

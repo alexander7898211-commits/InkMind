@@ -2,6 +2,10 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSLocalNetworkUsageDescription</key>
+    <string>InkMind подключается к семейной библиотеке на вашем ПК, когда вы запускаете обмен книгами.</string>
+    <key>NSCameraUsageDescription</key>
+    <string>Камера считывает QR-код подключения к семейной библиотеке InkMind на ПК.</string>
     <key>NSFaceIDUsageDescription</key>
     <string>InkMind проверяет владельца при включённой защите книг и записей.</string>
     <key>NSCalendarsFullAccessUsageDescription</key>

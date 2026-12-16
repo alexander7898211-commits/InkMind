@@ -234,6 +234,32 @@ struct CoreTests {
         precondition((try? empty.result()) == nil)
     }
 
+    static func testFamily() throws {
+        let fm=FileManager.default
+        let dir=fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at:dir,withIntermediateDirectories:true)
+        defer {try? fm.removeItem(at:dir)}
+        let source=FamilySource(id:UUID(),folder:dir,format:"TXT")
+        let bytes=Data("Семейная книга".utf8)
+        try bytes.write(to:dir.appendingPathComponent("source.txt"))
+        let privateNote="Private-456"
+        try Data(privateNote.utf8).write(to:dir.appendingPathComponent("notes.json"))
+        let entry=try source.describe("Роман")
+        let json=String(decoding:try JSONEncoder().encode(entry),as:UTF8.self)
+        precondition(entry.valid && !json.contains(privateNote) && !json.contains(source.id.uuidString))
+        precondition(FamilySource.match([entry],in:[source])[entry.hash]==source.id)
+        try Data("Новая редакция".utf8).write(to:dir.appendingPathComponent("source.txt"))
+        precondition(FamilySource.match([entry],in:[source]).isEmpty)
+        precondition(!FamilyEntry(hash:entry.hash,name:"../a.txt",size:9).valid)
+        precondition(!FamilyEntry(hash:entry.hash,name:"notes.json",size:9).valid)
+        precondition(!FamilyEntry(hash:entry.hash,name:"a.pdf",size:190_000_000).valid)
+        let token=Data(repeating:1,count:32).base64EncodedString()
+        let host=try FamilyHost("InkMind1|192.168.10.11|\(token)|\(token)")
+        precondition(host.address=="192.168.10.11")
+        precondition((try? FamilyHost("InkMind1|203.0.113.1|\(token)|\(token)"))==nil)
+        print("Family shelf privacy and matching passed")
+    }
+
     static func testStudio() throws {
         for (ext,word) in [("docx","Чернила"),("xlsx","Книга"),("pptx","Слайд")] {
             let bytes=try Data(contentsOf:URL(fileURLWithPath:"build/fixtures/Test."+ext))
@@ -284,6 +310,7 @@ struct CoreTests {
 
     @MainActor static func main() async throws {
         try testStudio()
+        try testFamily()
         try testActivity()
         try testReading()
         benchmark()

@@ -14,6 +14,7 @@ struct Book: Codable, Identifiable {
     var collection: String?
     var tags: [String]?
     var favorite: Bool?
+    var familySource:FamilySource {FamilySource(id:id,folder:folder,format:format)}
     var previewOnly: Bool { OfficeFiles.previews.contains(format.lowercased()) }
     var isPDF: Bool { format == "PDF" || OfficeFiles.images.contains(format.lowercased()) }
     var original: URL { folder.appendingPathComponent("source." + format.lowercased()) }
@@ -236,6 +237,38 @@ final class Library: ObservableObject {
         }
         importing = false
         if !failed.isEmpty { error = failed.prefix(6).joined(separator: "\n") }
+    }
+
+    // A transfer can only create a local book. Keep the existing UUID for
+    // older text imports which did not yet retain the original in 0.3.
+    func receiveFamily(_ url:URL) async throws -> Book {
+        guard canWrite,!importing else {throw BookError.missing}
+        let snapshot=books
+        let result=try await Task.detached(priority:.utility){ () throws -> (Book,Book?) in
+            let item=try ShelfFiles.ingest(url)
+            if ["TXT","EPUB","FB2"].contains(item.format) {
+                for prior in snapshot where prior.format==item.format && prior.count==item.count && prior.familySource.file==nil {
+                    let identical=(0..<item.count).allSatisfy{ n in
+                        FileManager.default.contentsEqual(atPath:prior.section(n).path,andPath:item.section(n).path)
+                    }
+                    if identical {return (item,prior)}
+                }
+            }
+            return (item,nil)
+        }.value
+        let item=result.0
+        if let prior=result.1,let match=books.first(where:{$0.id==prior.id}) {
+            do {
+                try FileManager.default.copyItem(at:item.original,to:prior.original)
+                try? FileManager.default.removeItem(at:item.folder)
+                return match
+            } catch {
+                try? FileManager.default.removeItem(at:item.folder)
+                throw error
+            }
+        }
+        do { try replace(books+[item]);return item }
+        catch {try? FileManager.default.removeItem(at:item.folder);throw error}
     }
 
     func restoreBooks(_ incoming:[Book],from stage:URL)throws->Int {

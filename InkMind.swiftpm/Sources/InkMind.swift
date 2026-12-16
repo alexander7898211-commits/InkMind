@@ -22,6 +22,7 @@ struct Shelf: View {
     @AppStorage("paper") private var paper = Paper.paper
     @AppStorage("shade") private var shade = 0.0
     @State private var reader: Book?
+    @State private var family:FamilyTarget?
     @State private var quick: URL?
     @State private var folder = ""
     @State private var tag = ""
@@ -110,6 +111,7 @@ struct Shelf: View {
             .searchable(text: $query, prompt: "Название или автор")
             .toolbar {
                 ToolbarItemGroup(placement: .topBarTrailing) {
+                    Button {family=FamilyTarget()} label:{Label("Семейная полка",systemImage:"person.2")}
                     Menu {
                         Toggle("Избранное",isOn:$starred)
                         Picker("Папка",selection:$folder) {
@@ -127,6 +129,7 @@ struct Shelf: View {
             }
         }.printed(on: paper, shade: shade)
         .quickLookPreview($quick)
+        .fullScreenCover(item:$family){target in FamilyShelf(library:library,selected:target.book)}
         .sheet(item:$converting) { book in ConvertPad(book:book) }
         .sheet(item:$details) { book in BookDetails(book:book,save:library.updateDetails) }
         .sheet(isPresented: $settings) { AISettings() }
@@ -167,6 +170,7 @@ struct Shelf: View {
             Button("Повесить на стену") { WallStore.shared.put(.book(book)) }
         }
         if FileManager.default.fileExists(atPath:book.original.path) || book.format == "PDF" {
+            Button{family=FamilyTarget(book:book)}label:{Label("На семейную полку",systemImage:"person.2")}
             ShareLink(item:book.shareURL) { Label("Поделиться оригиналом",systemImage:"square.and.arrow.up") }
         }
     }
