@@ -9,7 +9,7 @@ final class StickerTouch:UIView {
     private var fingers=[UITouch]()
     private var mark:Annotation?
     private var origin=CGPoint.zero
-    private var center=CGPoint.zero
+    private var stickerCenter=CGPoint.zero
     private var distance:CGFloat=1
     private var heading:CGFloat=0
     private var grabbed=false
@@ -26,13 +26,13 @@ final class StickerTouch:UIView {
     }
     private func drawPreview(){
         guard let mark else{return}
-        marks?.preview=(mark.id,center,mark.stickerScale ?? 1,mark.stickerAngle ?? 0)
+        marks?.preview=(mark.id,stickerCenter,mark.stickerScale ?? 1,mark.stickerAngle ?? 0)
     }
     override func touchesBegan(_ touches:Set<UITouch>,with event:UIEvent?) {
         guard let touch=touches.first else{return}
         if fingers.isEmpty {
             guard let (item,p)=marks?.sticker(at:touch.location(in:self)) else{return}
-            mark=item;center=p
+            mark=item;stickerCenter=p
             hold=Task { @MainActor [weak self] in
                 try? await Task.sleep(for:.milliseconds(235))
                 if !Task.isCancelled { self?.grabbed=true; self?.drawPreview() }
@@ -49,18 +49,18 @@ final class StickerTouch:UIView {
         grabbed=true
         if fingers.count>1 {
             let old=item.stickerScale ?? 1
-            let next=min(4,max(0.25,old*d/distance))
+            let next:Double=min(4,max(0.25,old*Double(d/distance)))
             let delta=a-heading
-            let offset=CGPoint(x:center.x-origin.x,y:center.y-origin.y)
+            let offset=CGPoint(x:stickerCenter.x-origin.x,y:stickerCenter.y-origin.y)
                 .applying(CGAffineTransform(rotationAngle:delta).scaledBy(x:next/old,y:next/old))
-            center=CGPoint(x:p.x+offset.x,y:p.y+offset.y)
+            stickerCenter=CGPoint(x:p.x+offset.x,y:p.y+offset.y)
             item.stickerScale=next
             item.stickerAngle=((item.stickerAngle ?? 0)+delta).truncatingRemainder(dividingBy:2 * .pi)
         } else {
-            center.x += p.x-origin.x;center.y += p.y-origin.y
+            stickerCenter.x += p.x-origin.x;stickerCenter.y += p.y-origin.y
         }
-        center.x=min(bounds.width-10,max(10,center.x))
-        center.y=min(bounds.height-10,max(10,center.y))
+        stickerCenter.x=min(bounds.width-10,max(10,stickerCenter.x))
+        stickerCenter.y=min(bounds.height-10,max(10,stickerCenter.y))
         mark=item
         (origin,distance,heading)=(p,d,a)
         drawPreview()
@@ -71,7 +71,7 @@ final class StickerTouch:UIView {
         if var item=mark {
             if grabbed {
                 item.stickerScale=item.stickerScale ?? 1
-                commit?(item,center)
+                commit?(item,stickerCenter)
             } else { tapped?(item) }
         }
         reset()

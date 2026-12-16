@@ -73,7 +73,7 @@ struct Shelf: View {
                         Hairline()
                     }
                     HStack {
-                        Text(query.isEmpty ? "Библиотека" : "Результаты").font(.system(.title2, design: .serif))
+                        Text(query.isEmpty ? (folder.isEmpty ? "Библиотека" : folder) : "Результаты").lineLimit(1).font(.system(.title2, design: .serif))
                         Text("\(filtered.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         Spacer()
                         Button { importing = true } label: {
@@ -157,7 +157,10 @@ struct Shelf: View {
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
             switch result {
-            case .success(let urls): Task { await library.add(urls) }
+            case .success(let urls):
+                let current=folder
+                query="";tag="";starred=false
+                Task { await library.add(urls,collection:current) }
             case .failure(let error):
                 if (error as NSError).code != NSUserCancelledError { library.error = error.localizedDescription }
             }
@@ -165,6 +168,7 @@ struct Shelf: View {
         .onOpenURL { url in
             guard url.isFileURL else { return }
             reader = nil
+            folder="";tag="";starred=false
             query = ""
             Task { await library.add([url]) }
         }

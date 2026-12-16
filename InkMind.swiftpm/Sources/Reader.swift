@@ -136,7 +136,7 @@ struct Reader: View {
             }, onTurn: { go(index + $0, $0 < 0 && !book.isPDF ? 0.99999 : 0) },
             onCenter: { quiet.toggle() }, onRestore: { answer.close() })
             .overlay {
-                if direction != 0 { PageTurn(direction: direction).id(animationID) }
+                if direction != 0 && !InkMode.active { PageTurn(direction: direction).id(animationID) }
             }
     }
 
@@ -169,6 +169,9 @@ struct Reader: View {
         }
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.62), value: game != nil)
         .printed(on: paper, shade: shade)
+        .overlay {
+            if direction != 0 && InkMode.active {PageTurn(direction:direction).id(animationID).ignoresSafeArea()}
+        }
         .statusBarHidden(quiet)
         .overlay(alignment:.top) { if !quiet {BadgeToast(paper:paper)} }
         .onChange(of:scenePhase,initial:true) { _, phase in meter.foreground(phase == .active) }
@@ -497,10 +500,10 @@ struct Reader: View {
                 InkLook()
                 HStack {Text("Перо");Slider(value:$nib,in:0.6...10)}
                 HStack {Text("Маркер");Slider(value:$highWidth,in:8...65)}
-                Button("Вернуть обычный вид") {
+                if !InkMode.active { Button("Вернуть обычный вид") {
                     shade = 0; warmth = 0; paper = .paper; typeface = .georgia
                     printColor = .graphite; size = 23; spacing = 7; margin = 52; spread = true
-                }
+                } }
             }.padding(20)
         }.frame(width: 365, height: book.isPDF ? 320 : 550).printed(on: paper, shade: shade)
     }

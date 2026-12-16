@@ -190,7 +190,7 @@ final class Library: ObservableObject {
     @Published private(set) var books: [Book] = []
     @Published var importing = false
     @Published var importStatus = ""
-    private var queue: [URL] = []
+    private var queue: [(URL,String)] = []
     @Published var error: String?
     private var canWrite = true
 
@@ -214,22 +214,23 @@ final class Library: ObservableObject {
         books = list
     }
 
-    func add(_ urls: [URL]) async {
+    func add(_ urls: [URL],collection:String="") async {
         guard canWrite else { return }
-        queue.append(contentsOf: urls.filter(\.isFileURL))
+        queue.append(contentsOf: urls.filter(\.isFileURL).map{($0,collection)})
         guard !importing else { return }
         importing = true
         var failed = [String]()
         var done = 0
         while !queue.isEmpty {
-            let url = queue.removeFirst()
+            let (url,destination) = queue.removeFirst()
             done += 1
             importStatus = "Добавляю \(done) из \(done + queue.count)"
             do {
                 guard OfficeFiles.supported.contains(url.pathExtension.lowercased()) else {
                     throw BookError.unsupported
                 }
-                let item = try await Task.detached(priority: .userInitiated) { try ShelfFiles.ingest(url) }.value
+                var item = try await Task.detached(priority: .userInitiated) { try ShelfFiles.ingest(url) }.value
+                if !destination.isEmpty {item.collection=destination}
                 do { try replace([item] + books) }
                 catch {
                     try? FileManager.default.removeItem(at: item.folder)

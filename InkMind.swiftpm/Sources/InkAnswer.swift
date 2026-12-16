@@ -134,7 +134,7 @@ final class InkSheet: UIView {
         let target = FrameTarget()
         target.sheet = self
         let link = CADisplayLink(target: target, selector: #selector(FrameTarget.advance(_:)))
-        link.preferredFramesPerSecond = 30
+        link.preferredFramesPerSecond = InkMode.active ? 10 : 30
         link.add(to: .main, forMode: .common)
         displayLink = link
     }

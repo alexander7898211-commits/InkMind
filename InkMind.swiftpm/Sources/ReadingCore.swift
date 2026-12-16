@@ -202,3 +202,25 @@ struct ReadingRecord: Codable {
         return max(1, Int(ceil(Double(units) * speed / 60)))
     }
 }
+
+enum WritingAlphabet {
+    // Only harmonise look-alike characters within a mixed-alphabet word.
+    static func repair(_ source:String,language:String?) -> String {
+        guard language == "ru" || language == "en" else { return source }
+        let pairs = zip("ABCEHKMOPTXaceopxy","АВСЕНКМОРТХасеорху")
+        let mapping = Dictionary(uniqueKeysWithValues:pairs.map { language == "ru" ? ($0.0,$0.1) : ($0.1,$0.0) })
+        var word = "", result = ""
+        func flush() {
+            if word.unicodeScalars.contains(where:{ (0x400...0x4FF).contains($0.value) }),
+               word.unicodeScalars.contains(where:{ $0.value < 128 }) {
+                result += String(word.map { mapping[$0] ?? $0 })
+            } else { result += word }
+            word = ""
+        }
+        for c in source {
+            if c.isLetter { word.append(c) } else { flush(); result.append(c) }
+        }
+        flush()
+        return result
+    }
+}

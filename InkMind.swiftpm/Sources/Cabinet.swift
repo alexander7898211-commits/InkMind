@@ -51,7 +51,7 @@ struct Cabinet:View {
                 PhotosPicker(selection:$photo,matching:.images){Image(systemName:"photo").frame(width:36,height:42)}
             }.padding(.horizontal,18).frame(height:58)
             ZStack {
-                WallCanvas(board:current,books:library.books,mode:mode,night:paper == .night,light:light,zoomID:zoom,
+                WallCanvas(board:current,books:library.books,mode:mode,night:paper == .night && !InkMode.active,light:light,zoomID:zoom,
                            placed:save,select:{detail=$0},thread:connect,open:open)
                 if current.items.isEmpty {
                     VStack(spacing:16) {

@@ -72,8 +72,8 @@ final class InkClearing: UIView {
         self.focus = focus
         animate = config.animated
         let paper = config.style.paper
-        let light = config.script && paper == .night
-        overrideUserInterfaceStyle = (light || config.book.isPDF || paper != .night) ? .light : .dark
+        let light = config.script && paper == .night && !InkMode.active
+        overrideUserInterfaceStyle = (InkMode.active || light || config.book.isPDF || paper != .night) ? .light : .dark
         if config.book.isPDF { dye = .white }
         else if light { dye = UIColor(red: 0.79, green: 0.76, blue: 0.67, alpha: 1) }
         else { dye = paper.background }
@@ -89,7 +89,7 @@ final class InkClearing: UIView {
         let relay = Relay()
         relay.owner = self
         let timer = CADisplayLink(target: relay, selector: #selector(Relay.advance(_:)))
-        timer.preferredFramesPerSecond = 30
+        timer.preferredFramesPerSecond = InkMode.active ? 10 : 30
         timer.add(to: .main, forMode: .common)
         link = timer
     }

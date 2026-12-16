@@ -28,8 +28,8 @@ enum WrittenText {
             request.usesLanguageCorrection = true
             let supported = (try? request.supportedRecognitionLanguages()) ?? []
             let ordered = ["ru","en"].compactMap { code in supported.first { $0.hasPrefix(code) } }
-            request.recognitionLanguages = mode == "auto" ? ordered : ordered.filter { $0.hasPrefix(mode) }
-            if request.recognitionLanguages.isEmpty { request.recognitionLanguages = ["en-US"] }
+            let allowed = mode == "auto" ? ordered : ordered.filter { $0.hasPrefix(mode) }
+            if !allowed.isEmpty { request.recognitionLanguages = allowed }
             request.automaticallyDetectsLanguage = mode == "auto"
             if mode == "ru" { request.customWords = ["почему","объясни","персонаж","глава","цитата","заметка","означает","читатель","рассказчик"] }
             do { try VNImageRequestHandler(cgImage:cg,options:[:]).perform([request]) }
@@ -40,7 +40,7 @@ enum WrittenText {
             let lang = mode == "auto" ? NLLanguageRecognizer.dominantLanguage(for:raw)?.rawValue : mode
             let sorted = rows.map { row in
                 row.map { item -> (String,Double) in
-                    let value = repair(item.string,language:lang)
+                    let value = WritingAlphabet.repair(item.string,language:lang)
                     let letters = value.unicodeScalars.filter { CharacterSet.letters.contains($0) }
                     let matched = letters.filter { lang == "ru" ? (0x400...0x4FF).contains($0.value) : $0.value < 128 }
                     let ratio = Double(matched.count)/Double(max(1,letters.count))
@@ -61,25 +61,7 @@ enum WrittenText {
         }.value
     }
 
-    // Only harmonise look-alike characters within a mixed-alphabet word.
-    static func repair(_ source:String,language:String?) -> String {
-        guard language == "ru" || language == "en" else { return source }
-        let pairs = zip("ABCEHKMOPTXaceopxy","АВСЕНКМОРТХасеорху")
-        let mapping = Dictionary(uniqueKeysWithValues:pairs.map { language == "ru" ? ($0.0,$0.1) : ($0.1,$0.0) })
-        var word = "", result = ""
-        func flush() {
-            if word.unicodeScalars.contains(where:{ (0x400...0x4FF).contains($0.value) }),
-               word.unicodeScalars.contains(where:{ $0.value < 128 }) {
-                result += String(word.map { mapping[$0] ?? $0 })
-            } else { result += word }
-            word = ""
-        }
-        for c in source {
-            if c.isLetter { word.append(c) } else { flush(); result.append(c) }
-        }
-        flush()
-        return result
-    }
+
 }
 
 struct WritingChoices: View {
