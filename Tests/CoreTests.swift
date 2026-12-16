@@ -284,6 +284,9 @@ struct CoreTests {
         precondition(WritingAlphabet.repair("Pуccкий тeкcт, USB и 2026.",language:"ru")=="Русский текст, USB и 2026.")
         precondition(WritingAlphabet.repair("bооk, Ёж",language:"en")=="book, Ёж")
         precondition(WritingAlphabet.repair("Книга OpenAI",language:nil)=="Книга OpenAI")
+        let glyphBoxes = [CGRect(x:9,y:30,width:8,height:14),CGRect(x:0,y:31,width:8,height:14),
+                          CGRect(x:0,y:5,width:36,height:15),CGRect(x:31,y:30,width:25,height:14)]
+        precondition(WritingAlphabet.join(["а","Д","потом","или"],boxes:glyphBoxes)=="Да или\nпотом")
         var bound = pad
         bound.coverFinish=2;bound.coverSeal="leaf";bound.elastic=false
         let roundTrip=try JSONDecoder().decode(PadFile.self,from:JSONEncoder().encode(bound))

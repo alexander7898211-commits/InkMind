@@ -34,9 +34,16 @@ enum WrittenText {
             if mode == "ru" { request.customWords = ["почему","объясни","персонаж","глава","цитата","заметка","означает","читатель","рассказчик"] }
             do { try VNImageRequestHandler(cgImage:cg,options:[:]).perform([request]) }
             catch { return [] }
-            let rows = (request.results ?? []).map { $0.topCandidates(5) }.filter { !$0.isEmpty }
+            var boxes=[CGRect]()
+            var rows=[[VNRecognizedText]]()
+            for item in request.results ?? [] {
+                let candidates=item.topCandidates(5)
+                guard !candidates.isEmpty else{continue}
+                boxes.append(VNImageRectForNormalizedRect(item.boundingBox,cg.width,cg.height))
+                rows.append(candidates)
+            }
             guard !rows.isEmpty else { return [] }
-            let raw = rows.map { $0[0].string }.joined(separator:"\n")
+            let raw = WritingAlphabet.join(rows.map { $0[0].string },boxes:boxes)
             let lang = mode == "auto" ? NLLanguageRecognizer.dominantLanguage(for:raw)?.rawValue : mode
             let sorted = rows.map { row in
                 row.map { item -> (String,Double) in
@@ -48,20 +55,18 @@ enum WrittenText {
                     return (value,score)
                 }.sorted { $0.1 > $1.1 }
             }
-            var output = [sorted.map { $0[0].0 }.joined(separator:"\n")]
+            var output = [WritingAlphabet.repair(WritingAlphabet.join(sorted.map { $0[0].0 },boxes:boxes),language:lang)]
             if raw != output[0] { output.append(raw) }
             for index in sorted.indices where sorted[index].count > 1 {
                 var lines = sorted.map { $0[0].0 }
                 lines[index] = sorted[index][1].0
-                let value = lines.joined(separator:"\n")
+                let value = WritingAlphabet.repair(WritingAlphabet.join(lines,boxes:boxes),language:lang)
                 if !output.contains(value) { output.append(value) }
                 if output.count >= 4 { break }
             }
             return output
         }.value
     }
-
-
 }
 
 struct WritingChoices: View {

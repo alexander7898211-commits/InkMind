@@ -204,6 +204,35 @@ struct ReadingRecord: Codable {
 }
 
 enum WritingAlphabet {
+    /// Vision rectangles in pixel coordinates, with the origin at bottom left.
+    /// Keep a line break for different baselines, not for individual glyphs.
+    static func join(_ parts:[String],boxes:[CGRect]) -> String {
+        guard parts.count==boxes.count else{return parts.joined(separator:"\n")}
+        var rows=[[Int]]()
+        for i in boxes.indices.sorted(by:{boxes[$0].midY > boxes[$1].midY}) {
+            if let last=rows.last?.first,
+               abs(boxes[i].midY-boxes[last].midY) <= max(boxes[i].height,boxes[last].height)*0.46 {
+                rows[rows.count-1].append(i)
+            } else {rows.append([i])}
+        }
+        return rows.map { row in
+            var previous:Int?
+            var line=""
+            for i in row.sorted(by:{boxes[$0].minX < boxes[$1].minX}) {
+                if let p=previous {
+                    let gap=boxes[i].minX-boxes[p].maxX
+                    let single=parts[p].count==1 || parts[i].count==1
+                    let limit=min(boxes[p].height,boxes[i].height)*(single ? 0.21:0.065)
+                    let punctuation=parts[i].first.map { ",.!?:…)»".contains($0) } ?? false
+                    if gap > limit && !punctuation {line+=" "}
+                }
+                line+=parts[i]
+                previous=i
+            }
+            return line
+        }.joined(separator:"\n")
+    }
+
     // Only harmonise look-alike characters within a mixed-alphabet word.
     static func repair(_ source:String,language:String?) -> String {
         guard language == "ru" || language == "en" else { return source }
