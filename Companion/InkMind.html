@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>InkMind · Блокноты</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f2efe7;color:#332f29;font:16px/1.5 system-ui,sans-serif}
+main{width:min(980px,95vw);margin:4vh auto 12vh}header,nav,footer{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+b{margin-right:auto;letter-spacing:-.03em;font:600 26px Georgia}b:before{content:'✦';color:#742439;margin-right:8px}button,label{font:inherit;font-size:14px;cursor:pointer;background:transparent;border:1px solid #c9c1b6;border-radius:8px;padding:8px 14px;color:inherit}button:hover,label:hover{border-color:#742439}
+#save{background:#392e28;color:#fff;border-color:transparent}article{padding:clamp(20px,5vw,56px);background:#fffdf6;margin:22px 0;box-shadow:0 10px 38px #48361a12;border:1px solid #e4dfd5}input,textarea{width:100%;border:0;background:none;color:inherit;outline-color:#a1686e;resize:vertical;font:inherit}
+#title{font:32px Georgia;letter-spacing:-.02em}#text{min-height:44vh;font:20px/32px Georgia;background:repeating-linear-gradient(transparent 0px,transparent 31px,#28201812 31px,#28201812 32px);padding:0}#page{margin-right:auto}nav{border-top:1px solid #ded9ce;margin:18px 0;padding-top:16px}small,summary,#tags,footer{font-size:14px;color:#6b6259}details{margin-top:24px}#image{max-width:100%;max-height:300px;display:block;margin:auto}#status{color:#75263a;margin-left:auto}
+</style>
+<main><header><b>InkMind</b><button id="new">Новый</button><label>Открыть JSON<input type="file" id="open" accept=".json" hidden></label><button id="save">Сохранить копию</button></header>
+<article><input id="title" placeholder="Название блокнота" aria-label="Название"><input id="tags" placeholder="Метки" aria-label="Метки">
+<nav><button id="prev" aria-label="Назад">←</button><span id="page"></span><button id="next" aria-label="Вперёд">→</button><button id="add">+ Лист</button></nav>
+<img id="image" alt=""><textarea id="text" aria-label="Текст листа" placeholder="Начните писать…"></textarea>
+<details><summary>Распознанная рукопись</summary><textarea id="ocr" aria-label="Распознанный текст"></textarea></details></article>
+<footer>Локальный редактор текста · рисунки PencilKit сохраняются и видны на iPad.<span id="status"></span></footer>
+<p><small>Откройте блокнот из папки InkMind-Notebooks. Сохраните изменённый JSON с исходным именем. Убедитесь, что сохранили нужную версию, затем запустите синхронизацию в InkMind. Редактор ничего не отправляет в сеть.</small></p></main>
+<script>
+'use strict';
+const by=id=>document.getElementById(id),uid=()=>crypto.randomUUID().toUpperCase(),now=()=>Date.now()/1000-978307200;
+const empty=()=>({id:uid(),style:'Чистая',text:'',recognition:'',layers:[{id:uid(),name:'Чернила',visible:true,ink:''}],checked:false,showText:true,showPicture:true});
+let pad, i=0,dirty=false;
+function refresh(){
+  const p=pad.pages[i]; by('title').value=pad.title;by('tags').value=pad.tags;
+  by('page').textContent=(i+1)+' / '+pad.pages.length+'   ·   '+p.style;by('text').value=p.text;by('ocr').value=p.recognition;
+  by('prev').disabled=i===0;by('next').disabled=i===pad.pages.length-1;
+  if(p.picture&&p.showPicture)by('image').src='data:image/png;base64,'+p.picture;else by('image').removeAttribute('src');
+  by('status').textContent=dirty?'Есть изменения':'';
+}
+function changed(){dirty=true;by('status').textContent='Есть изменения'}
+function safe(){return !dirty||confirm('Закрыть текущие изменения без сохранения?')}
+function create(){if(!safe())return;pad={id:uid(),title:'Новый блокнот',tags:'',updated:now(),favorite:false,tool:'Ручка',thickness:3,opacity:0.9,color:3221794,pages:[empty()]};i=0;dirty=false;refresh()}
+by('new').onclick=create;
+by('title').oninput=e=>{pad.title=e.target.value;changed()};
+by('tags').oninput=e=>{pad.tags=e.target.value;changed()};
+by('text').oninput=e=>{pad.pages[i].text=e.target.value;changed()};
+by('ocr').oninput=e=>{pad.pages[i].recognition=e.target.value;changed()};
+by('prev').onclick=()=>{if(i>0)i--;refresh()};
+by('next').onclick=()=>{if(i+1<pad.pages.length)i++;refresh()};
+by('add').onclick=()=>{pad.pages.splice(++i,0,empty());changed();refresh()};
+by('open').onchange=async e=>{
+ const f=e.target.files[0];e.target.value='';if(!f||!safe())return;
+ try{if(f.size>96000000)throw Error();const v=JSON.parse(await f.text());
+ if(!/^[a-f0-9-]{36}$/i.test(v.id)||!Array.isArray(v.pages)||!v.pages.length||!v.pages.every(p=>Array.isArray(p.layers)&&p.layers.length&&typeof p.text==='string'))throw Error();
+ pad=v;i=0;dirty=false;refresh()}catch{by('status').textContent='Проверьте файл блокнота'}
+};
+by('save').onclick=()=>{
+ pad.updated=now();const a=document.createElement('a');a.download=pad.id+'.json';
+ a.href=URL.createObjectURL(new Blob([JSON.stringify(pad)],{type:'application/json'}));a.click();
+ setTimeout(()=>URL.revokeObjectURL(a.href),30000);dirty=false;by('status').textContent='Проверьте скачанный файл'
+};
+window.onbeforeunload=e=>{if(dirty){e.preventDefault();e.returnValue=''}};
+create();
+</script></html>

@@ -35,10 +35,13 @@ struct Shelf: View {
     @State private var query = ""
     @State private var revision = UUID()
     private var filtered: [Book] {
-        library.books.filter {
-            (!starred || $0.favorite == true) && (folder.isEmpty || $0.collection == folder) &&
-            (tag.isEmpty || ($0.tags ?? []).contains(tag)) &&
-            (query.isEmpty || ([$0.title,$0.author,$0.collection ?? ""] + ($0.tags ?? [])).joined(separator:" ").localizedCaseInsensitiveContains(query))
+        library.books.filter { book in
+            if starred && book.favorite != true {return false}
+            if !folder.isEmpty && book.collection != folder {return false}
+            if !tag.isEmpty && !(book.tags ?? []).contains(tag) {return false}
+            if query.isEmpty {return true}
+            let fields=[book.title,book.author,book.collection ?? ""]+(book.tags ?? [])
+            return fields.joined(separator:" ").localizedCaseInsensitiveContains(query)
         }
     }
 

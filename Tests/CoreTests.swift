@@ -267,6 +267,9 @@ struct CoreTests {
         defer {try? fm.removeItem(at:dir)}
         let data=Data(repeating:32,count:1100000)
         try data.write(to:source.appendingPathComponent("item"))
+        let inside=source.appendingPathComponent("Тетрадь 1")
+        try fm.createDirectory(at:inside,withIntermediateDirectories:true)
+        try Data().write(to:inside.appendingPathComponent("empty.txt"))
         let archive=dir.appendingPathComponent("backup")
         let code=InkBackup.generate()
         try InkBackup.seal(root:source,into:archive,code:code)
@@ -274,6 +277,7 @@ struct CoreTests {
         try InkBackup.unpack(archive,into:target,code:code)
         let restored=try Data(contentsOf:target.appendingPathComponent("item"))
         precondition(data==restored)
+        precondition(fm.fileExists(atPath:target.appendingPathComponent("Тетрадь 1/empty.txt").path))
         do {try InkBackup.unpack(archive,into:dir.appendingPathComponent("invalid"),code:InkBackup.generate());preconditionFailure()}catch{}
         print("Studio tests passed")
     }

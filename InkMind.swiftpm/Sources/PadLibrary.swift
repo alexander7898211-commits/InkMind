@@ -183,6 +183,14 @@ struct PadEditor: View {
                         catch {status=error.localizedDescription}
                     }
                 }
+                Button("Передать редактируемую копию"){
+                    capture()
+                    var copy=pad
+                    copy.id=UUID();copy.source=nil;copy.section=nil;copy.anchor=nil
+                    let url=FileManager.default.temporaryDirectory.appendingPathComponent(copy.id.uuidString+".json")
+                    do{try StudioDisk.save(copy,to:url);share=ExportSheet(item:url)}
+                    catch{status=error.localizedDescription}
+                }
                 Button("Slack или Miro"){mode="send"}.disabled(pad.bodyText.isEmpty)
             } label:{Image(systemName:"ellipsis.circle").frame(width:38,height:40)}.accessibilityLabel("Бумага, ИИ и обмен")
         }
@@ -220,16 +228,16 @@ struct PadEditor: View {
     }
     private var sheet:some View {
         ZStack {
-            Image(uiImage:PagePrint.image(backgroundPage)).resizable()
+            PadBackground(page:backgroundPage).equatable().allowsHitTesting(false)
             ForEach(current.layers.indices,id:\.self){i in
                 if i == layer {
                     DrawingCanvas(document:doc,brush:brush,color:tint,width:pad.thickness)
                         .opacity(current.layers[i].visible ? 1:0).allowsHitTesting(current.layers[i].visible)
-                } else if current.layers[i].visible,let img=PagePrint.ink(current.layers[i].ink) {
-                    Image(uiImage:img).resizable().allowsHitTesting(false)
+                } else if current.layers[i].visible {
+                    PadInk(data:current.layers[i].ink).equatable().allowsHitTesting(false)
                 }
             }
-        }.clipped().shadow(color:.black.opacity(0.09),radius:5,y:2)
+        }.clipped().background(Color.white.shadow(color:.black.opacity(0.09),radius:5,y:2))
     }
     private var backgroundPage:PadPage {var p=current;p.layers=[];return p}
     private var pagesMenu:some View {
@@ -319,5 +327,20 @@ struct PadEditor: View {
     private func append(_ v:String){
         let joined=current.text.isEmpty ? v : current.text+"\n"+v
         pad.pages[index].text=joined;pad.pages[index].showText=true
+    }
+}
+
+private struct PadBackground:View,Equatable {
+    let page:PadPage
+    static func ==(a:Self,b:Self)->Bool {
+        let x=a.page,y=b.page
+        return x.style==y.style && x.text==y.text && x.picture==y.picture && x.showText==y.showText && x.showPicture==y.showPicture
+    }
+    var body:some View {Image(uiImage:PagePrint.image(page)).resizable()}
+}
+private struct PadInk:View,Equatable {
+    let data:Data
+    var body:some View {
+        if let img=PagePrint.ink(data) {Image(uiImage:img).resizable()}
     }
 }

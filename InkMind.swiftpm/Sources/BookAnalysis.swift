@@ -3,6 +3,7 @@ import SwiftUI
 struct BookAnalysis: View {
     let source: ReadingMaterial
     var keep: ((String)->Void)? = nil
+    var initialJob = "Выжимка"
     @State private var job = "Выжимка"
     @State private var send = false
     @State private var question = ""
@@ -101,6 +102,7 @@ struct BookAnalysis: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("Готово") { stop(); dismiss() } }
         }.printed(on:paper)
+            .onAppear{if job=="Выжимка"{job=initialJob}}
             .onChange(of:useQuotes) { _,_ in answer = ""; problem = nil }
             .sheet(isPresented:$send){TeamSend(text:answer)}
             .onChange(of:job) { _,v in detailed=v=="Анализ"; answer = ""; problem = nil }

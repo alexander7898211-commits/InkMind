@@ -440,7 +440,7 @@ struct Reader: View {
                             }
                     }
                     Button { turns.turn(1) } label: { symbol("chevron.right") }
-                        .disabled(index + 1 >= book.count && leaf >= leafCount).accessibilityLabel("Вперёд")
+                        .disabled(index + 1 >= book.count && leaf >= leafCount && extra(at:currentPage)==nil).accessibilityLabel("Вперёд")
                 }.font(.system(.footnote, design:.serif)).frame(height:40)
                 if portrait && !selecting {
                     if meter.map.count > 0 {

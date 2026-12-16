@@ -1,4 +1,5 @@
 import SwiftUI
+import EventKit
 import PencilKit
 
 private struct DayEntry: Identifiable, Codable {
@@ -75,6 +76,8 @@ struct CalendarPage: View {
     @ObservedObject private var activity = ReadingActivity.shared
     @AppStorage("paper") private var paper = Paper.paper
     @AppStorage("shade") private var shade = 0.0
+    @State private var meeting:PadFile?
+    @State private var events=false
     @State private var date = Date()
     @State private var editing: DayEntry?
     @State private var drawing: DayEntry?
@@ -104,6 +107,10 @@ struct CalendarPage: View {
                 .navigationTitle("Календарь")
                 .toolbar { Button("Сегодня") { date = Date() } }
         }.printed(on:paper,shade:shade)
+            .fullScreenCover(item:$meeting){pad in PadEditor(pad:pad)}
+            .sheet(isPresented:$events) { MeetingPicker(date:date,entries:entries.map(\.text)){entry in
+                journal.save(DayEntry(text:entry),day:key)
+            }}
             .sheet(item:$editing) { item in
                 EntryEditor(item:item, date:date) { journal.save($0,day:key) }
             }
@@ -189,6 +196,11 @@ struct CalendarPage: View {
                         .frame(width:42,height:42)
                 }.accessibilityLabel("Цветная метка дня")
             }
+            HStack {
+                Button{meeting=PadFile(title:"Дневник · "+date.formatted(date:.numeric,time:.omitted),pages:[PadPage(style:.planner,text:entries.map(\.text).joined(separator:"\n"))])}label:{Label("План дня",systemImage:"book.closed")}
+                Spacer()
+                Button{events=true}label:{Label("Встречи",systemImage:"person.2")}
+            }.font(.subheadline)
             if let day = activity.life.days[key], day.visited {
                 VStack(alignment:.leading,spacing:8) {
                     Label("Вы открывали InkMind",systemImage:"seal.fill")
@@ -242,6 +254,7 @@ struct CalendarPage: View {
 }
 
 private struct EntryEditor: View {
+    @State private var writing=false
     @State var item: DayEntry
     let date: Date
     let save: (DayEntry) -> Void
@@ -257,6 +270,7 @@ private struct EntryEditor: View {
                 Button("Сохранить") { save(item); dismiss() }.bold()
                     .disabled(item.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }
+            Button("Написать от руки"){writing=true}.sheet(isPresented:$writing){WriteText{ text in item.text += (item.text.isEmpty ? "":" ")+text}}
             Toggle("Задача с галочкой",isOn:$item.task)
             Picker("Цвет",selection:$item.color) {
                 ForEach(Pigment.allCases,id:\.self) { Text($0.rawValue).tag($0) }
@@ -264,5 +278,60 @@ private struct EntryEditor: View {
             TextEditor(text:$item.text).scrollContentBackground(.hidden).font(.system(.title3,design:.serif))
                 .background(paper.print.opacity(0.035)).accessibilityLabel("Запись на день")
         }.padding(24).printed(on:paper)
+    }
+}
+
+private struct MeetingPicker:View {
+    let date:Date
+    let entries:[String]
+    let add:(String)->Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var calendar=EKEventStore()
+    @State private var results=[String]()
+    @State private var status=""
+    @State private var pad:PadFile?
+    @State private var subject=""
+    @State private var analysis:ReadingMaterial?
+    var body:some View {
+        NavigationStack {
+            List {
+                Section("Подготовить встречу"){
+                    TextField("Тема",text:$subject)
+                    Button("Новый протокол"){create(subject)}.disabled(subject.isEmpty)
+                    Button("Подготовка с ИИ"){
+                        analysis=ReadingMaterial(title:"Встреча",text:([subject]+entries).joined(separator:"\n"))
+                    }.disabled(entries.isEmpty && subject.isEmpty)
+                }
+                if Bundle.main.object(forInfoDictionaryKey:"NSCalendarsFullAccessUsageDescription") != nil {
+                    Section("Календари iPad"){
+                        Button("Показать встречи выбранного дня"){load()}
+                        Text("По нажатию iPad запросит доступ к календарям. Выберите событие, чтобы создать протокол с названием и временем.").font(.footnote)
+                        if !status.isEmpty {Text(status)}
+                        ForEach(results.indices,id:\.self){i in Button(results[i]){create(results[i])}}
+                    }
+                }
+            }.navigationTitle("Встречи").toolbar{Button("Готово"){dismiss()}}
+                .fullScreenCover(item:$pad){item in PadEditor(pad:item)}
+                .sheet(item:$analysis){source in BookAnalysis(source:source,keep:{text in add(text);analysis=nil},initialJob:"Подготовка встречи")}
+        }
+    }
+    private func create(_ name:String) {
+        let title=date.formatted(date:.numeric,time:.omitted)+" · "+name
+        var item=PadFile(title:title,pages:[PadPage(style:.meeting,text:"\n"+name)])
+        item.tags="Встречи"
+        if PadStore.shared.save(item) {add(title);pad=item}
+    }
+    private func load(){
+        Task {
+            do {
+                guard try await calendar.requestFullAccessToEvents(),let span=Calendar.current.dateInterval(of:.day,for:date) else{status="Календарь недоступен.";return}
+                let predicate=calendar.predicateForEvents(withStart:span.start,end:span.end,calendars:nil)
+                results=calendar.events(matching:predicate).sorted{$0.startDate<$1.startDate}.map{ event in
+                    let time=event.isAllDay ? "День":event.startDate.formatted(date:.omitted,time:.shortened)
+                    return time+" · "+(event.title ?? "Встреча")
+                }
+                status=results.isEmpty ? "На этот день встреч нет.":""
+            }catch{status=error.localizedDescription}
+        }
     }
 }

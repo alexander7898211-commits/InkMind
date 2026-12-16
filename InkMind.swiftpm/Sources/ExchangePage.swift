@@ -23,6 +23,7 @@ struct ExchangePage:View {
                 if !status.isEmpty {Section {Text(status).textSelection(.enabled)}}
                 Section("Файлы и облачные диски"){
                     Button("Добавить книги и документы"){pick("books")}
+                    Button("Получить один блокнот · JSON"){pick("notebook")}
                     Text("В «Файлах» можно подключить iCloud Drive, Google Drive, OneDrive и Dropbox. Папки доступны, если это поддерживает выбранный сервис.").font(.footnote)
                 }
                 Section("Синхронизация блокнотов"){
@@ -70,6 +71,15 @@ struct ExchangePage:View {
                         guard let url=list.first else{return}
                         if operation=="folder"{sync(url,remember:true)}
                         else if operation=="restore"{restore(url)}
+                        else if operation=="notebook"{
+                            let access=url.startAccessingSecurityScopedResource()
+                            defer{if access{url.stopAccessingSecurityScopedResource()}}
+                            guard (try url.resourceValues(forKeys:[.fileSizeKey]).fileSize ?? 0)<96_000_000 else{throw BookError.tooLarge}
+                            var pad=try StudioDisk.load(PadFile.self,from:url)
+                            guard PadSync.valid(pad) else{throw BookError.invalid}
+                            pad.id=UUID();pad.source=nil;pad.anchor=nil;pad.section=nil
+                            status=PadStore.shared.save(pad) ? "Блокнот добавлен отдельной копией.":"Не удалось сохранить блокнот."
+                        }
                         else {Task{await library.add(list);status=library.error ?? "Импорт завершён. Откройте «Книги»."}}
                     }catch{status=error.localizedDescription}
                 }
@@ -98,6 +108,11 @@ struct ExchangePage:View {
         Task {
             defer {busy=false}
             do {
+                var places=[String:Double]()
+                for book in library.books {places[book.id.uuidString]=book.position}
+                let filePosition=root.appendingPathComponent("places.json")
+                try StudioDisk.save(places,to:filePosition)
+                defer{try? FileManager.default.removeItem(at:filePosition)}
                 try await Task.detached{try InkBackup.seal(root:root,into:file,code:key)}.value
                 export=ExportSheet(item:file);status="Копия подготовлена. Сохраните её через меню обмена.";code="";saved=false
             }catch{status=error.localizedDescription}
@@ -115,7 +130,15 @@ struct ExchangePage:View {
                     try InkBackup.unpack(file,into:stage,code:key)
                     return try StudioDisk.load([Book].self,from:stage.appendingPathComponent("library.json"))
                 }.value
+                let previous=Set(library.books.map(\.id))
                 let added=try library.restoreBooks(incoming,from:stage)
+                if let places=try? StudioDisk.load([String:Double].self,from:stage.appendingPathComponent("places.json")){
+                    for book in incoming where !previous.contains(book.id) {
+                        if let value=places[book.id.uuidString],value>=0 && value<Double(book.count){
+                            UserDefaults.standard.set(value,forKey:book.positionKey)
+                        }
+                    }
+                }
                 let dir=stage.appendingPathComponent("Notebooks")
                 if fm.fileExists(atPath:dir.path) {
                     let local=StudioDisk.folder("Notebooks")
@@ -129,7 +152,10 @@ struct ExchangePage:View {
                 for name in ["Cards","walls.json","Sketches","Calendar","words.json","activity.json"]{
                     let src=stage.appendingPathComponent(name),dest=StudioDisk.root.appendingPathComponent(name)
                     guard fm.fileExists(atPath:src.path) else{continue}
-                    if fm.fileExists(atPath:dest.path){
+                    if name=="activity.json",ReadingActivity.shared.life.total.seconds==0,ReadingActivity.shared.life.total.pages==0,
+                       var prior=try? StudioDisk.load(ReadingLife.self,from:src) {
+                        prior.visit(Date());try StudioDisk.save(prior,to:dest)
+                    }else if fm.fileExists(atPath:dest.path){
                         if (try? fm.contentsOfDirectory(atPath:dest.path).isEmpty)==true {
                             for child in try fm.contentsOfDirectory(at:src,includingPropertiesForKeys:nil){
                                 try fm.moveItem(at:child,to:dest.appendingPathComponent(child.lastPathComponent))

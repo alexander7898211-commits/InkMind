@@ -3,7 +3,7 @@ import CryptoKit
 
 enum InkBackup {
     enum Failure:Error,LocalizedError {
-        case invalid
+        case invalid, key, path, length, end, block, header
         var errorDescription:String? {"Код не подходит или копия повреждена."}
     }
     static func generate()->String {
@@ -11,7 +11,7 @@ enum InkBackup {
     }
     private static let piece=1024*1024
     private static func key(_ code:String)throws->SymmetricKey{
-        guard let data=Data(base64Encoded:code.trimmingCharacters(in:.whitespacesAndNewlines)),data.count==32 else{throw Failure.invalid}
+        guard let data=Data(base64Encoded:code.trimmingCharacters(in:.whitespacesAndNewlines)),data.count==32 else{throw Failure.key}
         return SymmetricKey(data:data)
     }
     private static func aad(_ order:Int)->Data { Data("InkMind.v1.\(order)".utf8) }
@@ -24,27 +24,27 @@ enum InkBackup {
         defer {try? stream.close()}
         var order=0
         func put(_ data:Data)throws{
-            guard let box=try AES.GCM.seal(data,using:k,authenticating:aad(order)).combined else{throw Failure.invalid}
+            let payload=data.isEmpty ? Data([0]):Data([1])+data
+            guard let box=try AES.GCM.seal(payload,using:k,authenticating:aad(order)).combined else{throw Failure.block}
             order+=1
             var length=UInt32(box.count).bigEndian
             try stream.write(contentsOf:withUnsafeBytes(of:&length){Data($0)})
             try stream.write(contentsOf:box)
         }
-        let base=root.standardizedFileURL.path+"/"
-        var fileError:Error?
-        guard let files=fm.enumerator(at:root,includingPropertiesForKeys:[.isRegularFileKey,.isSymbolicLinkKey],options:[.skipsHiddenFiles],errorHandler:{_,error in fileError=error;return false}) else {throw Failure.invalid}
-        for case let file as URL in files {
+        // Use relative names throughout. On macOS, the temporary directory
+        // can be returned with either the /var or the /private/var prefix.
+        for name in try fm.subpathsOfDirectory(atPath:root.path) {
+            let parts=name.components(separatedBy:"/")
+            if parts.contains(where:{$0.hasPrefix(".")}) {continue}
+            let file=root.appendingPathComponent(name)
             let resource=try file.resourceValues(forKeys:[.isRegularFileKey,.isSymbolicLinkKey])
             guard resource.isRegularFile==true,resource.isSymbolicLink != true else {continue}
-            guard file.path.hasPrefix(base) else {throw Failure.invalid}
-            let name=String(file.path.dropFirst(base.count))
             try put(Data(name.utf8))
             let input=try FileHandle(forReadingFrom:file)
             defer {try? input.close()}
             while let data=try input.read(upToCount:piece),!data.isEmpty {try put(data)}
             try put(Data())
         }
-        if let fileError {throw fileError}
         try put(Data());try stream.synchronize()
     }
     static func unpack(_ url:URL,into root:URL,code:String)throws{
@@ -55,11 +55,15 @@ enum InkBackup {
         defer {try? input.close()}
         var order=0
         func next()throws->Data{
-            guard let bytes=try input.read(upToCount:4),bytes.count==4 else {throw Failure.invalid}
+            guard let bytes=try input.read(upToCount:4),bytes.count==4 else {throw Failure.length}
             let size=bytes.reduce(0){$0*256+Int($1)}
-            guard size>=28,size<=piece+28,let data=try input.read(upToCount:size),data.count==size,
-                  let block=try? AES.GCM.open(AES.GCM.SealedBox(combined:data),using:k,authenticating:aad(order)) else {throw Failure.invalid}
-            order+=1;return block
+            guard size>=29,size<=piece+29,let data=try input.read(upToCount:size),data.count==size else{throw Failure.length}
+            let box=try AES.GCM.SealedBox(combined:data)
+            guard let block=try? AES.GCM.open(box,using:k,authenticating:aad(order)) else {throw Failure.block}
+            order+=1
+            if block==Data([0]) {return Data()}
+            guard block.first==1,block.count>1 else{throw Failure.block}
+            return Data(block.dropFirst())
         }
         let fm=FileManager.default
         var count=0
@@ -68,16 +72,16 @@ enum InkBackup {
             if header.isEmpty {break}
             count+=1
             guard count<100000,header.count<1024,let name=String(data:header,encoding:.utf8),
-                  !name.contains("\\"),!name.contains("\0"),name.components(separatedBy:"/").allSatisfy({!$0.isEmpty && !$0.hasPrefix(".")}) else {throw Failure.invalid}
-            let destination=root.appendingPathComponent(name).standardizedFileURL
-            guard destination.path.hasPrefix(root.standardizedFileURL.path+"/") else{throw Failure.invalid}
+                  !name.contains("\\"),!name.contains("\0"),name.components(separatedBy:"/").allSatisfy({!$0.isEmpty && !$0.hasPrefix(".")}) else {throw Failure.header}
+            let destination=name.components(separatedBy:"/").reduce(root){$0.appendingPathComponent($1)}
+            guard destination.pathComponents.starts(with:root.pathComponents) else{throw Failure.path}
             try fm.createDirectory(at:destination.deletingLastPathComponent(),withIntermediateDirectories:true)
             try Data().write(to:destination,options:[.withoutOverwriting,.completeFileProtection])
             let stream=try FileHandle(forWritingTo:destination)
             defer {try? stream.close()}
             while true {let data=try next();if data.isEmpty{break};try stream.write(contentsOf:data)}
         }
-        guard (try input.read(upToCount:1))?.isEmpty != false else{throw Failure.invalid}
+        guard (try input.read(upToCount:1))?.isEmpty != false else{throw Failure.end}
     }
 }
 

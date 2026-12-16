@@ -1,0 +1,9 @@
+{
+    "manifest_version": 3,
+    "name": "В InkMind",
+    "version": "1.0",
+    "description": "Сохранить выделенный текст или статью для чтения в InkMind.",
+    "permissions": ["activeTab", "scripting"],
+    "action": {"default_title":"Сохранить статью для InkMind"},
+    "background": {"service_worker": "save.js"}
+}
