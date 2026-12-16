@@ -1,4 +1,5 @@
-param([switch]$Tests)
+param([switch]$Tests,[switch]$Versioned)
+$output=if ($Versioned) {'dist/0.5.0/InkMind-Windows'} else {'dist/InkMind-Windows'}
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 $deps = @(
@@ -11,7 +12,7 @@ $deps = @(
     'system.runtime.compilerservices.unsafe|system.runtime.compilerservices.unsafe|6.1.0|372AAAA51707BA6CD2C69B2044382E0F9486C1D50D1C16E8D0E39DCCB4C8CC25'
     'system.numerics.vectors|system.numerics.vectors|4.6.0|7CA4B7B964361E647AF6F3610C7A8F2D834EB77AA98E25903976431EF444D475'
 )
-New-Item -ItemType Directory -Force -Path .check/qrpc, build/desktop, dist/InkMind-Windows/lib | Out-Null
+New-Item -ItemType Directory -Force -Path .check/qrpc, build/desktop, "$output/lib" | Out-Null
 foreach ($d in $deps) {
     $dir,$name,$ver,$checksum = $d.Split('|')
     $zip = ".check/qrpc/$dir.zip"
@@ -37,7 +38,7 @@ $refs+=@($libs | ForEach-Object { "/r:"+$_.FullName })
 $refs+="/r:System.Numerics.dll"
 
 $libs+=@(Get-Item .check/qrpc/package/lib/net40/QRCoder.dll)
-$libs | ForEach-Object {Copy-Item -LiteralPath $_.FullName -Destination dist/InkMind-Windows/lib}
+$libs | ForEach-Object {Copy-Item -LiteralPath $_.FullName -Destination "$output/lib"}
 # Use the existing InkMind application artwork as the Windows shell icon.
 Add-Type -AssemblyName System.Drawing
 $png=Join-Path $PWD 'Assets.xcassets/AppIcon.appiconset/InkMind.png'
@@ -47,10 +48,10 @@ $ico=[System.Drawing.Icon]::FromHandle($icon.GetHicon())
 $stream=[System.IO.File]::Create("$PWD\build\desktop\InkMind.ico")
 try { $ico.Save($stream) } finally { $stream.Dispose();$ico.Dispose();$icon.Dispose();$original.Dispose() }
 $iconArg="/resource:$png,InkMind.png"
-& "$net/csc.exe" /nologo /utf8output /optimize+ /target:winexe /platform:x64 @refs $iconArg /win32icon:build\desktop\InkMind.ico /out:dist\InkMind-Windows\InkMind.exe Desktop\*.cs
+& "$net/csc.exe" /nologo /utf8output /optimize+ /target:winexe /platform:x64 @refs $iconArg /win32icon:build\desktop\InkMind.ico "/out:$output\InkMind.exe" Desktop\*.cs
 if ($LASTEXITCODE -ne 0) { throw "Compile failed" }
-Copy-Item -LiteralPath Desktop/App.config -Destination dist/InkMind-Windows/InkMind.exe.config
-Copy-Item -LiteralPath Desktop/ThirdParty.txt, Desktop/Guide.txt -Destination dist/InkMind-Windows
+Copy-Item -LiteralPath Desktop/App.config -Destination "$output/InkMind.exe.config"
+Copy-Item -LiteralPath Desktop/ThirdParty.txt, Desktop/Guide.txt -Destination $output
 if ($Tests) {
     $libs | ForEach-Object {Copy-Item -LiteralPath $_.FullName -Destination build/desktop}
     foreach ($case in @('Home','Books','WindowsUI')) {
@@ -61,5 +62,5 @@ if ($Tests) {
         if ($LASTEXITCODE -ne 0) { throw "Test failed: $case" }
     }
 }
-Compress-Archive -Path dist/InkMind-Windows -DestinationPath dist/InkMind-Windows.zip -Force
-Get-FileHash dist/InkMind-Windows/InkMind.exe,dist/InkMind-Windows.zip
+Compress-Archive -Path $output -DestinationPath "$output.zip" -Force
+Get-FileHash "$output/InkMind.exe","$output.zip"

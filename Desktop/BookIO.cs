@@ -50,7 +50,7 @@ public sealed class PdfBook:IDisposable {
             using(var bitmap=await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8,BitmapAlphaMode.Premultiplied)){
                 var result=await engine.RecognizeAsync(bitmap);
                 return result.Lines.Where(l=>l.Words.Count>0).Select(l=>new Reflow.Line{
-                    Text=l.Text, X=l.Words.Min(w=>w.BoundingRect.X), End=l.Words.Max(w=>w.BoundingRect.X+w.BoundingRect.Width),
+                    Text=l.Text, PageHeight=bitmap.PixelHeight, X=l.Words.Min(w=>w.BoundingRect.X), End=l.Words.Max(w=>w.BoundingRect.X+w.BoundingRect.Width),
                     Y=l.Words.Average(w=>w.BoundingRect.Y), H=l.Words.Average(w=>w.BoundingRect.Height)
                 }).ToList();
             }

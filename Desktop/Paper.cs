@@ -169,7 +169,7 @@ public sealed class ConvertDialog:Sheet {
     readonly CancellationTokenSource stop=new CancellationTokenSource();
     readonly Item original;
     TextBox body,title;
-    CheckBox headers,hyphens,columns,lines;
+    CheckBox headers,hyphens,columns,lines,notes;
     Label state;
     Button save;
     CheckBox Check(string text,int x,int w,bool value){return Place(new CheckBox{Checked=value,Text=text,FlatStyle=FlatStyle.Flat,Font=FontOf("Segoe UI",14)},x,111,w,29);}
@@ -179,11 +179,13 @@ public sealed class ConvertDialog:Sheet {
         title=Field(Settings.Title(item),31,71,798);
         headers=Check("Убрать колонтитулы",31,178,true);hyphens=Check("Склеить переносы",220,178,true);
         columns=Check("Две колонки",403,125,false);lines=Check("Все строки",540,117,false);
-        lines.CheckedChanged+=(s,e)=>hyphens.Enabled=!lines.Checked;
+        notes=Place(new CheckBox{Checked=true,Text="Сноски в конец книги",FlatStyle=FlatStyle.Flat,Font=FontOf("Segoe UI",14)},31,143,199,26);
+        LabelAt("Сохранить примечания отдельно от основного текста",236,143,589,26,13,false,Muted);
+        lines.CheckedChanged+=(s,e)=>{hyphens.Enabled=!lines.Checked;notes.Enabled=!lines.Checked;};
         ButtonAt("Собрать заново",662,109,168,()=>{
             if(source!=null&&(!body.Modified||MessageBox.Show(this,"Заменить ручные правки новым текстом?","Предпросмотр",MessageBoxButtons.YesNo)==DialogResult.Yes))Render();
         },false,33);
-        body=Place(new TextBox{Multiline=true,MaxLength=10000000,AcceptsReturn=true,ScrollBars=ScrollBars.Vertical,BackColor=White,ForeColor=Ink,BorderStyle=BorderStyle.FixedSingle,Font=FontOf("Georgia",18),ReadOnly=true},31,154,799,H-307);
+        body=Place(new TextBox{Multiline=true,MaxLength=10000000,AcceptsReturn=true,ScrollBars=ScrollBars.Vertical,BackColor=White,ForeColor=Ink,BorderStyle=BorderStyle.FixedSingle,Font=FontOf("Georgia",18),ReadOnly=true},31,178,799,H-331);
         state=LabelAt("Читаю PDF…",31,H-145,798,51,14,false,Muted);
         LabelAt("Можно исправить текст вручную. После смены настроек нажмите «Собрать заново». Иллюстрации и сложные таблицы остаются в PDF.",31,H-94,550,72,13,false,Muted);
         save=ButtonAt("Сохранить EPUB",638,H-75,192,()=>{
@@ -200,8 +202,8 @@ public sealed class ConvertDialog:Sheet {
         FormClosed+=(s,e)=>stop.Cancel();Shown+=LoadPreview;
     }
     void Render(){
-        body.ReadOnly=false;body.Text=Reflow.Flow(source,headers.Checked,hyphens.Checked,columns.Checked,lines.Checked);body.Modified=false;
-        state.Text="Страниц — "+source.Pages.Count+". Распознавание Windows — "+source.Scans+". Без текста — "+source.Empty+". Проверьте абзацы, переносы и порядок колонок.";
+        body.ReadOnly=false;body.Text=Reflow.Flow(source,headers.Checked,hyphens.Checked,columns.Checked,lines.Checked,notes.Checked);body.Modified=false;
+        state.Text="Страниц — "+source.Pages.Count+". Распознавание Windows — "+source.Scans+". Без текста — "+source.Empty+".\r\nУбрано колонтитулов и номеров — "+source.Removed+". Склеено переносов — "+source.Joined+". Вынесено сносок — "+source.Notes+".";
         save.Enabled=body.TextLength>0;
     }
     async void LoadPreview(object sender,EventArgs e){
