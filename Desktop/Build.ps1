@@ -1,9 +1,8 @@
-param([switch]$Tests,[switch]$Versioned)
-$output=if ($Versioned) {'dist/0.5.0/InkMind-Windows'} else {'dist/InkMind-Windows'}
+param([switch]$Tests,[switch]$Versioned,[switch]$DiscoveryTest)
+$output=if ($Versioned) {'dist/0.5.1/InkMind-Windows'} else {'dist/InkMind-Windows'}
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 $deps = @(
-    'package|qrcoder|1.9.0|555F647CF2CC5EE79D1AE9823EA559CB51E7AF6B8F2AA5FAF66CB15F55FD59E4'
     'pdfpig|pdfpig|0.1.16|D67171846EA8C28F50359137065FEC4514266D7A32B23EAE6C5F2EBED8FFCFC4'
     'sdk|microsoft.windows.sdk.contracts|10.0.19041.1|7DC674587605F02B0B22266071834DD6E23EFAEED0D615C2A7F1C2601C18698D'
     'microsoft.bcl.hashcode|microsoft.bcl.hashcode|6.0.0|F3B9B2BAB0BF8CC717D5FDF6D7AEE3EC54E36D9E85BD41347ACAE161319CBD6B'
@@ -16,7 +15,6 @@ New-Item -ItemType Directory -Force -Path .check/qrpc, build/desktop, "$output/l
 foreach ($d in $deps) {
     $dir,$name,$ver,$checksum = $d.Split('|')
     $zip = ".check/qrpc/$dir.zip"
-    if ($dir -eq 'package') { $zip = ".check/qrpc/qrcoder.zip" }
     if (!(Test-Path -LiteralPath $zip)) {
         Invoke-WebRequest -Uri "https://api.nuget.org/v3-flatcontainer/$name/$ver/$name.$ver.nupkg" -OutFile $zip
     }
@@ -27,17 +25,16 @@ foreach ($d in $deps) {
 }
 $net="$env:WINDIR/Microsoft.NET/Framework64/v4.0.30319"
 $win="$env:WINDIR/System32/WinMetadata"
-$refs=@("/r:$net/System.Runtime.dll","/r:$net/System.Runtime.InteropServices.WindowsRuntime.dll","/r:$net/System.Runtime.WindowsRuntime.dll","/r:$PWD\.check\qrpc\sdk\ref\netstandard2.0\Windows.WinMD", "/r:System.Xml.Linq.dll","/r:System.IO.Compression.dll","/r:System.IO.Compression.FileSystem.dll","/r:System.Security.dll","/r:System.Web.Extensions.dll","/r:System.Windows.Forms.dll","/r:System.Drawing.dll","/r:$PWD\.check\qrpc\package\lib\net40\QRCoder.dll")
+$refs=@("/r:$net/System.Runtime.dll","/r:$net/System.Runtime.InteropServices.WindowsRuntime.dll","/r:$net/System.Runtime.WindowsRuntime.dll","/r:$PWD\.check\qrpc\sdk\ref\netstandard2.0\Windows.WinMD", "/r:System.Xml.Linq.dll","/r:System.IO.Compression.dll","/r:System.IO.Compression.FileSystem.dll","/r:System.Security.dll","/r:System.Web.Extensions.dll","/r:System.Windows.Forms.dll","/r:System.Drawing.dll","/r:Microsoft.CSharp.dll")
 $refs+=@(Get-ChildItem .check/qrpc/sdk/ref/netstandard2.0 -Filter *Foundation* | ForEach-Object { "/r:"+$_.FullName })
 $libs=@(Get-ChildItem .check/qrpc/pdfpig/lib/net471/*.dll)
-foreach ($entry in $deps[3..7]) {
+foreach ($entry in $deps[2..6]) {
     $dir=$entry.Split('|')[0]
     $libs+=@(Get-ChildItem ".check/qrpc/$dir/lib/net462/*.dll")
 }
 $refs+=@($libs | ForEach-Object { "/r:"+$_.FullName })
 $refs+="/r:System.Numerics.dll"
 
-$libs+=@(Get-Item .check/qrpc/package/lib/net40/QRCoder.dll)
 $libs | ForEach-Object {Copy-Item -LiteralPath $_.FullName -Destination "$output/lib"}
 # Use the existing InkMind application artwork as the Windows shell icon.
 Add-Type -AssemblyName System.Drawing
@@ -61,6 +58,12 @@ if ($Tests) {
         & ".\build\desktop\$main.exe"
         if ($LASTEXITCODE -ne 0) { throw "Test failed: $case" }
     }
+}
+if ($DiscoveryTest) {
+    & "$net/csc.exe" /nologo /utf8output /platform:x64 @refs /out:build\desktop\DiscoveryTest.exe Desktop\Core.cs Desktop\Link.cs Desktop\Bonjour.cs Tests\Discovery.cs
+    if ($LASTEXITCODE -ne 0) { throw "Compile failed: Discovery" }
+    & ".\build\desktop\DiscoveryTest.exe"
+    if ($LASTEXITCODE -ne 0) { throw "Test failed: Discovery" }
 }
 Compress-Archive -Path $output -DestinationPath "$output.zip" -Force
 Get-FileHash "$output/InkMind.exe","$output.zip"

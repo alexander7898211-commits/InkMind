@@ -61,6 +61,9 @@ class WindowsUI {
             }
             using(var dialog=new Prefs(lib)){Shot(dialog,"prefs");}
             using(var server=new HomeServer(lib))using(var dialog=new PairDialog(lib,server)){Shot(dialog,"pair");}
+            var approval=new Approval("236981","192.168.10.11");
+            using(var dialog=new AccessDialog(lib,approval)){Shot(dialog,"approve");}
+            if(approval.Active)throw new Exception("Stale approval");
             var paper=lib.Add(Path.GetFullPath("build/fixtures/Paper.pdf"));
             using(var convert=new ConvertDialog(lib,paper)){
                 var field=convert.GetType().GetField("source",BindingFlags.Instance|BindingFlags.NonPublic);

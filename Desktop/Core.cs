@@ -37,6 +37,7 @@ public sealed class Profile {
     }
 }
 public sealed class Preferences {
+    public string RememberNetwork="";
     public int Who;
     public bool Tiles=true;
     public int Order;

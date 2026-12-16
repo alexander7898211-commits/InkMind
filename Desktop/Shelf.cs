@@ -7,12 +7,41 @@ using System.Linq;
 using System.Collections.Generic;
 using System.Threading.Tasks;
 using System.Diagnostics;
+using System.Net.NetworkInformation;
 using System.Reflection;
 using System.Threading;
 
 namespace InkMind {
 public sealed class Shelf:Sheet {
     readonly HomeServer server;
+    readonly System.Windows.Forms.Timer rebinding=new System.Windows.Forms.Timer{Interval=1400};
+    void NetworkChanged(object sender,EventArgs args){
+        if(!IsHandleCreated||IsDisposed)return;
+        try{BeginInvoke(new Action(()=>{
+            if(!IsDisposed){rebinding.Stop();rebinding.Start();}
+        }));}catch(InvalidOperationException){}
+    }
+    void RestoreNetwork(){
+        rebinding.Stop();
+        if(!server.Running && string.IsNullOrEmpty(Settings.RememberNetwork))return;
+        try{
+            var addresses=Address.Local();
+            if(server.Running && addresses.Any(a=>a.IP.ToString()==server.AddressText&&a.Profile==server.Profile&&a.Profile!=""))return;
+            server.Stop();
+            var saved=addresses.FirstOrDefault(a=>a.Network!=""&&a.Network==Settings.RememberNetwork);
+            if(saved!=null)server.Start(saved);
+        }catch(Exception){server.Stop();}
+        Invalidate();
+    }
+    void Confirm(Approval request){
+        try{
+            BeginInvoke(new Action(()=>{
+                if(!request.Active||IsDisposed){request.Decide(false);return;}
+                if(WindowState==FormWindowState.Minimized)WindowState=FormWindowState.Normal;
+                using(var dialog=new AccessDialog(lib,request))dialog.ShowDialog(Form.ActiveForm??this);
+            }));
+        }catch(InvalidOperationException){request.Decide(false);}
+    }
     readonly Image emblem;
     readonly Dictionary<string,Bitmap> art=new Dictionary<string,Bitmap>();
     List<Item> books=new List<Item>(),visible=new List<Item>();
@@ -31,14 +60,16 @@ public sealed class Shelf:Sheet {
         StartPosition=FormStartPosition.CenterScreen;
         MinimumSize=new Size(994,644);
         Width=Math.Min(Width,Screen.PrimaryScreen.WorkingArea.Width-24);Height=Math.Min(Height,Screen.PrimaryScreen.WorkingArea.Height-20);
-        server=new HomeServer(lib);
+        server=new HomeServer(lib){OnRequest=Confirm};
+        rebinding.Tick+=(s,e)=>RestoreNetwork();
         using(var s=Assembly.GetExecutingAssembly().GetManifestResourceStream("InkMind.png"))
         using(var raw=Image.FromStream(s))emblem=new Bitmap(raw,94,94);
         lib.Changed+=FromNetwork;
         AllowDrop=true;
         DragEnter+=(s,e)=>{if(e.Data.GetDataPresent(DataFormats.FileDrop))e.Effect=DragDropEffects.Copy;};
         DragDrop+=(s,e)=>Add((string[])e.Data.GetData(DataFormats.FileDrop));
-        Shown+=(s,e)=>RefreshBooks();
+        Shown+=(s,e)=>{NetworkChange.NetworkAddressChanged+=NetworkChanged;RestoreNetwork();RefreshBooks();};
+        Disposed+=(s,e)=>{NetworkChange.NetworkAddressChanged-=NetworkChanged;rebinding.Dispose();};
         FormClosing+=(s,e)=>{lib.Changed-=FromNetwork;server.Dispose();try{lib.Save();}catch(Exception ex){Error(ex);}};
         FormClosed+=(s,e)=>{foreach(var cover in art.Values)cover.Dispose();emblem.Dispose();};
         ResizeEnd+=(s,e)=>ShowShelf();

@@ -118,52 +118,100 @@ public sealed class Prefs:Sheet {
         },true);
     }
 }
-public sealed class PairDialog:Sheet {
-    readonly HomeServer server;
-    PictureBox image;
-    ComboBox adapters;
-    Button toggle;
-    Label state;
-    void Display(){
-        if(image.Image!=null){var prior=image.Image;image.Image=null;prior.Dispose();}
-        if(server.Running)image.Image=server.Picture();
-        image.Visible=server.Running;adapters.Enabled=!server.Running;
-        state.Text=server.Running?"Обмен включён. Сканируйте код в InkMind на iPad.":"Обмен выключен. Выберите домашнюю сеть.";
-        toggle.Text=server.Running?"Остановить обмен":"Включить обмен";
-    }
-    public PairDialog(Library lib,HomeServer service):base(lib,"Подключить iPad",790,527){
-        AsDialog();server=service;
-        LabelAt("Семейная полка",30,19,600,52,30,true);
-        LabelAt("Оба устройства должны быть в одной домашней сети. Оставьте InkMind открытым на ПК на время обмена.",32,79,370,75,15,false,Muted);
-        adapters=Place(new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,BackColor=White,ForeColor=Ink},32,178,361,34);
-        foreach(var ip in Address.Local()){
-            adapters.Items.Add(ip);if(ip.IP.ToString()==Settings.Adapter)adapters.SelectedItem=ip;
-        }
-        if(adapters.SelectedIndex<0&&adapters.Items.Count>0)adapters.SelectedIndex=0;
-        state=LabelAt("",32,218,360,56,15);
-        toggle=ButtonAt("",32,287,195,()=>{
-            if(server.Running)server.Stop();
-            else{
-                var a=adapters.SelectedItem as Address;
-                if(a==null)throw new InvalidOperationException("Подключите компьютер к домашней Wi-Fi или Ethernet-сети.");
-                server.Start(a.IP);Settings.Adapter=a.IP.ToString();lib.Save();
-            }
-            Display();
-        },true);
-        ButtonAt("Сбросить код",237,287,156,()=>{
-            if(MessageBox.Show(this,"Отключить все iPad? Для новой связи нужно будет отсканировать новый код.","Сброс кода",MessageBoxButtons.YesNo)==DialogResult.Yes){server.Rotate();Display();}
-        });
-        LabelAt("В приложении на iPad откройте «Обмен» → «Общая библиотека на ПК». Разрешите локальную сеть, затем нажмите «Синхронизировать».",32,339,363,106,14,false,Muted);
-        LabelAt("После включения обмена здесь появится QR-код.",448,176,279,105,19,true,Muted);
-        image=Place(new PictureBox{BackColor=Color.White,SizeMode=PictureBoxSizeMode.Zoom},438,81,314,314);
-        LabelAt("Код открывает доступ ко всем книгам. Держите его в секрете.",439,401,315,47,13,false,Muted);
-        ButtonAt("Копировать код",32,463,175,()=>{if(server.Running){Clipboard.SetText(server.QR);state.Text="Скопировано. Удалите код из буфера после ввода."; }});
-        ButtonAt("Готово",618,463,133,Close,true);
-        FormClosed+=(s,e)=>{if(image.Image!=null)image.Image.Dispose();};
-        Display();
+public sealed class AccessDialog:Sheet {
+    public AccessDialog(Library lib,Approval request):base(lib,"InkMind   ·   Новый iPad",474,326){
+        AsDialog();
+        LabelAt("Разрешить доступ к полке?",28,16,430,45,26,true);
+        LabelAt("Сравните число на этом экране и на iPad.",30,65,412,25,15,false,Muted);
+        var digits=LabelAt(string.Join(" ",request.Digits.ToCharArray()),30,106,414,66,34,false,Accent);
+        digits.TextAlign=ContentAlignment.MiddleCenter;
+        digits.Font=FontOf("Consolas",35,true);digits.BackColor=Side;
+        LabelAt("Устройство "+request.Peer+" сможет скачивать все книги и добавлять свои. Если вы не подключали iPad или цифры отличаются, отклоните запрос.",30,179,414,77,14,false,Muted);
+        var reject=ButtonAt("Отклонить",30,263,150,()=>{request.Decide(false);Close();});
+        ButtonAt("Цифры совпали · Разрешить",192,263,252,()=>{request.Decide(true);Close();},true);
+        ActiveControl=reject;CancelButton=reject;
+        var clock=new System.Windows.Forms.Timer{Interval=250};
+        clock.Tick+=(s,e)=>{if(!request.Active)Close();};
+        Shown+=(s,e)=>clock.Start();
+        FormClosing+=(s,e)=>request.Decide(false);
+        Disposed+=(s,e)=>{clock.Dispose();request.Decide(false);};
     }
 }
-
+public sealed class PairDialog:Sheet {
+    readonly HomeServer server;
+    ComboBox adapters;
+    CheckBox remember;
+    Button toggle;
+    Label state,details;
+    Address Selected {get{return adapters.SelectedItem as Address;}}
+    void Changed(){
+        bool trusted=Selected!=null&&Selected.Network!="";
+        remember.Enabled=trusted&&!server.Running;
+        remember.Checked=trusted && (!server.Running||Settings.RememberNetwork==Selected.Network);
+        remember.Text=trusted?"Включать обмен при запуске InkMind в этой частной сети":"Автозапуск доступен только в частной сети Windows";
+    }
+    void Display(){
+        adapters.Enabled=!server.Running;
+        toggle.Enabled=server.Running||Selected!=null;
+        state.Text=server.Running?"Обмен включён   ·   "+server.ServiceName+"   ·   "+server.AddressText:"Обмен выключен";
+        details.Text=server.Running?server.Status
+            :Selected==null?"Подключитесь к домашней сети и откройте это окно снова."
+            :Selected.Network==""?"Если это ваш домашний роутер, для автозапуска выберите в свойствах сети Windows профиль «Частная сеть»."
+            :"Включайте обмен только в своей домашней сети.";
+        toggle.Text=server.Running?"Остановить обмен":"Включить обмен";
+    }
+    void RefreshAddresses(){
+        adapters.Items.Clear();
+        var addresses=Address.Local();
+        foreach(var a in addresses)adapters.Items.Add(a);
+        adapters.SelectedItem=addresses.FirstOrDefault(a=>a.IP.ToString()==server.AddressText)
+            ??addresses.FirstOrDefault(a=>a.Network!=""&&a.Network==Settings.RememberNetwork)
+            ??addresses.FirstOrDefault(a=>a.IP.ToString()==Settings.Adapter)
+            ??addresses.FirstOrDefault();
+        Changed();Display();
+    }
+    public PairDialog(Library lib,HomeServer service):base(lib,"Подключить iPad",564,497){
+        AsDialog();server=service;
+        LabelAt("Семейная полка",30,16,500,49,30,true);
+        LabelAt("Подключите iPad и ПК к одному роутеру. Компьютер может быть подключён по кабелю. Оставьте InkMind открытым.",32,70,502,54,15,false,Muted);
+        adapters=Place(new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,FlatStyle=FlatStyle.Flat,BackColor=White,ForeColor=Ink},32,140,500,32);
+        remember=Place(new CheckBox{ForeColor=Ink,Font=FontOf("Segoe UI",14)},32,176,500,30);
+        adapters.SelectedIndexChanged+=(s,e)=>{Changed();Display();};
+        state=LabelAt("",32,218,500,30,19,true,Accent);
+        details=LabelAt("",32,249,500,40,14,false,Muted);
+        toggle=ButtonAt("",32,301,228,()=>{
+            if(server.Running){server.Stop();Settings.RememberNetwork="";}
+            else{
+                var a=Selected;
+                if(a==null)return;
+                var current=Address.Local().FirstOrDefault(n=>n.IP.Equals(a.IP)&&n.Index==a.Index&&n.Profile==a.Profile);
+                if(current==null){RefreshAddresses();throw new InvalidOperationException("Сеть изменилась. Выберите её ещё раз.");}
+                server.Start(current);Settings.Adapter=current.IP.ToString();
+                Settings.RememberNetwork=remember.Checked?current.Network:"";
+            }
+            Changed();Display();lib.Save();
+        },true);
+        ButtonAt("Сбросить доступ",272,301,171,()=>{
+            if(MessageBox.Show(this,"Отключить все iPad? Для новой связи нужно будет снова сравнить цифры.","Сброс доступа",MessageBoxButtons.YesNo,MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)==DialogResult.Yes){
+                server.Rotate();Settings.RememberNetwork="";RefreshAddresses();lib.Save();
+            }
+        });
+        LabelAt("На полке iPad нажмите «Синхронизировать». В первый раз сверьте цифры и подтвердите доступ на обоих устройствах. Личные заметки и прогресс чтения останутся у каждого свои.",32,355,500,77,15,false,Muted);
+        ButtonAt("Готово",400,437,132,Close,true);
+        RefreshAddresses();
+        Activated+=(s,e)=>{
+            var a=Selected;
+            if(!server.Running && (a==null||!Address.Local().Any(n=>n.IP.Equals(a.IP)&&n.Index==a.Index&&n.Profile==a.Profile)))RefreshAddresses();
+        };
+        var clock=new System.Windows.Forms.Timer{Interval=450};
+        clock.Tick+=(s,e)=>{
+            if(adapters.Enabled==server.Running || (server.Running && (Selected==null||Selected.IP.ToString()!=server.AddressText)))RefreshAddresses();
+            else Display();
+        };
+        Shown+=(s,e)=>clock.Start();
+        Disposed+=(s,e)=>clock.Dispose();
+    }
+}
 public sealed class ConvertDialog:Sheet {
     Reflow.Preview source;
     readonly CancellationTokenSource stop=new CancellationTokenSource();
