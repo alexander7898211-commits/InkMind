@@ -33,6 +33,7 @@ struct Reader: View {
     @AppStorage("margin") private var margin = 52.0
     @AppStorage("spread") private var spread = false
     @AppStorage("inkAnimation") private var animation = true
+    @AppStorage("eraserMode") private var eraseMode = EraseMode.whole
     @AppStorage("pigment") private var pigment = Pigment.graphite
     @State private var index: Int
     @State private var offset: Double
@@ -44,6 +45,8 @@ struct Reader: View {
     @State private var figure = ""
     @State private var footnote:String?
     @State private var jumpID = UUID()
+    @AppStorage("inferenceMode") private var aiMode = InferenceMode.automatic
+    @AppStorage("eInk") private var eInk = false
     @State private var selecting = false
     @State private var tool: MarkTool?
     @State private var editing: Annotation?
@@ -90,10 +93,11 @@ struct Reader: View {
     private var page: some View {
         let id = jumpID
         return PageSurface(book: book, index: index, initialOffset: offset, jumpID: id, style: style, spread: spread,
-            selecting: selecting, circle: circle, tool: tool, pigment: InkMode.active ? .graphite : pigment, pendingSticker: pendingSticker,
+            selecting: selecting && aiMode != .disabled, circle: circle, tool: tool, pigment: InkMode.active ? .graphite : pigment, pendingSticker: pendingSticker,
             choosingSticker:moving,strokeWidth:strokeWidth,onClip:{image in pick(nil);clip=BookClip(image:image)},intercept:intercept,
             marks: quiet ? [] : marks.items.filter { $0.section == index && $0.bookmark != true && (!hidden.contains($0.tool) || (moving && $0.tool == .sticker)) },
             onTransform:{ item in marks.save(item); if moving {chosenSticker=item} },
+            eraseMode: eraseMode, onTrim: { items in marks.trim(items) },
             onMark: { mark, erase in
                 warning = nil
                 if erase { marks.save(mark, delete: true) }
@@ -120,7 +124,7 @@ struct Reader: View {
             script: animation && !voiceOver, onSelection: { passage in
                 warning = nil
                 skip = false
-                answer.select(passage)
+                if InferenceMode.enabled { answer.select(passage) }
             }, onError: { warning = $0 }, onPlace: { page, count, value, range in
                 guard jumpID == id else { return }
                 leaf = page
@@ -143,7 +147,16 @@ struct Reader: View {
             .overlay {
                 if direction != 0 && !InkMode.active { PageTurn(direction: direction).id(animationID) }
             }
-            .overlay(alignment:.bottom) {if let footnote {footnotePanel(footnote)}}
+            .overlay(alignment: .bottom) {
+                if eInk, answer.passage != nil, answer.error == nil {
+                    TypewriterTab(text: answer.reply ?? "", animated: animation && !skip,
+                                  close: { answer.close() }).id(answer.requestID)
+                } else if let footnote { footnotePanel(footnote) }
+            }
+            .onChange(of: aiMode) { _, value in
+                if value == .disabled { answer.close(); selecting = false; followUp = false }
+                else if answer.pending { answer.retry() }
+            }
             .onChange(of:jumpID){_,_ in footnote=nil}
             .onChange(of:tool){_,_ in footnote=nil}
             .onChange(of:selecting){_,_ in footnote=nil}
@@ -245,7 +258,7 @@ struct Reader: View {
         .sheet(isPresented: $showNotes) { NotesView(notes: notes) }
         .sheet(isPresented: $showDictionary) { DictionaryView() }
         .sheet(isPresented: $showSettings) {
-            AISettings { if answer.error != nil { answer.retry() } }
+            AISettings { if InferenceMode.enabled && answer.error != nil { answer.retry() } }
         }
         .sheet(item: $editing) { mark in MarkEditor(mark: mark) { marks.save($0) } }
         .sheet(item: $navigation, onDismiss: { figure = "" }) { tab in
@@ -323,12 +336,14 @@ struct Reader: View {
                     answer.close();selecting=false
                     pick(tool == nil ? .pencil:nil)
                 } icon: { InkGlyph("pencil") }
-                railButton(answer.passage != nil ? "Вернуть текст":"Обводка для ИИ",active:selecting || answer.passage != nil) {
-                    pick(nil)
-                    if answer.passage != nil {answer.close();selecting=false}
-                    else {selecting.toggle()}
-                } icon: {
-                    if answer.passage == nil {QuillIcon()} else {InkGlyph("arrow.uturn.backward")}
+                if aiMode != .disabled {
+                    railButton(answer.passage != nil ? (eInk ? "Закрыть ответ" : "Вернуть текст"):"Обводка для ИИ",active:selecting || answer.passage != nil) {
+                        pick(nil)
+                        if answer.passage != nil {answer.close();selecting=false}
+                        else {selecting.toggle()}
+                    } icon: {
+                        if answer.passage == nil {QuillIcon()} else {InkGlyph("arrow.uturn.backward")}
+                    }
                 }
                 Hairline().frame(width:26).padding(.vertical,3)
                 railButton("Шрифт и свет",active:showAppearance) {
@@ -440,7 +455,8 @@ struct Reader: View {
         } else if let tool,sideTools {
             HStack(spacing:16) {
                 Button{marks.undo()}label:{symbol("arrow.uturn.backward")}.disabled(!marks.canUndo)
-                if !InkMode.active { Menu {
+                if tool == .erase { EraserPicker() }
+                else if !InkMode.active { Menu {
                     Picker("Цвет",selection:$pigment){ForEach(Pigment.allCases,id:\.self){Text($0.rawValue)}}
                 }label:{Circle().fill(Color(uiColor:pigment.color(paper == .night))).frame(width:24,height:24)} }
                 if tool.freehand || tool == .highlight || tool == .underline {

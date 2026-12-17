@@ -52,6 +52,7 @@ struct Annotation: Identifiable, Codable, Equatable {
     var bookmark: Bool?
     var date: Date?
     var strokeWidth: Double?
+    var cuts: [InkCut]?
     var stickerScale:Double?
     var stickerAngle:Double?
     var bookmarkTitle:String?
@@ -86,6 +87,17 @@ final class Marks: ObservableObject {
         guard writable else { error = "Не удалось открыть файл пометок."; return }
         var copy = items.filter { $0.id != mark.id }
         if !delete { copy.append(mark) }
+        commit(copy)
+    }
+
+    func trim(_ changes: [Annotation]) {
+        guard writable, !changes.isEmpty else { return }
+        var updates = [UUID: Annotation]()
+        for item in changes { updates[item.id] = item }
+        commit(items.map { updates[$0.id] ?? $0 })
+    }
+
+    private func commit(_ copy: [Annotation]) {
         guard copy != items else { return }
         if write(copy) {
             history.append(items)
@@ -199,6 +211,8 @@ final class Marginalia: UIView {
         let mark: Annotation
         let hit: UIBezierPath
         let color: UIColor
+        var transform: CGAffineTransform?
+        var masks = [CGPath]()
         var strips: [UIBezierPath] = []
         var picture: UIImage?
         var box: CGRect?
@@ -216,6 +230,22 @@ final class Marginalia: UIView {
     }
     var choosing = false {didSet {if oldValue != choosing {setNeedsDisplay()}}}
     private var drawings = [Shape]()
+    var liveCut: CGPath? { didSet { setNeedsDisplay() } }
+
+    func trimmed(by points: [CGPoint]) -> [Annotation] {
+        let area = InkCut.outline(points)
+        return drawings.compactMap { shape in
+            guard let transform = shape.transform else { return nil }
+            let stroke = shape.hit.cgPath.copy(strokingWithWidth: shape.hit.lineWidth,
+                                              lineCap: .round, lineJoin: .round, miterLimit: 2)
+            guard area.boundingBoxOfPath.intersects(stroke.boundingBoxOfPath),
+                  area.intersects(stroke) else { return nil }
+            var item = shape.mark
+            let cut = InkCut(screen: points, transform: transform)
+            item.cuts = (item.cuts ?? []) + [cut]
+            return item
+        }
+    }
     private var cache = [UUID: (Data, UIImage)]()
 
     func render(_ marks: [Annotation], boxes: [WordBox], night: Bool, pdfPoint: ((CGPoint) -> CGPoint)?) {
@@ -229,6 +259,21 @@ final class Marginalia: UIView {
             path.lineCapStyle = .round
             path.lineJoinStyle = .round
             var shape = Shape(mark: mark, hit: path, color: mark.pigment.color(night))
+            if mark.tool.freehand || mark.tool == .highlight || mark.tool == .underline {
+                if let pdfPoint {
+                    let p = pdfPoint(.zero)
+                    let x = pdfPoint(CGPoint(x: 1, y: 0))
+                    let y = pdfPoint(CGPoint(x: 0, y: 1))
+                    shape.transform = CGAffineTransform(a: x.x-p.x, b: x.y-p.y, c: y.x-p.x,
+                                                        d: y.y-p.y, tx: p.x, ty: p.y)
+                } else if let anchor, anchor.height > 0 {
+                    shape.transform = CGAffineTransform(a: anchor.height, b: 0, c: 0, d: anchor.height,
+                                                        tx: anchor.minX, ty: anchor.minY)
+                }
+                if let transform = shape.transform {
+                    shape.masks = (mark.cuts ?? []).map { $0.area(transform) }
+                }
+            }
             let points = mark.points.compactMap { p -> CGPoint? in
                 if let pdfPoint { return pdfPoint(p) }
                 guard let anchor else { return nil }
@@ -308,7 +353,9 @@ final class Marginalia: UIView {
             if let box = shape.box, points.contains(where: { box.insetBy(dx: -5, dy: -5).contains($0) }) { return shape.mark }
             let zone = shape.hit.cgPath.copy(strokingWithWidth: max(26, shape.hit.lineWidth), lineCap: .round,
                                              lineJoin: .round, miterLimit: 2)
-            if points.contains(where: { zone.contains($0) }) { return shape.mark }
+            if points.contains(where: { point in
+                zone.contains(point) && !shape.masks.contains(where: { $0.contains(point) })
+            }) { return shape.mark }
         }
         return nil
     }
@@ -335,11 +382,28 @@ final class Marginalia: UIView {
                 image.draw(in:target)
                 ctx.restoreGState()
             }
-            else if !item.strips.isEmpty { MarkerPaint.paint(item.strips, color: item.color) }
-            else {
-                let opacity: CGFloat = item.mark.tool == .pencil ? 0.7 : 1
-                item.color.withAlphaComponent(opacity).setStroke()
-                item.hit.stroke()
+            else if let context = UIGraphicsGetCurrentContext() {
+                let live = item.transform == nil ? nil : liveCut
+                let masked = live != nil || !item.masks.isEmpty
+                if masked {
+                    let gap = item.hit.lineWidth + 4
+                    context.saveGState()
+                    context.clip(to: item.hit.bounds.insetBy(dx: -gap, dy: -gap))
+                    context.beginTransparencyLayer(auxiliaryInfo: nil)
+                }
+                if !item.strips.isEmpty { MarkerPaint.paint(item.strips, color: item.color) }
+                else {
+                    let opacity: CGFloat = item.mark.tool == .pencil ? 0.7 : 1
+                    item.color.withAlphaComponent(opacity).setStroke()
+                    item.hit.stroke()
+                }
+                if masked {
+                    context.setBlendMode(.clear)
+                    for mask in item.masks { context.addPath(mask); context.fillPath() }
+                    if let live { context.addPath(live); context.fillPath() }
+                    context.endTransparencyLayer()
+                    context.restoreGState()
+                }
             }
         }
     }

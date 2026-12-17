@@ -1,7 +1,33 @@
 import Foundation
 import CryptoKit
+import CoreGraphics
 
 @MainActor func testInference() async throws {
+    var history = StrokeHistory<String>()
+    history.begin()
+    history.changing(from: "")
+    history.changing(from: "partial drawing")
+    history.begin()
+    history.changing(from: "A")
+    precondition(history.undo(current: "AB") == "A")
+    precondition(history.canRedo)
+    history.begin()
+    history.changing(from: "A")
+    precondition(history.redo(current: "AC") == nil)
+    precondition(history.undo(current: "AC") == "A")
+    precondition(history.undo(current: "A") == "")
+    precondition(history.redo(current: "") == "A")
+    precondition(history.redo(current: "A") == "AC")
+    let transform = CGAffineTransform(a: 0, b: -2, c: 2, d: 0, tx: 45, ty: 81)
+    let cut = InkCut(screen: [CGPoint(x: 50, y: 1), CGPoint(x: 50, y: 90)], transform: transform)
+    let restored = try JSONDecoder().decode(InkCut.self, from: JSONEncoder().encode(cut))
+    let zone = restored.area(transform)
+    precondition(zone.contains(CGPoint(x: 50, y: 45)) && !zone.contains(CGPoint(x: 80, y: 45)))
+    precondition(zone.intersects(InkCut.outline([CGPoint(x: 10, y: 45), CGPoint(x: 90, y: 45)], width: 3)))
+    precondition(InkCut.outline([.zero]).contains(.zero))
+    precondition(restored.area(.identity).contains(CGPoint(x: 18, y: 2.5)))
+    print("Drawing undo branch, gesture grouping, PDF and reflow mask tests passed")
+
     let suite = "InkMindTests." + UUID().uuidString
     let prefs = UserDefaults(suiteName: suite)!
     defer { prefs.removePersistentDomain(forName: suite) }
@@ -34,6 +60,8 @@ import CryptoKit
                 return "cloud"
             }, generate: { _, _ in localRuns += 1; return "device" })
     }
+    do { _ = try await run(.disabled); preconditionFailure() } catch LocalIssue.disabled {}
+    precondition(reads == 0 && sends.isEmpty && localRuns == 0)
     var answer = try await run(.local)
     precondition(answer.text == "device" && reads == 0 && sends.isEmpty)
     do { _ = try await run(.local, downloaded: false); preconditionFailure() } catch LocalIssue.missing {}

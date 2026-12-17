@@ -58,7 +58,10 @@ struct BookAnalysis: View {
                         }.pickerStyle(.menu).disabled(work != nil)
                         if job=="Спросить" {TextField("Вопрос",text:$question,axis:.vertical).textFieldStyle(.roundedBorder).disabled(work != nil)}
                     }
-                    if input.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
+                    if mode == .disabled {
+                        Text("ИИ отключён")
+                        Button("Настройки ИИ") { settings = true }
+                    } else if input.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty {
                         Text("Нет доступного текста для разбора. Сканам PDF нужен текстовый слой.")
                     } else {
                         if source.excerpt && !useQuotes { Text("Доступно начало главы до 48 000 знаков.").bold() }
@@ -93,7 +96,11 @@ struct BookAnalysis: View {
                     }
                     if !answer.isEmpty {
                         Hairline()
-                        Text(answer).font(.system(.title3,design:.serif)).lineSpacing(6).textSelection(.enabled)
+                        if InkMode.active {
+                            TypewriterTab(text: answer, animated: UserDefaults.standard.object(forKey: "inkAnimation") as? Bool != false)
+                        } else {
+                            Text(answer).font(.system(.title3,design:.serif)).lineSpacing(6).textSelection(.enabled)
+                        }
                         if let keep {Button("Вставить результат"){keep(answer)}}
                         else {Button("Сохранить в блокноты"){if PadStore.shared.save(PadFile(title:source.title,pages:[PadPage(text:answer)])){dismiss()}}}
                         Button("Slack или Miro"){send=true}
@@ -109,6 +116,7 @@ struct BookAnalysis: View {
             .onChange(of:useQuotes) { _,_ in answer = ""; problem = nil }
             .sheet(isPresented:$send){TeamSend(text:answer)}
             .onChange(of:job) { _,v in detailed=v=="Анализ"; answer = ""; problem = nil }
+            .onChange(of: mode) { _, _ in stop(); problem = nil }
             .onDisappear { stop() }
             .sheet(isPresented:$settings) { AISettings() }
     }

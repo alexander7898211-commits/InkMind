@@ -81,6 +81,8 @@ struct PageSurface: UIViewRepresentable {
     var intercept:(Int)->Bool
     let marks: [Annotation]
     var onTransform:(Annotation)->Void
+    let eraseMode: EraseMode
+    var onTrim: ([Annotation]) -> Void
     var onMark: (Annotation, Bool) -> Void
     var onGame: (DrawnBoard) -> Void
     var onFigure: (String) -> Void
@@ -328,6 +330,7 @@ final class ReadingSurface: UIView {
         leaves.forEach { addSubview($0) }
         [gutter, pdfView, message, marginalia, clearing, overlay, handles].forEach { addSubview($0) }
         overlay.completed = { [weak self] path in self?.select(path) }
+        overlay.onCut = { [weak self] area in self?.marginalia.liveCut = area }
         handles.marks=marginalia
         handles.isMultipleTouchEnabled=true
         handles.tapped={ [weak self] item in self?.config?.onMark(item,false) }
@@ -470,7 +473,11 @@ final class ReadingSurface: UIView {
                 canShow = section.length > 0
             } else { canShow = false }
         }
-        if config?.tool != next.tool { strokes.removeAll() }
+        if config?.tool != next.tool || changed { strokes.removeAll() }
+        else if config?.marks != next.marks {
+            let ids = Set(next.marks.map(\.id))
+            strokes.removeAll { !ids.contains($0.id) }
+        }
         if config?.animated != next.animated || config?.script != next.script { clearInk() }
         let redraw = config?.marks != next.marks || config?.passage?.id != next.passage?.id
         config = next
@@ -479,9 +486,10 @@ final class ReadingSurface: UIView {
         pageTap.isEnabled = overlay.isHidden
         overlay.marking = next.tool != nil
         let color = next.tool == nil ? next.circle.dye : next.pigment.color(!next.book.isPDF && next.style.paper == .night)
+        overlay.partial = next.tool == .erase && next.eraseMode == .partial
         overlay.setInk(color, tool:next.tool, thickness:next.strokeWidth)
         marginalia.choosing=next.choosingSticker
-        marginalia.isHidden = next.passage != nil
+        marginalia.isHidden = next.passage != nil && !InkMode.active
         if needsPages { setNeedsLayout() }
         else {
             // Restore the book's ranges before projecting its annotations again.
@@ -575,6 +583,10 @@ final class ReadingSurface: UIView {
 
     private func showInk() {
         guard let config, canShow else { return }
+        if InkMode.active {
+            if currentID != nil { clearInk() }
+            return
+        }
         guard let passage = config.passage else {
             if currentID != nil {
                 currentID = nil
@@ -603,7 +615,7 @@ final class ReadingSurface: UIView {
     }
 
     @objc private func repaint() {
-        guard let config, config.passage == nil else { return }
+        guard let config, config.passage == nil || InkMode.active else { return }
         let marks = config.marks
         var boxes: [WordBox] = []
         var converter: ((CGPoint) -> CGPoint)?
@@ -653,7 +665,9 @@ final class ReadingSurface: UIView {
                 return
             }
             if tool == .erase {
-                if let hit = marginalia.hit(path) { config.onMark(hit, true) }
+                if config.eraseMode == .partial {
+                    config.onTrim(marginalia.trimmed(by: path))
+                } else if let hit = marginalia.hit(path) { config.onMark(hit, true) }
                 return
             }
             if tool == .note, let hit = marginalia.hit(path), hit.tool == .note {
@@ -763,7 +777,10 @@ private final class InkOverlay: UIView {
     override func draw(_ rect: CGRect) {
         if let marker { MarkerPaint.paint(MarkerPaint.bands(points, thickness: thickness), color: marker) }
     }
+    var onCut: ((CGPath?) -> Void)?
+    var partial = false { didSet { if oldValue && !partial { onCut?(nil) } } }
     private func preview() {
+        if partial { onCut?(InkCut.outline(points)); return }
         if marker != nil { setNeedsDisplay() } else { ink.path = path.cgPath }
     }
     var marking = false { didSet { tap?.numberOfTapsRequired = marking ? 1 : 2 } }
@@ -819,6 +836,7 @@ private final class InkOverlay: UIView {
                 preview()
             }
         case .ended:
+            if partial { onCut?(nil) }
             ink.path = nil
             points.append(point)
             if canSnap && Date().timeIntervalSince(moved)>0.38 && UserDefaults.standard.object(forKey:"snapShapes") as? Bool != false {
@@ -827,6 +845,7 @@ private final class InkOverlay: UIView {
             points = []
             setNeedsDisplay()
         default:
+            if partial { onCut?(nil) }
             ink.path = nil
             points = []
             setNeedsDisplay()

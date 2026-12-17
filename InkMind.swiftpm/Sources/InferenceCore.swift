@@ -2,7 +2,9 @@ import Foundation
 import CryptoKit
 
 enum InferenceMode: String, CaseIterable {
-    case automatic = "Авто", local = "Локальный", cloud = "Облачный"
+    case automatic = "Авто", local = "Локальный", cloud = "Серверный", disabled = "Выкл."
+
+    static var enabled: Bool { selected != .disabled }
 
     static var selected: Self {
         Self(rawValue: UserDefaults.standard.string(forKey: "inferenceMode") ?? "") ?? .automatic
@@ -12,15 +14,17 @@ enum InferenceMode: String, CaseIterable {
         switch self {
         case .automatic: return "Сначала облако. Без сети, ключа или при недоступности сервиса ответит скачанная модель. При следующем запросе InkMind снова проверит облако."
         case .local: return "Ответы только на iPad. Текст и вопросы остаются на устройстве. Ключ и интернет для ответов не нужны."
+        case .disabled: return "ИИ отключён. Новых запросов не будет. Сохранённые ответы и модель останутся на iPad."
         case .cloud: return "Запрос получит выбранный сервис. Локальная модель не используется."
         }
     }
 }
 
 enum LocalIssue: LocalizedError {
-    case missing, space, damaged, download(Int), memory, inference, tooLong, interrupted
+    case disabled, missing, space, damaged, download(Int), memory, inference, tooLong, interrupted
     var errorDescription: String? {
         switch self {
+        case .disabled: return "ИИ отключён. Его можно включить в параметрах."
         case .missing: return "Скачайте модель в настройках ИИ для работы на iPad."
         case .space: return "Освободите на iPad около 1 ГБ для загрузки модели."
         case .damaged: return "Файл не прошёл проверку. Скачайте модель заново."
@@ -81,7 +85,9 @@ extension Inquiry {
             let language = question.components(separatedBy: " — ").last?.components(separatedBy: ".").first ?? "Русский"
             parts = ["Язык перевода — \(language). Переведи текст. Верни только перевод.", selection]
         } else if standalone {
-            parts = ["Дай краткое определение слова или выражения «\(selection)»."]
+            parts = ["Дай краткое определение слова «\(selection)»."]
+        } else if question == ReadingAction.explain.prompt && previous.isEmpty && !passage.context.isEmpty {
+            parts = [String(passage.context.suffix(750)), "\nЧто означает «\(selection)» в этом отрывке? Ответь кратко по тексту."]
         } else {
             if !passage.context.isEmpty { parts.append("Контекст: \(passage.context.suffix(750))") }
             parts.append("Текст: «\(selection)»")
@@ -115,6 +121,7 @@ enum InferenceRouter {
         generate: (Inquiry, LocalVariant) async throws -> String
     ) async throws -> InferenceReply {
         try Task.checkCancellation()
+        guard mode != .disabled else { throw LocalIssue.disabled }
         guard let query = candidates.first else { throw CloudError.response }
         if mode != .local && !(mode == .automatic && local != nil && offline) {
             do {

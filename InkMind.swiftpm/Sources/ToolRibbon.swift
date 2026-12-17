@@ -40,7 +40,8 @@ struct ToolRibbon: View {
                             }
                         }
                 }
-                if !InkMode.active { Menu {
+                if tool == .erase && !compact { EraserPicker().frame(maxWidth: 216) }
+                else if !InkMode.active && tool != .erase { Menu {
                     Picker("Цвет", selection: $pigment) {
                         ForEach(Pigment.allCases, id:\.self) { item in
                             Text(item.rawValue).tag(item)
@@ -50,7 +51,7 @@ struct ToolRibbon: View {
                     Circle().fill(Color(uiColor:pigment.color(paper == .night)))
                         .frame(width:22,height:22).frame(width:length,height:42)
                 }.accessibilityLabel("Цвет инструмента") }
-                if !compact {
+                if !compact && tool != .erase {
                     ZStack {
                         if floating == nil && warning == nil {
                             tag(tool).matchedGeometryEffect(id:"name", in:motion)
@@ -61,7 +62,9 @@ struct ToolRibbon: View {
                 Button("Готово", action:finish).font(.subheadline).padding(.horizontal,5)
             }.frame(maxWidth:.infinity,maxHeight:.infinity)
                 .overlay(alignment:.top) {
-                    if compact, floating == nil {
+                    if compact && tool == .erase {
+                        EraserPicker().background(paper.color).offset(y: -37)
+                    } else if compact, floating == nil {
                         Text(warning ?? tool.rawValue).font(.caption).padding(5).background(paper.color).offset(y:-24)
                     }
                 }

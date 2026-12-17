@@ -25,7 +25,7 @@ jobs:
           xcodebuild -version
           python3 tools/fixtures.py
           mkdir -p build
-          xcrun swiftc -Onone -g -j 4 -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/{Archive,TextImport,ReflowCore,EPubWriter,PDFExtraction,Selection,Cloud,InferenceCore,InkMask,ReadingCore,HandwritingCore,Milestones,IdeasCore,OfficeFiles,StudioCore,InkBackup,FamilyFiles}.swift Tests/CoreTests.swift Tests/ReflowTests.swift Tests/InferenceTests.swift -o build/core-tests
+          xcrun swiftc -Onone -g -j 4 -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/{Archive,TextImport,ReflowCore,EPubWriter,PDFExtraction,Selection,StrokeHistory,Cloud,InferenceCore,InkMask,ReadingCore,HandwritingCore,Milestones,IdeasCore,OfficeFiles,StudioCore,InkBackup,FamilyFiles}.swift Tests/CoreTests.swift Tests/ReflowTests.swift Tests/InferenceTests.swift -o build/core-tests
           /usr/bin/time -l build/core-tests
       - name: Prepare verified llama.cpp runtime
         run: bash tools/llama.sh
@@ -48,6 +48,8 @@ jobs:
           test -s "$app/Frameworks/llama.framework/llama"
           test -s "$app/llama-LICENSE.txt"
           test -s "$app/Qwen-LICENSE.txt"
+          test -s "$app/IBMPlexMono-Bold.ttf"
+          test -s "$app/IBMPlexMono-OFL.txt"
           test -z "$(find "$app" -iname '*.gguf' -print -quit)"
           otool -L "$app/InkMind" | grep -F '@rpath/llama.framework/llama'
           test -d "$app/MLKitDigitalInkRecognition_resource.bundle"

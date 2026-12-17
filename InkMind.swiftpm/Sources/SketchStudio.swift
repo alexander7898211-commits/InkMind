@@ -72,13 +72,16 @@ struct SketchStudio: View {
             navigation
             Hairline()
             tools
-            controls
-            if !InkMode.active {swatches}
+            if brush == .erase { EraserPicker() }
+            else {
+                controls
+                if !InkMode.active { swatches }
+            }
             DrawingCanvas(document:doc,brush:brush,color:UIColor(color).withAlphaComponent(strength),
                           width:width * (0.65 + 0.35 * strength))
                 .background(Color.white).clipShape(RoundedRectangle(cornerRadius:10))
                 .overlay(RoundedRectangle(cornerRadius:10).stroke(paper.print.opacity(0.23),lineWidth:0.6))
-            Text("Нажим меняет плотность и ширину штриха. Ластик убирает целый штрих.")
+            Text(brush == .erase ? "Выберите удаление целого штриха или стирание только под пальцем." : "Нажим меняет плотность и ширину штриха.")
                 .font(.footnote).foregroundStyle(.secondary)
         }.padding(.horizontal,18).padding(.vertical,12).printed(on:paper)
             .interactiveDismissDisabled()

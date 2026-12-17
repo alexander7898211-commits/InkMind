@@ -161,13 +161,28 @@ struct InferenceSettings: View {
             }.pickerStyle(.segmented)
         } header: { Text("Где отвечает ИИ") } footer: { Text(mode.description) }
 
+        if mode == .local || mode == .automatic || models.installed != nil || models.installing != nil || models.deleting {
+            modelSection
+        }
+        #else
+        Picker("Режим ИИ", selection: $mode) {
+            Text("Серверный").tag(InferenceMode.cloud)
+            Text("Выкл.").tag(InferenceMode.disabled)
+        }.pickerStyle(.segmented)
+        Text("Локальная модель доступна в версии InkMind для установки через IPA.")
+        #endif
+    }
+
+    private var modelSection: some View {
         Section {
             if models.deleting {
                 ProgressView("Удаление модели")
             } else if let model = models.installed {
                 Label(model.rawValue + " · " + model.size, systemImage: "checkmark.circle")
-                if testing { ProgressView("Проверяю на iPad…") }
-                else { Button("Проверить без облака") { check(model) } }
+                if mode != .disabled {
+                    if testing { ProgressView("Проверяю на iPad…") }
+                    else { Button("Проверить без облака") { check(model) } }
+                }
                 if !testReply.isEmpty { Text(testReply).font(.subheadline) }
                 Button("Удалить модель с iPad", role: .destructive) { confirming = true }
                     .disabled(testing)
@@ -206,9 +221,6 @@ struct InferenceSettings: View {
             do { models.install(choice, from: try result.get()) }
             catch { models.issue = error.localizedDescription }
         }
-        #else
-        Text("Локальная модель доступна в версии InkMind для установки через IPA.")
-        #endif
     }
 
     private func check(_ model: LocalVariant) {

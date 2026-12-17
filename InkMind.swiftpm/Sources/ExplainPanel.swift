@@ -57,7 +57,7 @@ final class AnswerSession: ObservableObject {
     }
 
     func fetch(_ notebook: Notebook) async {
-        guard let passage, pending, !Task.isCancelled else { return }
+        guard InferenceMode.enabled, let passage, pending, !Task.isCancelled else { return }
         let current = requestID
         let defaults = UserDefaults.standard
         let provider = Provider(rawValue: defaults.string(forKey: "provider") ?? "") ?? .router
@@ -141,41 +141,9 @@ struct AISettings: View {
                 InferenceSettings(mode: $mode)
                     .onChange(of: mode) { _, value in
                         error = nil
-                        if value != .local && model.isEmpty { load() }
+                        if value != .local && value != .disabled && model.isEmpty { load() }
                     }
-                Section {
-                    Picker("При обводке",selection:$lookupMode) {
-                        Text("Значение").tag(ReadingAction.meaning)
-                        Text("Перевод").tag(ReadingAction.translate)
-                        Text("По контексту").tag(ReadingAction.explain)
-                    }.pickerStyle(.segmented)
-                    Picker("Язык перевода",selection:$language) {
-                        ForEach(["Русский","Английский","Немецкий","Французский","Испанский","Итальянский","Китайский","Турецкий"],id:\.self) { Text($0) }
-                    }
-                } header: { Text("Слова и фразы") } footer: {
-                    Text("Для словаря и перевода используется только выделение. Для контекста и уточняющих вопросов добавляется предшествующий текст книги.")
-                }
-                if mode != .local { serviceSection }
-                Section {
-                    Toggle("Подробные ответы", isOn: $longAnswer)
-                    DyePicker(title: "Обводка для ИИ", selected: $circle)
-                    Toggle("Проявление чернил", isOn: $inkAnimation)
-                    if inkAnimation && voiceOver {
-                        Label("При включённом VoiceOver ответ показывается сразу обычным текстом.",
-                              systemImage: "speaker.wave.2")
-                            .font(.subheadline)
-                    } else if inkAnimation && reduceMotion {
-                        Label("На iPad включено «Уменьшение движения». Рукописный ответ появится сразу. Настройку можно изменить в разделе «Универсальный доступ» → «Движение».",
-                              systemImage: "info.circle")
-                            .font(.subheadline)
-                    }
-                    Button("Посмотреть образец") { showingPreview = true }
-                } header: {
-                    Text("Вид ответа")
-                } footer: {
-                    Text("Образец записан заранее и работает без интернета. Настройка анимации применяется сразу.")
-                }.listRowBackground(paper.print.opacity(0.048))
-                if mode != .local { cloudAccess }
+                if mode != .disabled { options }
                 if let error { Text(error).foregroundStyle(.red) }
             }
             .scrollContentBackground(.hidden)
@@ -190,12 +158,51 @@ struct AISettings: View {
             }
             .onAppear {
                 mode = InferenceMode.selected
+                #if SWIFT_PACKAGE
+                if mode != .disabled { mode = .cloud }
+                #endif
                 provider = chosen
                 allowFallback = rotate
                 longAnswer = detailed
                 load()
             }
         }.printed(on: paper, shade: shade)
+    }
+
+    @ViewBuilder private var options: some View {
+        Section {
+            Picker("При обводке",selection:$lookupMode) {
+                Text("Значение").tag(ReadingAction.meaning)
+                Text("Перевод").tag(ReadingAction.translate)
+                Text("По контексту").tag(ReadingAction.explain)
+            }.pickerStyle(.segmented)
+            Picker("Язык перевода",selection:$language) {
+                ForEach(["Русский","Английский","Немецкий","Французский","Испанский","Итальянский","Китайский","Турецкий"],id:\.self) { Text($0) }
+            }
+        } header: { Text("Слова и фразы") } footer: {
+            Text("Для словаря и перевода используется только выделение. Для контекста и уточняющих вопросов добавляется предшествующий текст книги.")
+        }
+        if mode != .local { serviceSection }
+        Section {
+            Toggle("Подробные ответы", isOn: $longAnswer)
+            DyePicker(title: "Обводка для ИИ", selected: $circle)
+            Toggle(InkMode.active ? "Печатать ответ по буквам" : "Проявление чернил", isOn: $inkAnimation)
+            if inkAnimation && voiceOver {
+                Label("При включённом VoiceOver ответ показывается сразу обычным текстом.",
+                      systemImage: "speaker.wave.2")
+                    .font(.subheadline)
+            } else if inkAnimation && reduceMotion {
+                Label("На iPad включено «Уменьшение движения». Рукописный ответ появится сразу. Настройку можно изменить в разделе «Универсальный доступ» → «Движение».",
+                      systemImage: "info.circle")
+                    .font(.subheadline)
+            }
+            Button("Посмотреть образец") { showingPreview = true }
+        } header: {
+            Text("Вид ответа")
+        } footer: {
+            Text("Образец записан заранее и работает без интернета. Настройка анимации применяется сразу.")
+        }.listRowBackground(paper.print.opacity(0.048))
+        if mode != .local { cloudAccess }
     }
 
     private var serviceSection: some View {
@@ -263,14 +270,14 @@ struct AISettings: View {
         model = provider.model
         error = nil
         hasKey = false
-        guard mode != .local else { model = ""; return }
+        guard mode != .local && mode != .disabled else { model = ""; return }
         available = Set(Provider.allCases.filter { (try? Vault.read($0)) != nil })
         do { hasKey = try Vault.read(provider) != nil }
         catch { self.error = error.localizedDescription }
     }
 
     private func save() {
-        if mode == .local { finish(); return }
+        if mode == .local || mode == .disabled { finish(); return }
         let name = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard provider.valid(name) else { error = CloudError.unknownModel.localizedDescription; return }
         let secret = token.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -289,6 +296,7 @@ struct AISettings: View {
     }
 
     private func finish() {
+        if mode == .disabled || mode == .cloud { ModelLifetime.shared.invalidate() }
         UserDefaults.standard.set(mode.rawValue, forKey: "inferenceMode")
         detailed = longAnswer
         dismiss()
@@ -305,11 +313,13 @@ private struct InkPreview: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                InkAnswer(prompt: "Что значит «астролябия»?",
-                          answer: "Астролябия — старинный прибор. С его помощью по высоте звёзд над горизонтом определяли время и широту места.")
-                    .id(replay)
-                    .padding(24)
-                    .frame(maxWidth: 530)
+                let sample = "Астролябия — старинный прибор. С его помощью по высоте звёзд над горизонтом определяли время и широту места."
+                if InkMode.active {
+                    TypewriterTab(text: sample, animated: true).id(replay).padding(.top, 24)
+                } else {
+                    InkAnswer(prompt: "Что значит «астролябия»?", answer: sample)
+                        .id(replay).padding(24).frame(maxWidth: 530)
+                }
             }
             .safeAreaInset(edge: .bottom) {
                 Button { replay = UUID() } label: {

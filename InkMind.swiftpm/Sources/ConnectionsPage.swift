@@ -70,7 +70,9 @@ struct ConnectionsPage: View {
                         comparison(chosen)
                         HStack(spacing:16) {
                             Button("Открыть в книге") { open(chosen) }
-                            Button("Разобрать цитату") { material = ReadingMaterial(title:"Цитата",text:chosen.text) }
+                            if InferenceMode.enabled {
+                                Button("Разобрать цитату") { material = ReadingMaterial(title:"Цитата",text:chosen.text) }
+                            }
                         }.buttonStyle(.bordered)
                         Hairline()
                         Text("В других книгах").font(.system(.title2,design:.serif))
@@ -87,9 +89,11 @@ struct ConnectionsPage: View {
                                 quotation(pair.quote)
                                 HStack(spacing:16) {
                                     Button("Открыть в книге") { open(pair.quote) }
-                                    Button("Сопоставить") {
-                                        material = ReadingMaterial(title:"Две цитаты",
-                                            text:"1. «\(chosen.text)»\n\n2. «\(pair.quote.text)»",comparison:true)
+                                    if InferenceMode.enabled {
+                                        Button("Сопоставить") {
+                                            material = ReadingMaterial(title:"Две цитаты",
+                                                text:"1. «\(chosen.text)»\n\n2. «\(pair.quote.text)»",comparison:true)
+                                        }
                                     }
                                 }.buttonStyle(.bordered)
                                 Hairline()
@@ -97,7 +101,7 @@ struct ConnectionsPage: View {
                         }
                     } else {
                         overview
-                        Text("Выберите цитату. InkMind подберёт в других книгах заметки с общими словами и темами. Поиск работает на iPad. ИИ получает только выбранные цитаты после подтверждения.")
+                        Text("Выберите цитату. InkMind подберёт в других книгах заметки с общими словами и темами. Поиск работает на iPad.")
                             .foregroundStyle(.secondary).font(.subheadline)
                         TextField("Поиск по тексту или названию книги",text:$search).textFieldStyle(.roundedBorder)
                         if quotes.isEmpty {
@@ -216,8 +220,10 @@ struct ConnectionsPage: View {
                 Text(match.caption).font(.subheadline.bold()).multilineTextAlignment(.center)
                 HStack {
                     Button("Центр на второй книге"){select(match.quote)}
-                    Button("Сопоставить с ИИ"){
-                        material=ReadingMaterial(title:"Две цитаты",text:"1. «\(ref.text)»\n\n2. «\(match.quote.text)»",comparison:true)
+                    if InferenceMode.enabled {
+                        Button("Сопоставить с ИИ"){
+                            material=ReadingMaterial(title:"Две цитаты",text:"1. «\(ref.text)»\n\n2. «\(match.quote.text)»",comparison:true)
+                        }
                     }
                 }.buttonStyle(.bordered).font(.subheadline)
                 DisclosureGroup("Показать обе цитаты полностью") {quotation(ref);quotation(match.quote)}

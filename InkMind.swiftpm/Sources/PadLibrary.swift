@@ -199,7 +199,7 @@ private extension Brush {
         case .watercolor: return "Накладывайте мазки для смешивания оттенков."
         case .crayon: return "Плотный зернистый штрих для закрашивания."
         case .lasso: return "Обведите штрихи, затем перетащите их."
-        case .erase: return "Коснитесь штриха, чтобы стереть его целиком."
+        case .erase: return "Стирайте целый штрих или только под пальцем."
         }
     }
 }
@@ -308,6 +308,7 @@ struct PadEditor: View {
         VStack(spacing:5) {
             top
             Hairline()
+            if brush == .erase { EraserPicker().padding(.vertical, 4) }
             HStack(spacing:0){
                 if !leftHand {rail}
                 GeometryReader { geo in
@@ -367,8 +368,10 @@ struct PadEditor: View {
             }.accessibilityLabel("Рукопись в печатный текст")
             Menu {
                 Button("Распознать написанное на листе"){handwritten("typeInk")}
-                Button("ИИ · лист"){analyze([current.text,current.recognition].joined(separator:"\n"))}
-                Button("ИИ · весь блокнот"){analyze(pad.bodyText)}
+                if InferenceMode.enabled {
+                    Button("ИИ · лист"){analyze([current.text,current.recognition].joined(separator:"\n"))}
+                    Button("ИИ · весь блокнот"){analyze(pad.bodyText)}
+                }
                 Button("На стену"){capture();if WallStore.shared.put(WallObject(caption:pad.title,kind:"Лист"),image:PagePrint.image(current)){status="В кабинете"}}
                 Menu("Бумага"){ForEach(LeafStyle.allCases,id:\.self){item in Button(item.rawValue){pad.pages[index].style=item;later()}}}
                 Toggle("Выравнивать фигуры",isOn:$snap)
@@ -413,6 +416,7 @@ struct PadEditor: View {
         VStack(alignment:.leading,spacing:15){
             Text(brush.rawValue).font(.title2)
             Text(brush.usage).font(.subheadline)
+            if brush == .erase { EraserPicker() } else {
             Text("Толщина · \(pad.thickness.formatted())")
             Slider(value:$pad.thickness,in:1...12,step:0.5)
             Text("Насыщенность · \(Int(pad.opacity*100)) %")
@@ -424,6 +428,7 @@ struct PadEditor: View {
                 pad.color=Int(255*r)*65536+Int(255*g)*256+Int(255*b)
             }),supportsOpacity:false)
             Text("Для смешивания пройдитесь акварелью или полупрозрачным маркером поверх другого цвета.").font(.footnote)
+            }
             }
         }.padding(24).frame(width:312).onDisappear{later()}
     }

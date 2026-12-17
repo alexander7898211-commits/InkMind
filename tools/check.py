@@ -28,6 +28,8 @@ for source in sources:
     assert not node.has_error, source
 print("Parsed", len(sources), "Swift files")
 resources = Path("InkMind.swiftpm/Sources/Resources")
+assert hashlib.sha256((resources / "IBMPlexMono-Bold.ttf").read_bytes()).hexdigest() == "ac27abd6450a64dd94467580a02fe6235156d5b92f2926ebbc8e7489df64e0be"
+assert "SIL Open Font License" in (resources / "IBMPlexMono-OFL.txt").read_text(encoding="utf-8")
 font = (resources / "MarckScript-Regular.ttf").read_bytes()
 assert hashlib.sha256(font).hexdigest() == "504de8cc6f919163bc9afb67b9bc208d258230c5e8d00cb82ec52474f9fafc3b"
 assert "SIL Open Font License" in (resources / "OFL.txt").read_text(encoding="utf-8")

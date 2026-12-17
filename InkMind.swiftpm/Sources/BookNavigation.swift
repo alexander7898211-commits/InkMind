@@ -274,9 +274,11 @@ struct BookNavigation: View {
         if guide.limited { Text("Поиск ограничен первыми 10 МБ текста PDF.") }
         if query.isEmpty {
             if let current = currentChapter {
+                if InferenceMode.enabled {
                 Button { analyze(current) } label: { Label("Разбор текущей главы и цитат",systemImage:"text.magnifyingglass") }
                 Text("Кнопка справа от заголовка открывает выжимку или анализ. В разбор может попасть текст до конца выбранной главы.")
                     .font(.footnote).foregroundStyle(.secondary)
+                }
             }
             ForEach(Array(guide.contents.enumerated()), id: \.element.id) { n, place in
                 HStack {
@@ -291,9 +293,11 @@ struct BookNavigation: View {
                         else { Text("\(book.isPDF ? "стр." : "ч.") \(place.index + 1)").font(.caption).foregroundStyle(.secondary) }
                     }.padding(.vertical,9)
                     }.buttonStyle(.borderless)
+                    if InferenceMode.enabled {
                     Button { analyze(n) } label: {
                         Image(systemName:"text.magnifyingglass").frame(width:44,height:44)
                     }.buttonStyle(.borderless).accessibilityLabel("Разобрать с ИИ")
+                    }
                 }.listRowBackground(n == currentChapter ? paper.print.opacity(0.06) : Color.clear)
             }
         } else { links(results) }
@@ -363,7 +367,7 @@ struct BookNavigation: View {
                         }.disabled(!loaded).buttonStyle(.borderless)
                         Spacer()
                         Menu {
-                            if item.isQuotation {
+                            if item.isQuotation && InferenceMode.enabled {
                                 Button("Выжимка по цитате") { analysis = ReadingMaterial(title:"Цитата",text:item.quote) }
                             }
                             Button("Изменить") { editing = item }

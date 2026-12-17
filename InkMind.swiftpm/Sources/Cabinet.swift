@@ -232,8 +232,10 @@ private struct ThreadEditor:View {
                 ForEach(pair){item in Text(item.caption).lineLimit(5)}
                 Picker("Нить",selection:$link.category){ForEach(kinds.indices,id:\.self){Text(kinds[$0]).tag($0)}}
                 TextField("Что их связывает?",text:$link.note,axis:.vertical).lineLimit(3...9)
-                Button("Сопоставить с помощью ИИ"){
-                    analysis=ReadingMaterial(title:"Связь",text:pair.map{$0.caption}.joined(separator:"\n\n"),comparison:true)
+                if InferenceMode.enabled {
+                    Button("Сопоставить с помощью ИИ"){
+                        analysis=ReadingMaterial(title:"Связь",text:pair.map{$0.caption}.joined(separator:"\n\n"),comparison:true)
+                    }
                 }
                 if store.current.threads.contains(where:{$0.id==link.id}){
                     Button("Убрать нить",role:.destructive){store.update{$0.threads.removeAll{$0.id == link.id}};dismiss()}

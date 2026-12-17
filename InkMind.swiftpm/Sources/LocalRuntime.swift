@@ -122,13 +122,15 @@ actor LocalRuntime {
     func run(_ candidates: [Inquiry], mode: InferenceMode, cached: (String) -> String? = { _ in nil },
              onLocal: () -> Void = {}, preview: @escaping @MainActor (String) -> Void) async throws -> InferenceReply {
         defer { streaming = false }
+        guard InferenceMode.enabled else { throw LocalIssue.disabled }
         let model = LocalModels.shared.installed
         let automatic = mode == .automatic && model != nil
         let offline = automatic && ConnectionState.shared.offline
         let generation = ModelLifetime.shared.current
         return try await InferenceRouter.run(candidates, mode: mode, local: model, offline: offline, key: Vault.read,
             send: { query, token in
-                try await query.ask(token: token, timeout: automatic ? 12 : 40) { value in
+                guard InferenceMode.selected != .local && InferenceMode.enabled else { throw CancellationError() }
+                return try await query.ask(token: token, timeout: automatic ? 12 : 40) { value in
                     if !Task.isCancelled { preview(value) }
                 }
             }, generate: { query, model in

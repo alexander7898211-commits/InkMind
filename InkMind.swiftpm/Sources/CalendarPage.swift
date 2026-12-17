@@ -316,9 +316,11 @@ private struct MeetingPicker:View {
                 Section("Подготовить встречу"){
                     TextField("Тема",text:$subject)
                     Button("Новый протокол"){create(subject)}.disabled(subject.isEmpty)
-                    Button("Подготовка с ИИ"){
-                        analysis=ReadingMaterial(title:"Встреча",text:([subject]+entries).joined(separator:"\n"))
-                    }.disabled(entries.isEmpty && subject.isEmpty)
+                    if InferenceMode.enabled {
+                        Button("Подготовка с ИИ"){
+                            analysis=ReadingMaterial(title:"Встреча",text:([subject]+entries).joined(separator:"\n"))
+                        }.disabled(entries.isEmpty && subject.isEmpty)
+                    }
                 }
                 if Bundle.main.object(forInfoDictionaryKey:"NSCalendarsFullAccessUsageDescription") != nil {
                     Section("Календари iPad"){

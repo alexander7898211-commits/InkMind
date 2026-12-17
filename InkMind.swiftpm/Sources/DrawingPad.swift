@@ -2,6 +2,15 @@ import SwiftUI
 import PencilKit
 import Vision
 
+struct EraserPicker: View {
+    @AppStorage("eraserMode") private var mode = EraseMode.whole
+    var body: some View {
+        Picker("Ластик", selection: $mode) {
+            ForEach(EraseMode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }.pickerStyle(.segmented).frame(maxWidth: 284)
+    }
+}
+
 enum Brush: String, CaseIterable {
     case ink = "Ручка", pencil = "Карандаш", marker = "Маркер", erase = "Ластик"
     case fountain = "Перо", liner = "Линер", watercolor = "Акварель", crayon = "Мелок", wide = "Широкий маркер"
@@ -25,15 +34,13 @@ enum Brush: String, CaseIterable {
 }
 
 @MainActor final class DrawingDocument: NSObject, ObservableObject, PKCanvasViewDelegate {
-    let canvas = PKCanvasView()
-    private var undoStack = [PKDrawing]()
-    private var redoStack = [PKDrawing]()
+    private(set) var canvas = PKCanvasView()
+    private var history = StrokeHistory<PKDrawing>()
     @Published private(set) var version = 0
     private var current = PKDrawing()
-    private var prior: PKDrawing?
     var empty: Bool { current.strokes.isEmpty }
-    var canUndo: Bool { !undoStack.isEmpty }
-    var canRedo: Bool { !redoStack.isEmpty }
+    var canUndo: Bool { history.canUndo }
+    var canRedo: Bool { history.canRedo }
 
     private var canRefine = true
     private var initialCount = 0
@@ -42,6 +49,10 @@ enum Brush: String, CaseIterable {
     init(initial: Data? = nil) {
         super.init()
         if let initial, let drawing = try? PKDrawing(data: initial) { current = drawing }
+        prepareCanvas()
+    }
+
+    private func prepareCanvas() {
         canvas.overrideUserInterfaceStyle = .light
         canvas.drawing = current
         canvas.backgroundColor = .clear
@@ -50,8 +61,8 @@ enum Brush: String, CaseIterable {
         canvas.drawingPolicy = .anyInput
         canvas.delegate = self
         let observer = HoldObserver(target:nil,action:nil)
-        observer.callback = { [weak self] held in
-            guard let self else { return }
+        observer.callback = { [weak self, weak canvas] held in
+            guard let self, canvas === self.canvas else { return }
             if !held { self.strokeID = UUID(); self.initialCount = self.canvas.drawing.strokes.count; return }
             let key = self.strokeID
             Task { @MainActor [weak self] in
@@ -67,43 +78,45 @@ enum Brush: String, CaseIterable {
     }
 
     func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
-        prior = current
+        guard canvasView === canvas else { return }
+        history.begin()
     }
     func canvasViewDrawingDidChange(_ canvasView: PKCanvasView) {
+        guard canvasView === canvas else { return }
         let next = canvasView.drawing
-        guard prior != nil || next.dataRepresentation() != current.dataRepresentation() else { return }
-        undoStack.append(prior ?? current)
-        if undoStack.count > 60 { undoStack.removeFirst() }
-        prior = nil
+        guard next != current else { return }
+        history.changing(from: current)
         current = next
-        redoStack.removeAll()
         version += 1
     }
     private func show(_ drawing: PKDrawing) {
-        prior = nil
+        // Detach the old input session: its late stroke/shape callbacks and
+        // PencilKit's internal undo manager must never alter the restored page.
+        strokeID = UUID()
+        canvas.delegate = nil
+        canvas.isUserInteractionEnabled = false
         current = drawing
-        canvas.drawing = drawing
+        canvas = PKCanvasView()
+        prepareCanvas()
         version += 1
     }
     func load(_ data:Data) {
-        strokeID = UUID()
-        undoStack.removeAll(); redoStack.removeAll()
+        history = StrokeHistory()
         show((try? PKDrawing(data:data)) ?? PKDrawing())
     }
     func undo() {
-        guard let last = undoStack.popLast() else { return }
-        redoStack.append(current)
-        show(last)
+        if let last = history.undo(current: current) { show(last) }
     }
     func redo() {
-        guard let last = redoStack.popLast() else { return }
-        undoStack.append(current)
-        show(last)
+        if let last = history.redo(current: current) { show(last) }
     }
     func clear() {
-        if !empty { undoStack.append(current); redoStack.removeAll(); show(PKDrawing()) }
+        guard !empty else { return }
+        history.begin()
+        history.changing(from: current)
+        show(PKDrawing())
     }
-    func configure(_ brush: Brush, _ color: UIColor, _ width: CGFloat) {
+    func configure(_ brush: Brush, _ color: UIColor, _ width: CGFloat, _ erase: EraseMode) {
         canRefine = brush != .erase && brush != .lasso
         let type: PKInkingTool.InkType
         let factor: CGFloat
@@ -117,7 +130,7 @@ enum Brush: String, CaseIterable {
         case .watercolor: type = .watercolor; factor = 5
         case .crayon: type = .crayon; factor = 2
         case .lasso: canvas.tool = PKLassoTool(); return
-        case .erase: canvas.tool = PKEraserTool(.vector); return
+        case .erase: canvas.tool = PKEraserTool(erase == .whole ? .vector : .bitmap); return
         }
         let range = type.validWidthRange
         canvas.tool = PKInkingTool(type, color: InkMode.active ? UIColor.black.withAlphaComponent(color.cgColor.alpha) : color, width: min(range.upperBound, max(range.lowerBound,width * factor)))
@@ -138,15 +151,16 @@ enum Brush: String, CaseIterable {
 }
 
 struct DrawingCanvas: View {
-    let document: DrawingDocument
+    @AppStorage("eraserMode") private var erase = EraseMode.whole
+    @ObservedObject var document: DrawingDocument
     let brush: Brush
     let color: UIColor
     let width: CGFloat
     var body: some View {
         GeometryReader { geo in
-            PencilSurface(document:document,brush:brush,color:color,width:width)
+            PencilSurface(document:document,brush:brush,color:color,width:width,erase:erase)
                 .onChange(of:geo.size, initial:true) { _, size in document.fit(size) }
-        }
+        }.id(ObjectIdentifier(document.canvas))
     }
 }
 
@@ -155,8 +169,9 @@ private struct PencilSurface: UIViewRepresentable {
     let brush: Brush
     let color: UIColor
     let width: CGFloat
+    let erase: EraseMode
     func makeUIView(context: Context) -> PKCanvasView { document.canvas }
-    func updateUIView(_ uiView: PKCanvasView, context: Context) { document.configure(brush, color, width) }
+    func updateUIView(_ uiView: PKCanvasView, context: Context) { document.configure(brush, color, width, erase) }
 }
 
 struct PaperPad: View {
@@ -184,7 +199,13 @@ struct PaperPad: View {
                                 .background(brush == tool ? Color.primary.opacity(InkMode.active ? 1:0.12) : .clear, in: RoundedRectangle(cornerRadius:InkMode.active ? 1:18))
                         }.accessibilityLabel(tool.rawValue)
                     }
-                    Slider(value: $width, in: 1...8, step: 0.5).frame(maxWidth: 140).accessibilityLabel("Толщина")
+                    if brush != .erase {
+                        Slider(value: $width, in: 1...8, step: 0.5).frame(maxWidth: 140).accessibilityLabel("Толщина")
+                    }
+                } else {
+                    Button { brush = brush == .erase ? .ink : .erase } label: {
+                        InkGlyph(brush == .erase ? "pencil.tip" : "eraser").frame(width: 38, height: 38)
+                    }.accessibilityLabel(brush == .erase ? "Писать" : "Ластик")
                 }
                 Spacer()
                 Button { doc.undo() } label: { InkGlyph("arrow.uturn.backward") }
@@ -194,8 +215,9 @@ struct PaperPad: View {
                 Button { doc.clear() } label: { InkGlyph("trash") }
                     .disabled(doc.empty).accessibilityLabel("Очистить рисунок")
             }.frame(height: 42)
-            if colors && InkMode.active { HStack {Text("Плотность"); Slider(value:$density,in:0.1...1)} }
-            if colors && !InkMode.active {
+            if brush == .erase { EraserPicker() }
+            else if colors && InkMode.active { HStack {Text("Плотность"); Slider(value:$density,in:0.1...1)} }
+            if brush != .erase && colors && !InkMode.active {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 12) {
                         ForEach(tints.indices, id: \.self) { i in
