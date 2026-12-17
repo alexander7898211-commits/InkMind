@@ -259,15 +259,15 @@ private final class Leaf: UIScrollView {
         }
     }
 
-    func footnote(at point:CGPoint)->String? {
-        var closest:String?, distance=CGFloat.infinity
+    func footnote(at point:CGPoint)->(text:String,offset:Int)? {
+        var closest:(text:String,offset:Int)?, distance=CGFloat.infinity
         let key=NSAttributedString.Key("InkMindFootnote")
         source.enumerateAttribute(key,in:NSRange(location:0,length:source.length)) { value,range,_ in
             guard let note=value as? String else{return}
             let rect=self.selectionRect(NSRange(location:self.span.location+range.location,length:range.length))
             guard rect.insetBy(dx:-10,dy:-7).contains(point) else{return}
             let d=hypot(rect.midX-point.x,rect.midY-point.y)
-            if d<distance {distance=d;closest=note}
+            if d<distance {distance=d;closest=(note,self.span.location+range.location)}
         }
         return closest
     }
@@ -371,7 +371,8 @@ final class ReadingSurface: UIView {
         if !config.selecting, !config.book.isPDF,
            let leaf=leaves.first(where:{!$0.isHidden && $0.frame.contains(touch)}),
            let note=leaf.footnote(at:CGPoint(x:touch.x-leaf.frame.minX,y:touch.y-leaf.frame.minY)) {
-            config.onFootnote(note);return
+            config.stopLine.mark(note.offset)
+            config.onFootnote(note.text);return
         }
         if let mark = marginalia.hit([gesture.location(in: self)]), [.note, .sticker, .favorite].contains(mark.tool) {
             config.onMark(mark, false)

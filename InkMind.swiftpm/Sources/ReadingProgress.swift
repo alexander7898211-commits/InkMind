@@ -56,7 +56,7 @@ final class ReadingMeter: ObservableObject {
     }
 
     func measure(size: CGSize, columns: Int, style: Typography) {
-        let key = book.isPDF ? "pdf" : "\(size)-\(columns)-\(style.size)-\(style.spacing)-\(style.tracking)-\(style.typeface)"
+        let key = book.isPDF ? "pdf" : "\(size)-\(columns)-\(style.size)-\(style.spacing)-\(style.tracking)-\(style.typeface)-eink:\(InkMode.active)"
         guard signature != key else { return }
         signature = key
         map = PageMap()

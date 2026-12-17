@@ -326,6 +326,11 @@ final class InkSheet: UIView {
         #endif
         _ = measure(bounds.width)
         let entire = layout.glyphRange(for: column)
+        // TextKit draws run backgrounds separately from glyphs. Paint E-ink
+        // footnote badges before their white numerals, at the same origin.
+        if !hand && InkMode.active && entire.length > 0 {
+            layout.drawBackground(forGlyphRange: entire, at: origin)
+        }
         if focus.length > 0 && traitCollection.userInterfaceStyle == .dark && tone.isEqual(Self.ink) && fraction > 0 {
             let span = layout.glyphRange(forCharacterRange: focus, actualCharacterRange: nil)
             cg.setFillColor(Paper.paper.background.withAlphaComponent(min(1, fraction * 3) * 0.87).cgColor)

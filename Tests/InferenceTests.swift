@@ -13,6 +13,19 @@ import CoreGraphics
     precondition(ReadingEstimate.group(around: 15, total: 19) == 13..<16)
     let stop = ReadingPoint(section: 4, offset: 75, length: 300, savedPosition: 4.2)
     precondition(stop.matches(4.2) && !stop.matches(4.4) && stop.fraction == 0.25)
+    let placeID = "ReadingStopTest." + UUID().uuidString
+    defer { UserDefaults.standard.removeObject(forKey: placeID + ".line") }
+    let pageText = "На рассвете тихий маяк осветил бухту."
+    let focus = (pageText as NSString).range(of: "маяк").location
+    let reading = ReadingStop(key:placeID,position:0,pdf:false)
+    reading.display(section:0,text:pageText,span:NSRange(location:0,length:pageText.utf16.count),fraction:0)
+    reading.mark(focus)
+    let resumed = ReadingStop(key:placeID,position:0,pdf:false)
+    let newSpan = NSRange(location:focus-1,length:pageText.utf16.count-focus+1)
+    resumed.display(section:0,text:pageText,span:newSpan,fraction:0)
+    precondition(resumed.highlight == focus && ReadingStop.previous(placeID,position:1) == nil)
+    resumed.display(section:1,text:pageText,span:newSpan,fraction:0)
+    precondition(resumed.highlight == nil)
     var landscape = PadPage()
     landscape.landscape = true
     let mixed = try JSONDecoder().decode([PadPage].self, from: JSONEncoder().encode([PadPage(),landscape]))
@@ -20,6 +33,19 @@ import CoreGraphics
     precondition(mixed[1].sheetBounds.width > mixed[1].sheetBounds.height)
     print("Reading pause, tap priority, three-line return and mixed notebook orientations passed")
 
+    let growing = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    try Data().write(to: growing, options: .withoutOverwriting)
+    defer { try? FileManager.default.removeItem(at: growing) }
+    precondition(ModelTransfer.length(growing) == 0)
+    let handle = try FileHandle(forWritingTo: growing)
+    try handle.write(contentsOf: Data("GGUF".utf8))
+    precondition(ModelTransfer.length(growing) == 4)
+    try handle.write(contentsOf: Data(count: 512))
+    try handle.close()
+    precondition(ModelTransfer.length(growing) == 516)
+    try Data().write(to: growing, options: .atomic)
+    precondition(ModelTransfer.length(growing) == 0)
+    print("Transfer byte count across writes, close and truncation passed")
     let remote = ModelSource.huggingFace.url(for: .newer)
     func accepts(_ code: Int, _ range: String, _ count: Int, _ offset: Int64 = 100, url: URL? = nil) -> Bool {
         let reply = HTTPURLResponse(url: url ?? remote, statusCode: code, httpVersion: "HTTP/1.1",
@@ -158,9 +184,12 @@ func testModelDownload() async throws {
         if ModelTransfer.length(file) >= 262144 { break }
     }
     transfer.cancel()
-    _ = try? await transfer.value
+    do { try await transfer.value } catch is CancellationError {} catch { print("First transfer",error.localizedDescription) }
     let partial = ModelTransfer.length(file)
     print("Paused at", partial, "bytes")
+    if partial == 0 || partial >= LocalVariant.newer.bytes {
+        print("Pause test could not capture a partial file")
+    }
     try await ModelTransfer.fetch(.newer, source: .automatic, to: file) { update in
         if update.received == partial || update.received == LocalVariant.newer.bytes {
             print("Transfer", update.source.rawValue, update.stage, update.received)

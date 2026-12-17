@@ -53,9 +53,16 @@ enum TransferProblem: LocalizedError {
 }
 
 enum ModelTransfer {
+    // URL.resourceValues may cache the size from before the first write.
+    // Stat the path again for each resume, verification and progress check.
+    private static func currentSize(_ file: URL) throws -> Int64 {
+        let values = try FileManager.default.attributesOfItem(atPath: file.path)
+        guard let bytes = values[.size] as? NSNumber else { throw TransferProblem.storage }
+        return bytes.int64Value
+    }
+
     static func length(_ file: URL) -> Int64 {
-        let size = try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize
-        return Int64(size ?? 0)
+        (try? currentSize(file)) ?? 0
     }
 
     static func check(_ response: HTTPURLResponse, offset: Int64, size: Int64) throws {
@@ -80,7 +87,7 @@ enum ModelTransfer {
         if !manager.fileExists(atPath: file.path) { try Data().write(to: file, options: .withoutOverwriting) }
         for server in source.order {
             try Task.checkCancellation()
-            var offset = length(file)
+            var offset = try currentSize(file)
             if offset > variant.bytes || (offset > 0 && offset < 4) {
                 try Data().write(to: file, options: .atomic)
                 offset = 0
@@ -91,7 +98,7 @@ enum ModelTransfer {
                     try await stream.receive(server.url(for: variant), into: file)
                 }
                 try Task.checkCancellation()
-                let count = length(file)
+                let count = try currentSize(file)
                 guard count == variant.bytes else { throw TransferProblem.incomplete }
                 report(TransferUpdate(source: server, received: count, stage: "Проверка SHA-256"))
                 try LocalVariant.verify(file, size: variant.bytes, sha: variant.digest, cancelled: { Task.isCancelled })
