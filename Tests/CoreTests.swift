@@ -376,6 +376,10 @@ struct CoreTests {
         benchmark()
         testInk()
         try testStreaming()
+        var multi=BookText()
+        let italicText=String(repeating:"А",count:8020)
+        try multi.append(italicText,layout:[FlowSpan(start:7990,length:30,level:0,centered:false,italic:true)])
+        precondition(multi.media.flow?[0]?.first?.length==10 && multi.media.flow?[1]?.first?.length==20)
         let flowData=try Data(contentsOf:URL(fileURLWithPath:"build/fixtures/Footnotes.epub"))
         let flow=try BookText.decode(flowData,type:"epub")
         let archived=try JSONEncoder().encode(flow.media)
@@ -386,11 +390,14 @@ struct CoreTests {
             precondition(!s.contains("комментарий"))
             for span in flowMedia.flow?[i] ?? [] {
                 precondition(span.fits(s.utf16.count))
+                if span.italic==true {
+                    precondition((s as NSString).substring(with:span.range)=="ветер")
+                }
                 values.append((s as NSString).substring(with:span.range))
-                if let note=span.note {refs.append(note)} else {precondition(span.centered)}
+                if let note=span.note {refs.append(note)} else if span.italic != true {precondition(span.centered)}
             }
         }
-        precondition(values==["Глава 4","1","4.1 Маяк","1"])
+        precondition(values==["Глава 4","ветер","1","4.1 Маяк","1"])
         precondition(refs==["1. Первый комментарий.","1. Второй комментарий."])
         print("EPUB heading levels, UTF-16 ranges, repeated labels and footnote split passed")
         for ext in ["epub", "fb2"] {

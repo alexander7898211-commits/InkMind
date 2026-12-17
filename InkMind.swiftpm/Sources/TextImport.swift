@@ -8,6 +8,7 @@ struct FlowSpan: Codable {
     var level:Int
     var centered:Bool
     var note:String?
+    var italic:Bool?
     var range:NSRange {NSRange(location:start,length:length)}
     func fits(_ count:Int)->Bool {start>=0 && start<count && length>0 && length<=count-start}
 }
@@ -44,6 +45,7 @@ struct BookText {
         var rest = cleaned[...]
         var offset = text.prefix(while: { $0.isWhitespace }).utf16.count
         var nextMark = 0
+        var continued=[FlowSpan]()
         while !rest.isEmpty {
             let prefix = rest.prefix(8000)
             var end = prefix.endIndex
@@ -56,11 +58,19 @@ struct BookText {
                 if let layout {
                     var spans=[FlowSpan]()
                     let count=section.utf16.count
+                    var active=continued
+                    continued.removeAll(keepingCapacity:true)
                     while nextMark<layout.count && layout[nextMark].start<offset+count {
-                        var span=layout[nextMark]
-                        span.start -= offset
+                        active.append(layout[nextMark]);nextMark+=1
+                    }
+                    for var span in active {
+                        if span.italic==true {
+                            let end=span.start+span.length
+                            if end>offset+count {continued.append(span)}
+                            span.start=max(0,span.start-offset)
+                            span.length=min(count,end-offset)-span.start
+                        } else {span.start-=offset}
                         if span.fits(count) {spans.append(span)}
-                        nextMark+=1
                     }
                     if media.flow==nil {media.flow=[:]}
                     media.flow?[sections.count]=spans
@@ -92,7 +102,7 @@ struct BookText {
             for (index, id) in xml.references.enumerated() {
                 if let data = xml.binaries[id] { book.addImage(data, number: index + 1) }
             }
-            try book.append(xml.text)
+            try book.append(xml.text,layout:xml.flow)
         case "epub":
             var archive = try EPUBArchive(data)
             let container = try BookXML.read(archive.read("META-INF/container.xml"), kind: .metadata)
@@ -169,9 +179,10 @@ private final class BookXML: NSObject, XMLParserDelegate {
     private var asideID:String?, linkID:String?
     private var asideText="", linkStart=0
     private var spans=[FlowSpan]()
+    private var italicStart:Int?,italicDepth=0
     private var definitions=[String:String]()
     var flow:[FlowSpan]? {
-        guard converted else{return nil}
+        guard converted || !spans.isEmpty else{return nil}
         var budget=10_000_000
         return spans.compactMap { span in
             guard let id=span.note else{return span}
@@ -262,6 +273,10 @@ private final class BookXML: NSObject, XMLParserDelegate {
             }
             if tag=="h1" || tag=="h2" {center=a["class"]=="center"}
         }
+        if isContent && ["em","i","emphasis"].contains(tag) {
+            if italicDepth==0 {italicStart=text.utf16.count}
+            italicDepth+=1
+        }
         if isContent && blocks.contains(tag) { lineBreak() }
         guard isContent else { return }
         if ["title", "h1", "h2", "h3", "h4", "h5", "h6"].contains(tag) {
@@ -314,6 +329,14 @@ private final class BookXML: NSObject, XMLParserDelegate {
             if tag=="aside" {definitions[id]=asideText.trimmingCharacters(in:.whitespacesAndNewlines);asideID=nil;asideText=""}
             tags.removeLast()
             return
+        }
+        if ["em","i","emphasis"].contains(tag),italicDepth>0 {
+            italicDepth-=1
+            if italicDepth==0,let start=italicStart {
+                let length=text.utf16.count-start
+                if length>0 {spans.append(FlowSpan(start:start,length:length,level:0,centered:false,italic:true))}
+                italicStart=nil
+            }
         }
         if tag=="a",let id=linkID {
             let length=text.utf16.count-linkStart
