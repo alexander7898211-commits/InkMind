@@ -29,6 +29,7 @@ struct Reader: View {
     @AppStorage("font") private var typeface = Typeface.georgia
     @AppStorage("size") private var size = 23.0
     @AppStorage("spacing") private var spacing = 7.0
+    @AppStorage("letterSpacing") private var tracking = 0.0
     @AppStorage("margin") private var margin = 52.0
     @AppStorage("spread") private var spread = false
     @AppStorage("inkAnimation") private var animation = true
@@ -78,7 +79,7 @@ struct Reader: View {
     }
 
     private var style: Typography {
-        Typography(paper: paper, typeface: typeface, printColor: printColor, size: size, spacing: spacing, margin: margin)
+        Typography(paper: paper, typeface: typeface, printColor: printColor, size: size, spacing: spacing, margin: margin, tracking: tracking)
     }
 
     private var ribbon: Annotation? {
@@ -176,7 +177,10 @@ struct Reader: View {
             let portrait = geo.size.height >= geo.size.width
             let bottom: CGFloat = portrait ? 82 : 54
             VStack(spacing: 0) {
-                header.frame(height: 52).opacity(quiet ? 0 : 1).allowsHitTesting(!quiet)
+                Group {
+                    if quiet {FocusHeader(paper:paper){quiet=false}}
+                    else {header}
+                }.frame(height:52)
                 HStack(spacing:0) {
                     if !quiet {readingRail}
                     page.overlay(alignment:.trailing){
@@ -629,6 +633,39 @@ private struct NotesView: View {
     }
 }
 
+private struct FocusHeader:View {
+    let paper:Paper
+    let exit:()->Void
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var message=true
+    var body:some View {
+        ZStack{
+            if message {
+                Text("Режим чтения включён")
+                    .font(.subheadline.weight(.medium))
+                    .padding(.horizontal,16).padding(.vertical,8)
+                    .background(paper.print.opacity(0.08),in:Capsule())
+                    .padding(.horizontal,56)
+                    .allowsHitTesting(false)
+                    .transition(.opacity)
+            }
+            HStack{
+                Button(action:exit){
+                    InkGlyph("arrow.down.right.and.arrow.up.left",size:19)
+                        .font(.system(size:18,weight:.medium))
+                        .frame(width:44,height:44)
+                        .background(paper.print.opacity(0.065),in:Circle())
+                }.buttonStyle(.plain)
+                    .accessibilityLabel("Выйти из режима чтения")
+                Spacer()
+            }.padding(.horizontal,10)
+        }.task{
+            do {try await Task.sleep(for:.milliseconds(1800))} catch{return}
+            withAnimation(reduced || InkMode.active ? nil:.easeOut(duration:0.25)){message=false}
+        }
+    }
+}
+
 struct ReadingAppearance:View {
     var isPDF=false
     @AppStorage("paper") private var paper = Paper.paper
@@ -638,6 +675,7 @@ struct ReadingAppearance:View {
     @AppStorage("font") private var typeface = Typeface.georgia
     @AppStorage("size") private var size = 23.0
     @AppStorage("spacing") private var spacing = 7.0
+    @AppStorage("letterSpacing") private var tracking = 0.0
     @AppStorage("margin") private var margin = 52.0
     @AppStorage("spread") private var spread = false
     @AppStorage("nibWidth") private var nib=2.4
@@ -663,11 +701,13 @@ struct ReadingAppearance:View {
                 edition("Классический роман",.georgia,22,14.0/11,52),
                 edition("Современная проза",.ptSerif,24,16.0/12,62),
                 edition("Научное издание",.times,20,1.20,94),
-                edition("Крупная печать",.palatino,28,1.43,72)]
+                edition("Крупная печать",.palatino,28,1.43,72),
+                PagePreset(name:"OpenDyslexic",face:Typeface.openDyslexic.rawValue,size:21,
+                           spacing:4,margin:48,spread:false,tracking:0.6)]
     }()
     private var current:PagePreset {
         PagePreset(name:"",face:typeface.rawValue,size:size,spacing:spacing,margin:margin,spread:spread,
-                   paper:paper.rawValue,ink:printColor.rawValue,shade:shade,warmth:warmth)
+                   paper:paper.rawValue,ink:printColor.rawValue,shade:shade,warmth:warmth,tracking:tracking)
     }
     private var selected:String {
         let options=custom+Self.standard
@@ -678,6 +718,7 @@ struct ReadingAppearance:View {
     private func apply(_ value:PagePreset) {
         guard let font=Typeface(rawValue:value.face) else{return}
         typeface=font;size=value.size;spacing=value.spacing;margin=value.margin
+        tracking=value.tracking ?? 0
         if value.paper != nil {spread=value.spread}
         if let n=value.shade {shade=n}
         if let n=value.warmth {warmth=n}
@@ -780,6 +821,10 @@ struct ReadingAppearance:View {
                 DyePicker(title: "Цвет текста книги", selected: $printColor)
                 HStack { Text("Кегль \(Int(size))"); Slider(value: $size, in: 15...36, step: 1) }
                 HStack { Text("Интервал +\(spacing,format:.number.precision(.fractionLength(0...1)))"); Slider(value: $spacing, in: 0...16, step: 0.5) }
+                HStack {
+                    Text("Между буквами +\(tracking,format:.number.precision(.fractionLength(1)))")
+                    Slider(value:$tracking,in:0...3,step:0.2).accessibilityLabel("Межбуквенный интервал")
+                }
                 HStack { Text("Поля \(Int(margin))"); Slider(value: $margin, in: 14...104, step: 2) }
             }
             InkLook()
@@ -787,7 +832,7 @@ struct ReadingAppearance:View {
             HStack {Text("Маркер");Slider(value:$highWidth,in:8...65)}
             if !InkMode.active { Button("Вернуть обычный вид") {
                 shade = 0; warmth = 0; paper = .paper; typeface = .georgia
-                printColor = .graphite; size = 23; spacing = 7; margin = 52; spread = false
+                printColor = .graphite; size = 23; spacing = 7; tracking = 0; margin = 52; spread = false
             }.buttonStyle(.borderless) }
         }
     }
@@ -808,7 +853,7 @@ struct ReadingAppearance:View {
             .accessibilityLabel("Пример страницы")
     }
     private func passage(_ words:String,_ inset:CGFloat)->some View {
-        Text(words).font(Font(typeface.font(size))).lineSpacing(spacing)
+        Text(words).font(Font(typeface.font(size))).tracking(tracking).lineSpacing(spacing)
             .foregroundStyle(Color(uiColor:printColor.printed(on:paper)))
             .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
             .padding(.horizontal,inset).padding(.vertical,14)

@@ -57,9 +57,14 @@ struct PenDictionary {
 struct PenContext {
     var preceding:String=""
     var nearby:String=""
+    var useLines=true
     var prefix:String {
+        guard useLines else{return ""}
         let clean=preceding.trimmingCharacters(in:.whitespacesAndNewlines)
         return clean.isEmpty ? "":String((clean+" ").suffix(20))
+    }
+    func continuing(_ previous:String,with line:String)->String {
+        useLines ? String((previous+line+" ").suffix(20)):""
     }
     var suggestedLanguage:String {
         let sample=String(preceding.suffix(160))+" "+String(nearby.prefix(160))

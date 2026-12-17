@@ -32,7 +32,7 @@ jobs:
           set -euo pipefail
           export COCOAPODS_DISABLE_STATS=true
           pod --version
-          pod install
+          pod install --deployment
           grep -F 'MLKitDigitalInkRecognition (' Podfile.lock
       - name: Compile native iPad application without signing keys
         run: |
@@ -50,6 +50,10 @@ jobs:
             test -s "$app/$face.ttf"
             test -s "$app/$face-OFL.txt"
           done
+          for variant in Regular Bold Italic BoldItalic; do
+            test -s "$app/OpenDyslexic-$variant.otf"
+          done
+          test -s "$app/OpenDyslexic-OFL.txt"
           plutil -lint "$app/Info.plist"
           xcrun lipo "$app/InkMind" -verify_arch arm64
           mkdir -p build/Payload
@@ -63,12 +67,6 @@ jobs:
           path: build/InkMind.ipa
           retention-days: 1
           if-no-files-found: error
-      - uses: actions/upload-artifact@v7
-        if: always() && hashFiles('Podfile.lock') != ''
-        with:
-          name: InkMind-pod-lock
-          path: Podfile.lock
-          retention-days: 1
       - name: Check inline ink on simulator with a local sample
         if: inputs.simulator
         timeout-minutes: 5

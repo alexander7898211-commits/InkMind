@@ -383,6 +383,8 @@ struct CoreTests {
         precondition(PenCorrection.change("без правок","без правок")==nil)
         let context=PenContext(preceding:"Утром мы вышли за ворота",nearby:"Ветер над морем")
         precondition(context.prefix.count==20 && context.prefix.hasSuffix("ворота "))
+        precondition(PenContext(useLines:false).continuing("test",with:"text")=="")
+        precondition(context.continuing("Море ",with:"было спокойным").hasSuffix("было спокойным "))
         precondition(context.suggestedLanguage=="ru" && PenContext(nearby:"At sea").suggestedLanguage=="en")
         let result=context.ranked(["Вечер","Ветер","Ветер"],dictionary:table)
         precondition(result==["Ветер","Вечер"])
@@ -394,6 +396,13 @@ struct CoreTests {
         let page=PagePreset(name:"Одна",face:"Georgia",size:22,spacing:4,margin:44,spread:false,paper:"Бумага")
         var facing=page;facing.spread=true
         precondition(!page.matches(facing))
+        let legacyData=try JSONEncoder().encode(page)
+        let previous=try JSONDecoder().decode(PagePreset.self,from:legacyData)
+        var spaced=page;spaced.tracking=0
+        precondition(previous.matches(spaced))
+        spaced.tracking=0.6
+        let restored=try JSONDecoder().decode(PagePreset.self,from:JSONEncoder().encode(spaced))
+        precondition(restored.matches(spaced) && !previous.matches(spaced))
         print("Digital Ink line order, context, correction dictionary and page layout tests passed")
     }
 

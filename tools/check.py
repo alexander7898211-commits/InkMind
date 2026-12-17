@@ -46,6 +46,10 @@ references = set(re.findall(r"\b[0-9A-F]{24}\b", files))
 declarations = re.findall(r"^\s*([0-9A-F]{24}) = \{", files, re.MULTILINE)
 assert references == set(declarations) and len(declarations) == len(references) == 15
 assert "InkMind.swiftpm/Sources" in files
+for variant in ("Regular","Italic","Bold","BoldItalic"):
+    font_data = (resources / f"OpenDyslexic-{variant}.otf").read_bytes()
+    assert font_data.startswith(b"OTTO") and len(font_data) > 100000
+assert "SIL Open Font License" in (resources / "OpenDyslexic-OFL.txt").read_text(encoding="utf-8")
 icons = Path("Assets.xcassets/AppIcon.appiconset")
 for icon in json.loads((icons / "Contents.json").read_text())["images"]:
     header = (icons / icon["filename"]).read_bytes()[:26]

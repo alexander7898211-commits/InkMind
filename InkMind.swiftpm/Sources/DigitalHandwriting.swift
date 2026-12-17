@@ -128,7 +128,7 @@ import MLKitCommon
             // Do not return incomplete transcriptions if a line was missed.
             guard let best=ranked.first else{return []}
             variants.append(ranked)
-            prefix=String((prefix+best+" ").suffix(20))
+            prefix=context.continuing(prefix,with:best)
         }
         return PenTranscripts.combine(variants)
     }

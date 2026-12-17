@@ -191,13 +191,14 @@ struct PagePreset:Codable,Equatable,Identifiable {
     var ink:String?
     var shade:Double?
     var warmth:Double?
+    var tracking:Double?
     var id:String {name}
     static func gap(size:Double,ratio:Double,natural:Double)->Double {
         min(16,max(0,((size*ratio-natural)*2).rounded()/2))
     }
     func matches(_ current:PagePreset)->Bool {
         face==current.face && size==current.size && spacing==current.spacing &&
-        margin==current.margin && (paper==nil || spread==current.spread) &&
+        (tracking ?? 0)==(current.tracking ?? 0) && margin==current.margin && (paper==nil || spread==current.spread) &&
         (paper==nil || (paper==current.paper && ink==current.ink && shade==current.shade && warmth==current.warmth))
     }
     static func index(_ name:String,in list:[PagePreset])->Int? {

@@ -7,6 +7,8 @@ paths = [root / "Package.swift", *sorted((root / "Sources").glob("*.swift"))]
 paths += [root / "Sources/Resources" / name for name in ("MarckScript-Regular.ttf", "OFL.txt")]
 for face in ("ptserif","ptsans","literata","merriweather","roboto","lora","opensans"):
     paths += [root / "Sources/Resources" / (face+suffix) for suffix in (".ttf","-OFL.txt")]
+paths += [root / "Sources/Resources" / ("OpenDyslexic-" + name)
+          for name in ("Regular.otf","Bold.otf","Italic.otf","BoldItalic.otf","OFL.txt")]
 assert len(paths) > 5
 Path("dist").mkdir(exist_ok=True)
 with ZipFile("dist/InkMind-iPad.zip", "w", ZIP_DEFLATED) as out:

@@ -7,6 +7,7 @@ enum Typeface: String, CaseIterable {
     case avenir = "Avenir Next", verdana = "Verdana", system = "Системный"
     case ptSerif = "PT Serif", ptSans = "PT Sans", merriweather = "Merriweather", literata = "Literata"
     case lora = "Lora", openSans = "Open Sans", roboto = "Roboto"
+    case openDyslexic = "OpenDyslexic"
 
     private static let registered: [Typeface:String] = {
         #if SWIFT_PACKAGE
@@ -24,6 +25,13 @@ enum Typeface: String, CaseIterable {
             CTFontManagerRegisterFontsForURL(url as CFURL,.process,nil)
             result[face] = name as String
         }
+        for variant in ["Regular","Bold","Italic","BoldItalic"] {
+            let resource = "OpenDyslexic-" + variant
+            guard let url = bundle.url(forResource:resource,withExtension:"otf") ??
+                    bundle.url(forResource:resource,withExtension:"otf",subdirectory:"Resources") else { continue }
+            CTFontManagerRegisterFontsForURL(url as CFURL,.process,nil)
+            if variant == "Regular" { result[.openDyslexic] = resource }
+        }
         return result
     }()
 
@@ -36,6 +44,7 @@ enum Typeface: String, CaseIterable {
         let names: [Typeface: String] = [.palatino: "Palatino-Roman", .times: "TimesNewRomanPSMT",
                                         .avenir: "AvenirNext-Regular"]
         if let name = Self.registered[self], let font = UIFont(name:name,size:size) {
+            if self == .openDyslexic { return font }
             let axis = NSNumber(value:0x77676874) // wght
             let descriptor = font.fontDescriptor.addingAttributes([.init(rawValue:kCTFontVariationAttribute as String):[axis:400]])
             return UIFont(descriptor:descriptor,size:size)
@@ -51,6 +60,7 @@ struct Typography: Equatable {
     let size: Double
     let spacing: Double
     let margin: Double
+    let tracking: Double
 }
 
 struct PageSurface: UIViewRepresentable {
@@ -119,6 +129,9 @@ enum Typesetter {
         let result = NSMutableAttributedString(string: text, attributes: [
             .font: style.typeface.font(style.size), .foregroundColor: style.printColor.printed(on: style.paper), .paragraphStyle: paragraph
         ])
+        if style.tracking > 0 {
+            result.addAttribute(.kern,value:style.tracking,range:NSRange(location:0,length:result.length))
+        }
         let source = text as NSString
         if let flow {
             for span in flow where span.italic != true && span.fits(source.length) {

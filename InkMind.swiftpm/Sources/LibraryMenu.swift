@@ -48,7 +48,11 @@ struct LibraryMenu: View {
                     }
                 }.padding(.vertical,16).frame(width:88)
             }.frame(width:88).printed(on:paper,shade:shade)
-            Rectangle().fill(paper.print.opacity(0.17)).frame(width:0.6).ignoresSafeArea()
+            Rectangle()
+                .fill(eink ? Color.black : (paper == .night ? Color(red:0.66,green:0.63,blue:0.56)
+                                                           : Color(red:0.39,green:0.36,blue:0.31)))
+                .frame(width:1).ignoresSafeArea(edges:.vertical)
+                .allowsHitTesting(false).accessibilityHidden(true).zIndex(1)
             ZStack {
                 // Keep the shelf and its file-open handler alive on every tab.
                 Shelf(library:library).opacity(selected == 0 ? 1 : 0)

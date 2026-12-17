@@ -101,7 +101,7 @@ struct WriteText: View {
     @State private var variants=[String]()
     @State private var correction:PenCorrection?
     @State private var job:Task<Void,Never>?
-    private var hints:PenContext {contextual ? context:PenContext()}
+    private var hints:PenContext {contextual ? context:PenContext(useLines:false)}
     private var code:String {
         if language != "auto" {return language}
         let first=hints.suggestedLanguage
@@ -169,6 +169,7 @@ struct WriteText: View {
                 else {WritingChoices(options:variants,text:$text)}
             }
             if needsModel && !models.message.isEmpty {Text(models.message).font(.footnote)}
+            else if needsModel {Text("После загрузки распознавание работает без интернета. Google может получать служебные метрики без текста рукописи.").font(.caption).foregroundStyle(.secondary)}
             if !status.isEmpty {Text(status).font(.footnote).foregroundStyle(.secondary)}
             TextEditor(text:$text).scrollContentBackground(.hidden).frame(minHeight:78,maxHeight:question==nil ? 168:108)
                 .padding(8).background(paper.print.opacity(0.055),in:RoundedRectangle(cornerRadius:8))
@@ -208,7 +209,7 @@ struct WriteText: View {
                 found=ctx.ranked(vision,dictionary:dictionary)
                 status=useInk ? "Digital Ink не разобрал запись. Показан вариант Apple.":"Распознано через Apple."
             }else if !found.isEmpty {
-                status="Digital Ink · "+PenModels.name(locale)+". Проверьте текст перед вставкой."
+                status="Digital Ink · "+PenModels.name(locale)+(question==nil ? ". Проверьте текст перед вставкой.":".")
             }
             guard !Task.isCancelled else{return}
             variants=question==nil ? found:found.map{String($0.prefix(600))}
