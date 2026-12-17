@@ -70,7 +70,8 @@ final class AnswerSession: ObservableObject {
                     previous: previous, detailed: defaults.bool(forKey: "detailed"), standalone: standalone)
         }
         defer { if current == requestID && !Task.isCancelled { pending = false } }
-        for candidate in candidates {
+        let mode = InferenceMode.selected
+        for candidate in candidates where mode != .local {
             if let hit = notebook.entries.first(where: { $0.key == candidate.key }) {
                 Vocabulary.shared.collect(hit, book: notebook.book)
                 noteID = hit.id
@@ -79,16 +80,23 @@ final class AnswerSession: ObservableObject {
             }
         }
         do {
-            let (inquiry, answer) = try await Rotation.run(candidates, key: Vault.read) { request, token in
-                try await request.ask(token: token) { preview in
-                    guard !Task.isCancelled, self.requestID == current else { return }
-                    self.reply = preview
-                }
+            let result = try await AIService().run(candidates, mode: mode, cached: { key in
+                notebook.entries.first(where: { $0.key == key })?.answer
+            }) { preview in
+                guard !Task.isCancelled, self.requestID == current else { return }
+                self.reply = preview.isEmpty ? nil : preview
             }
             guard !Task.isCancelled, current == requestID else { return }
-            let item = Note(key: inquiry.key, text: passage.text,
+            let answer = result.text
+            if let hit = notebook.entries.first(where: { $0.key == result.key }) {
+                Vocabulary.shared.collect(hit, book: notebook.book)
+                noteID = hit.id
+                reply = hit.answer
+                return
+            }
+            let item = Note(key: result.key, text: passage.text,
                             question: question.isEmpty ? action.rawValue : question, answer: answer,
-                            provider: inquiry.provider.rawValue)
+                            provider: result.provider)
             notebook.update(item)
             Vocabulary.shared.collect(item, book: notebook.book)
             noteID = item.id
@@ -112,6 +120,7 @@ struct AISettings: View {
     @AppStorage("translationLanguage") private var language = "Русский"
     @AppStorage("provider") private var chosen = Provider.router
     @AppStorage("rotate") private var rotate = false
+    @State private var mode = InferenceMode.selected
     @State private var allowFallback = false
     @AppStorage("detailed") private var detailed = false
     @AppStorage("circle") private var circle = InkColor.seal
@@ -129,6 +138,11 @@ struct AISettings: View {
     var body: some View {
         NavigationStack {
             Form {
+                InferenceSettings(mode: $mode)
+                    .onChange(of: mode) { _, value in
+                        error = nil
+                        if value != .local && model.isEmpty { load() }
+                    }
                 Section {
                     Picker("При обводке",selection:$lookupMode) {
                         Text("Значение").tag(ReadingAction.meaning)
@@ -139,23 +153,11 @@ struct AISettings: View {
                         ForEach(["Русский","Английский","Немецкий","Французский","Испанский","Итальянский","Китайский","Турецкий"],id:\.self) { Text($0) }
                     }
                 } header: { Text("Слова и фразы") } footer: {
-                    Text("Для словаря и перевода отправляется только выделение. Для контекста и уточняющих вопросов добавляется предшествующий текст книги.")
+                    Text("Для словаря и перевода используется только выделение. Для контекста и уточняющих вопросов добавляется предшествующий текст книги.")
                 }
+                if mode != .local { serviceSection }
                 Section {
-                    Picker("Сервис", selection: $provider) {
-                        ForEach(Provider.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    .onChange(of: provider) { _, _ in load() }
-                    TextField("Идентификатор модели", text: $model)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Button("По умолчанию · " + provider.defaultModel) { model = provider.defaultModel }
                     Toggle("Подробные ответы", isOn: $longAnswer)
-                } footer: {
-                    Text(provider == .router
-                         ? "Поддерживаются openrouter/free и модели с окончанием :free. Маршрутизатор выбирает бесплатного исполнителя."
-                         : "Квоты зависят от региона и аккаунта. Используйте проект без платного тарифа и проверьте лимиты модели.")
-                }.listRowBackground(paper.print.opacity(0.048))
-                Section {
                     DyePicker(title: "Обводка для ИИ", selected: $circle)
                     Toggle("Проявление чернил", isOn: $inkAnimation)
                     if inkAnimation && voiceOver {
@@ -173,47 +175,7 @@ struct AISettings: View {
                 } footer: {
                     Text("Образец записан заранее и работает без интернета. Настройка анимации применяется сразу.")
                 }.listRowBackground(paper.print.opacity(0.048))
-                Section {
-                    SecureField(hasKey ? "Ключ сохранён · введите для замены" : "Вставьте API-ключ", text: $token)
-                        .textInputAutocapitalization(.never).autocorrectionDisabled()
-                    Link("Получить ключ в " + provider.rawValue, destination: provider.keyPage)
-                    if hasKey {
-                        Button("Удалить ключ с iPad", role: .destructive) {
-                            do { try Vault.clear(provider); load() }
-                            catch { self.error = error.localizedDescription }
-                        }
-                    }
-                } header: {
-                    Text("Доступ")
-                } footer: {
-                    Text("Ключ хранится в Связке ключей этого iPad. Не добавляйте его в исходный код.")
-                }.listRowBackground(paper.print.opacity(0.048))
-                Section {
-                    Toggle("Переключаться при лимите", isOn: $allowFallback)
-                    if allowFallback {
-                        let enabled = Rotation.order(provider, enabled: true).filter { $0 == provider || available.contains($0) }
-                        Text(enabled.map(\.rawValue).joined(separator: " → ")).font(.subheadline.bold())
-                        if enabled.count == 1 {
-                            Text("Для резерва добавьте ключ ещё одного сервиса.").font(.footnote)
-                        }
-                        ForEach(Provider.allCases, id: \.self) { service in
-                            HStack {
-                                Image(systemName: available.contains(service) ? "checkmark.circle.fill" : "circle")
-                                Text(service.rawValue)
-                                Spacer()
-                                Text(available.contains(service) ? "Ключ сохранён" : "Без ключа").foregroundStyle(.secondary)
-                            }.font(.subheadline)
-                        }
-                    }
-                } header: {
-                    Text("Резервные сервисы")
-                } footer: {
-                    Text("После ошибки лимита тот же запрос получит следующий сервис с сохранённым ключом. Чтобы подключить несколько, сохраните ключ каждого по очереди. Основной сервис сохраните последним.")
-                }.listRowBackground(paper.print.opacity(0.048))
-                Section("Что получит сервис") {
-                    Text("После сохранения ключа жест в режиме «ИИ» автоматически отправляет выделение и до 750 знаков перед ним. При уточнении отправляется также вопрос и часть предыдущего ответа.")
-                    Text("История ответов остаётся на iPad. Провайдер может хранить запросы по своим правилам. Ответы могут содержать ошибки и спойлеры.")
-                }
+                if mode != .local { cloudAccess }
                 if let error { Text(error).foregroundStyle(.red) }
             }
             .scrollContentBackground(.hidden)
@@ -227,6 +189,7 @@ struct AISettings: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Сохранить") { save() } }
             }
             .onAppear {
+                mode = InferenceMode.selected
                 provider = chosen
                 allowFallback = rotate
                 longAnswer = detailed
@@ -235,21 +198,83 @@ struct AISettings: View {
         }.printed(on: paper, shade: shade)
     }
 
+    private var serviceSection: some View {
+        Section {
+            Picker("Сервис", selection: $provider) {
+                ForEach(Provider.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }
+            .onChange(of: provider) { _, _ in load() }
+            TextField("Идентификатор модели", text: $model)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+            Button("По умолчанию · " + provider.defaultModel) { model = provider.defaultModel }
+        } footer: {
+            Text(provider == .router
+                 ? "Поддерживаются openrouter/free и модели с окончанием :free. Маршрутизатор выбирает бесплатного исполнителя."
+                 : "Квоты зависят от региона и аккаунта. Используйте проект без платного тарифа и проверьте лимиты модели.")
+        }.listRowBackground(paper.print.opacity(0.048))
+    }
+
+    @ViewBuilder private var cloudAccess: some View {
+        Section {
+            SecureField(hasKey ? "Ключ сохранён · введите для замены" : "Вставьте API-ключ", text: $token)
+                .textInputAutocapitalization(.never).autocorrectionDisabled()
+            Link("Получить ключ в " + provider.rawValue, destination: provider.keyPage)
+            if hasKey {
+                Button("Удалить ключ с iPad", role: .destructive) {
+                    do { try Vault.clear(provider); load() }
+                    catch { self.error = error.localizedDescription }
+                }
+            }
+        } header: {
+            Text("Доступ")
+        } footer: {
+            Text("Ключ хранится в Связке ключей этого iPad. Не добавляйте его в исходный код.")
+        }.listRowBackground(paper.print.opacity(0.048))
+        Section {
+            Toggle("Переключаться при лимите", isOn: $allowFallback)
+            if allowFallback {
+                let enabled = Rotation.order(provider, enabled: true).filter { $0 == provider || available.contains($0) }
+                Text(enabled.map(\.rawValue).joined(separator: " → ")).font(.subheadline.bold())
+                if enabled.count == 1 {
+                    Text("Для резерва добавьте ключ ещё одного сервиса.").font(.footnote)
+                }
+                ForEach(Provider.allCases, id: \.self) { service in
+                    HStack {
+                        Image(systemName: available.contains(service) ? "checkmark.circle.fill" : "circle")
+                        Text(service.rawValue)
+                        Spacer()
+                        Text(available.contains(service) ? "Ключ сохранён" : "Без ключа").foregroundStyle(.secondary)
+                    }.font(.subheadline)
+                }
+            }
+        } header: {
+            Text("Резервные сервисы")
+        } footer: {
+            Text("После ошибки лимита тот же запрос получит следующий сервис с сохранённым ключом. Чтобы подключить несколько, сохраните ключ каждого по очереди. Основной сервис сохраните последним.")
+        }.listRowBackground(paper.print.opacity(0.048))
+        Section("Что получит сервис") {
+            Text("После сохранения ключа жест в режиме «ИИ» автоматически отправляет выделение и до 750 знаков перед ним. При уточнении отправляется также вопрос и часть предыдущего ответа.")
+            Text("История ответов остаётся на iPad. Провайдер может хранить запросы по своим правилам. Ответы могут содержать ошибки и спойлеры.")
+        }
+    }
+
     private func load() {
         token = ""
         model = provider.model
         error = nil
         hasKey = false
+        guard mode != .local else { model = ""; return }
         available = Set(Provider.allCases.filter { (try? Vault.read($0)) != nil })
         do { hasKey = try Vault.read(provider) != nil }
         catch { self.error = error.localizedDescription }
     }
 
     private func save() {
+        if mode == .local { finish(); return }
         let name = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard provider.valid(name) else { error = CloudError.unknownModel.localizedDescription; return }
         let secret = token.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard (hasKey || !secret.isEmpty), !secret.contains(where: { $0.isWhitespace }) else {
+        guard (mode == .automatic || hasKey || !secret.isEmpty), !secret.contains(where: { $0.isWhitespace }) else {
             error = CloudError.key.localizedDescription
             return
         }
@@ -259,10 +284,15 @@ struct AISettings: View {
             UserDefaults.standard.set(name, forKey: provider.modelKey)
             chosen = provider
             rotate = allowFallback
-            detailed = longAnswer
-            dismiss()
-            onSave()
+            finish()
         } catch { self.error = error.localizedDescription }
+    }
+
+    private func finish() {
+        UserDefaults.standard.set(mode.rawValue, forKey: "inferenceMode")
+        detailed = longAnswer
+        dismiss()
+        onSave()
     }
 }
 

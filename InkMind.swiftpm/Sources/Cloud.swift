@@ -145,8 +145,9 @@ struct Inquiry {
         return URLSession(configuration: config, delegate: NoRedirect(), delegateQueue: nil)
     }()
 
-    func ask(token: String, onText: @MainActor (String) -> Void) async throws -> String {
-        let request = try request(token: token)
+    func ask(token: String, timeout: TimeInterval = 40, onText: @MainActor (String) -> Void) async throws -> String {
+        var request = try request(token: token)
+        request.timeoutInterval = timeout
         do {
             let (bytes, response) = try await Self.session.bytes(for: request)
             defer { bytes.task.cancel() }
@@ -184,7 +185,10 @@ struct Inquiry {
             }
             try Task.checkCancellation()
             return try stream.result()
-        } catch is URLError { throw CloudError.offline }
+        } catch let error as URLError {
+            if error.code == .cancelled || Task.isCancelled { throw CancellationError() }
+            throw CloudError.offline
+        }
     }
 }
 

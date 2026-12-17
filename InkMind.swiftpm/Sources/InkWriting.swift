@@ -197,7 +197,7 @@ struct WriteText: View {
                 .font(.subheadline)
             }
             if question != nil {
-                Text("Проверьте вопрос. После «Спросить» сервис получит вопрос, отрывок, предшествующий текст и часть прошлого ответа. Рисунок останется на iPad.").font(.caption).foregroundStyle(.secondary)
+                Text(InferenceMode.selected == .local ? "Вопрос и отрывок обрабатываются на iPad. Рисунок останется на устройстве." : "Проверьте вопрос. При обращении к облаку сервис получит вопрос, отрывок, предшествующий текст и часть прошлого ответа. Рисунок останется на iPad.").font(.caption).foregroundStyle(.secondary)
             }
         }.padding(20).printed(on:paper)
             .sheet(item:$correction){PenCorrectionEditor(entry:$0)}

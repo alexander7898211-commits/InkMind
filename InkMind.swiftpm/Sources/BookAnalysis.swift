@@ -13,6 +13,8 @@ struct BookAnalysis: View {
     @State private var detailed = false
     @State private var work: Task<Void,Never>?
     @State private var request = UUID()
+    @State private var localJob = false
+    @AppStorage("inferenceMode") private var mode = InferenceMode.automatic
     @State private var status = ""
     @State private var answer = ""
     @State private var problem: String?
@@ -62,18 +64,19 @@ struct BookAnalysis: View {
                         if source.excerpt && !useQuotes { Text("Доступно начало главы до 48 000 знаков.").bold() }
                         if source.comparison { Text(input).lineSpacing(5) }
                         else {
-                            DisclosureGroup("Показать текст для отправки") {
+                            DisclosureGroup("Показать текст для разбора") {
                                 Text(input).font(.system(.body,design:.serif)).lineSpacing(4).textSelection(.enabled).padding(.top,12)
                             }
                         }
-                        Text("После нажатия выбранный текст получит настроенный сервис ИИ. При включённом резерве возможна передача другому сервису. Запросов до переключений — \(count).")
+                        Text(mode == .local ? "Разбор выполняется на iPad без отправки текста. Большие главы могут обрабатываться долго." :
+                            "Выбранный текст получит настроенный сервис ИИ. При включённом резерве возможна передача другому сервису. Облачных запросов до переключений — \(count)." + (mode == .automatic ? " Если облако недоступно, разбор продолжится на iPad при наличии модели." : ""))
                             .font(.footnote).foregroundStyle(.secondary)
                         if count > 1 {
                             Text("Большой текст разбирается по частям. Последний запрос объединит краткие выводы.")
                                 .font(.footnote).foregroundStyle(.secondary)
                         }
                         if work == nil {
-                            Button(source.comparison ? "Сравнить с помощью ИИ" : "Отправить на разбор") { begin() }
+                            Button(source.comparison ? "Сравнить с помощью ИИ" : "Начать разбор") { begin() }
                                 .buttonStyle(.borderedProminent)
                         } else {
                             HStack {
@@ -114,6 +117,7 @@ struct BookAnalysis: View {
     private func begin() {
         let chunks = pieces, id = UUID(), prompt = instruction
         request = id
+        localJob = mode == .local
         problem = nil
         answer = ""
         work = Task { @MainActor in
@@ -147,11 +151,14 @@ struct BookAnalysis: View {
         let candidates = Rotation.order(first,enabled:defaults.bool(forKey:"rotate")).map {
             Inquiry(provider:$0,model:$0.model,passage:passage,question:prompt,previous:"",detailed:true)
         }
-        let (_,reply) = try await Rotation.run(candidates,key:Vault.read) { query,token in
-            try await query.ask(token:token) { part in
-                if preview && request == id && !Task.isCancelled { answer = part }
+        let result = try await AIService().run(candidates, mode: localJob ? .local : mode, onLocal: {
+            if request == id {
+                localJob = true
+                status += " · на iPad"
             }
+        }) { part in
+            if preview && request == id && !Task.isCancelled { answer = part }
         }
-        return reply
+        return result.text
     }
 }

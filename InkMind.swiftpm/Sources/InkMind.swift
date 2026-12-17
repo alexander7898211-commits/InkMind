@@ -11,6 +11,12 @@ struct InkMindApp: App {
             if let book = library.books.first { Reader(book: book) }
             #else
             LibraryMenu(library: library)
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+                    ModelLifetime.shared.invalidate()
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+                    ModelLifetime.shared.invalidate()
+                }
                 .environment(\.locale, Locale(identifier: "ru_RU"))
             #endif
         }

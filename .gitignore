@@ -15,3 +15,5 @@ __pycache__/
 
 Pods/
 InkMind.xcworkspace/
+*.gguf
+Vendor/llama.xcframework/

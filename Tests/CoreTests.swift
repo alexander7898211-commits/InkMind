@@ -414,6 +414,7 @@ struct CoreTests {
     @MainActor static func main() async throws {
         setbuf(stdout,nil)
         print("Checking first word in an empty note")
+        try await testInference()
         try testHandwriting()
         try testReflow()
         try testStudio()

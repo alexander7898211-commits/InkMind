@@ -44,7 +44,9 @@ assert target["name"] == "InkMind"
 assert objects[target["fileSystemSynchronizedGroups"][0]]["path"] == "InkMind.swiftpm/Sources"
 references = set(re.findall(r"\b[0-9A-F]{24}\b", files))
 declarations = re.findall(r"^\s*([0-9A-F]{24}) = \{", files, re.MULTILINE)
-assert references == set(declarations) and len(declarations) == len(references) == 17
+assert references == set(declarations) and len(declarations) == len(references) == 23
+assert "InkLocal.m" in files and "Vendor/llama.xcframework" in files
+assert any(objects[phase]["isa"] == "PBXCopyFilesBuildPhase" for phase in target["buildPhases"])
 assert "InkMind.swiftpm/Sources" in files
 assert "InkRecognition.m" in files and "InkRecognition.h" in files
 for variant in ("Regular","Italic","Bold","BoldItalic"):
