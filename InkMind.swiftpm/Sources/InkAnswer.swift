@@ -181,13 +181,16 @@ final class InkSheet: UIView {
         show(text, range: NSRange(location: 0, length: text.length), phase: phase, finished: finished)
     }
 
-    static func handwriting(size: CGFloat) -> [NSAttributedString.Key: Any] {
+    static func penFont(_ size:CGFloat)->UIFont {
         _ = registered
+        return UIFont(name:"MarckScript-Regular",size:size)
+            ?? UIFont(name:"Palatino-Italic",size:size*0.86) ?? .italicSystemFont(ofSize:size)
+    }
+    static func handwriting(size: CGFloat) -> [NSAttributedString.Key: Any] {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = 7
         paragraph.lineBreakStrategy = []
-        let face = UIFont(name: "MarckScript-Regular", size: size)
-            ?? UIFont(name: "Palatino-Italic", size: size * 0.86) ?? .italicSystemFont(ofSize: size)
+        let face=penFont(size)
         return [.font: UIFontMetrics(forTextStyle: .body).scaledFont(for: face),
                 .foregroundColor: ink, .paragraphStyle: paragraph]
     }

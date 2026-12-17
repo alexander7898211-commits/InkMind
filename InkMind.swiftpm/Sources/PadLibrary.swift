@@ -2,69 +2,188 @@ import SwiftUI
 import PencilKit
 
 struct PadLibrary:View {
-    @ObservedObject private var store = PadStore.shared
-    @AppStorage("paper") private var paper = Paper.paper
+    @AppStorage("paper") private var paper=Paper.paper
     @State private var search=""
-    @State private var open:PadFile?
-    @State private var deletion:PadFile?
-    @State private var starred=false
-    private var matches:[PadFile] {
-        store.pads.filter { pad in
-            (!starred || pad.favorite) && (search.isEmpty || [pad.title,pad.tags,pad.bodyText].contains{$0.localizedCaseInsensitiveContains(search)})
-        }.sorted { ($0.favorite ? 1:0) > ($1.favorite ? 1:0) }
-    }
     var body:some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment:.leading,spacing:18){
-                    HStack {
-                        Button {open=PadFile(title:"Заметка · \(Date().formatted(date:.numeric,time:.shortened))")} label:{Label("Быстрая запись",systemImage:"square.and.pencil")}
-                        Spacer()
-                        Button {starred.toggle()} label:{InkGlyph(starred ? "star.fill":"star")}.accessibilityLabel("Избранное")
-                    }
-                    ScrollView(.horizontal,showsIndicators:false){
-                        HStack(spacing:16) {
-                            ForEach(LeafStyle.allCases,id:\.self){ style in
-                                Button {open=PadFile(title:style == .plain ? "Новый блокнот":style.rawValue,pages:[PadPage(style:style)])} label:{
-                                    VStack {Image(uiImage:PagePrint.paper(style)).resizable().frame(width:90,height:122)
-                                        .overlay(Rectangle().stroke(.secondary.opacity(0.35))).shadow(color:.black.opacity(0.1),radius:3,y:3)
-                                        Text(style.rawValue).font(.footnote)}
-                                }
-                            }
-                        }.padding(6)
-                    }
-                    Hairline()
-                    if let issue=store.issue {Text(issue).foregroundStyle(.secondary)}
-                    LazyVGrid(columns:[GridItem(.adaptive(minimum:150,maximum:220),spacing:26)],spacing:24) {
-                    ForEach(matches) { pad in
-                        Button {open=pad} label:{
-                            VStack(alignment:.leading,spacing:8) {
-                                PadCover(pad:pad).padding(.bottom,9)
-                                HStack {
-                                    if pad.favorite { Image(systemName:"star.fill") }
-                                    Text("\(pad.pages.count) стр.").monospacedDigit()
-                                    Spacer()
-                                    Text(pad.updated,format:.dateTime.day().month(.abbreviated))
-                                }.font(.caption)
-                                if !pad.tags.isEmpty {Text(pad.tags).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}
-                            }.contentShape(Rectangle())
-                        }.buttonStyle(.plain).contextMenu{
-                            Button("Избранное"){var copy=pad;copy.favorite.toggle();store.save(copy)}
-                            Button("Дублировать"){var copy=pad;copy.id=UUID();copy.source=nil;copy.title+=" · копия";store.save(copy)}
-                            Button("Удалить",role:.destructive){deletion=pad}
-                        }
-                    }
-                    }
-                    if matches.isEmpty {Text("Выберите бумагу выше, чтобы начать. Поиск учитывает текст и распознанные рукописи.").foregroundStyle(.secondary)}
-                }.padding(26)
-            }.background(PaperStock(paper:paper).ignoresSafeArea()).navigationTitle("Блокноты")
-                .searchable(text:$search,prompt:"Название, метка или текст")
+                PadCatalog(search:search,templates:true).padding(26)
+            }.background(PaperStock(paper:paper).ignoresSafeArea()).navigationTitle("Блокнот")
+                .searchable(text:$search,prompt:"Название, группа, метка или текст")
         }.printed(on:paper)
-            .fullScreenCover(item:$open){pad in PadEditor(pad:pad,initial:search.isEmpty ? 0 : (pad.pages.firstIndex{($0.text+" "+$0.recognition).localizedCaseInsensitiveContains(search)} ?? 0))}
-            .alert("Удалить блокнот вместе со всеми листами?",isPresented:Binding(get:{deletion != nil},set:{if !$0 {deletion=nil}})){
-                Button("Удалить",role:.destructive){if let deletion {store.erase(deletion)}}
-                Button("Отмена",role:.cancel){}
+    }
+}
+
+struct PadCatalog:View {
+    let search:String
+    let templates:Bool
+    @ObservedObject private var store=PadStore.shared
+    @AppStorage("padOrder") private var order=PadOrder.recent
+    @State private var open:PadFile?
+    @State private var editing:PadFile?
+    @State private var deletion:PadFile?
+    @State private var starred=false
+    @State private var group:String?
+    @State private var grade = -1
+    private var groups:[String] { PadMetadata.groups(store.pads) }
+    private var matches:[PadFile] {
+        order.ordered(store.pads.filter { pad in
+            guard !starred || pad.favorite, grade<0 || pad.grade==grade,
+                  group == nil || group==pad.groupName else{return false}
+            return search.isEmpty || [pad.title,pad.tags,pad.groupName].contains{$0.localizedCaseInsensitiveContains(search)}
+                || pad.bodyText.localizedCaseInsensitiveContains(search)
+        })
+    }
+    private func create(_ style:LeafStyle,quick:Bool=false){
+        let name=quick ? "Заметка · \(Date().formatted(date:.numeric,time:.shortened))" : (style == .plain ? "Новый блокнот":style.rawValue)
+        var pad=PadFile(title:name,pages:[PadPage(style:style)])
+        pad.favorite=starred;pad.group=group;pad.priority=max(0,grade)
+        open=pad
+    }
+    var body:some View {
+        let list=matches
+        VStack(alignment:.leading,spacing:18) {
+            HStack(spacing:16) {
+                Text(templates ? "Мои блокноты":"Записи").font(.system(.title2,design:.serif))
+                Text("\(list.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                Spacer()
+                Button{create(.plain,quick:true)}label:{Label("Быстрая запись",systemImage:"square.and.pencil")}
+                Menu {
+                    ForEach(LeafStyle.allCases,id:\.self){ style in Button(style.rawValue){create(style)} }
+                } label:{Label("Новый блокнот",systemImage:"plus")}
             }
+            if templates { gallery }
+            Hairline()
+            filters
+            if let issue=store.issue {Text(issue).foregroundStyle(.secondary)}
+            LazyVGrid(columns:[GridItem(.adaptive(minimum:154,maximum:220),spacing:26,alignment:.top)],spacing:24) {
+                ForEach(list) { card($0) }
+            }
+            if list.isEmpty {
+                Text(store.pads.isEmpty ? "Создайте первый блокнот или быструю запись." : "Ничего не найдено. Проверьте текст поиска и фильтры.").foregroundStyle(.secondary)
+            }
+        }
+        .onChange(of:groups){_,names in if let group,!group.isEmpty,!names.contains(group){self.group=nil}}
+        .fullScreenCover(item:$open){pad in
+            PadEditor(pad:pad,initial:search.isEmpty ? 0 : (pad.pages.firstIndex{($0.text+" "+$0.recognition).localizedCaseInsensitiveContains(search)} ?? 0))
+        }
+        .sheet(item:$editing){pad in PadDetails(pad:pad)}
+        .alert("Удалить блокнот вместе со всеми листами?",isPresented:Binding(get:{deletion != nil},set:{if !$0 {deletion=nil}})){
+            Button("Удалить",role:.destructive){if let deletion {store.erase(deletion)}}
+            Button("Отмена",role:.cancel){}
+        }
+    }
+
+    private var gallery:some View {
+        ScrollView(.horizontal,showsIndicators:false){
+            HStack(spacing:16) {
+                ForEach(LeafStyle.allCases,id:\.self){ style in
+                    Button {create(style)} label:{
+                        VStack {Image(uiImage:PagePrint.paper(style)).resizable().frame(width:90,height:122)
+                            .overlay(Rectangle().stroke(.secondary.opacity(0.35))).shadow(color:.black.opacity(0.1),radius:3,y:3)
+                            Text(style.rawValue).font(.footnote)}
+                    }
+                }
+            }.padding(6)
+        }
+    }
+    private var filters:some View {
+        ScrollView(.horizontal,showsIndicators:false){
+            HStack(spacing:19){
+                Menu {
+                    Button("Все группы"){group=nil}
+                    Button("Без группы"){group=""}
+                    ForEach(groups,id:\.self){name in Button(name){group=name}}
+                }label:{Label(group.map{$0.isEmpty ? "Без группы":$0} ?? "Все группы",systemImage:"folder")}
+                Menu {
+                    Picker("Приоритет",selection:$grade) {
+                        Text("Все уровни").tag(-1)
+                        ForEach(PadMetadata.grades.indices,id:\.self){i in Text(PadMetadata.grades[i]).tag(i)}
+                    }
+                }label:{Label(grade<0 ? "Все уровни":PadMetadata.grades[grade],systemImage:"flag")}
+                Button{starred.toggle()}label:{InkGlyph(starred ? "star.fill":"star")}.accessibilityLabel("Избранное")
+                Menu {
+                    Picker("Сортировка",selection:$order){
+                        ForEach(PadOrder.allCases,id:\.self){o in Text(o.rawValue).tag(o)}
+                    }
+                }label:{Label(order.rawValue,systemImage:"arrow.up.arrow.down")}
+                if starred || grade>=0 || group != nil {
+                    Button("Сбросить"){starred=false;grade = -1;group=nil}
+                }
+            }.font(.subheadline).frame(minHeight:44)
+        }
+    }
+    private func card(_ pad:PadFile)->some View {
+        VStack(alignment:.leading,spacing:4){
+            Button{open=pad}label:{
+                PadCover(pad:pad).padding(.bottom,9).contentShape(Rectangle())
+            }.buttonStyle(.plain).contextMenu{actions(pad)}
+            HStack(spacing:6){
+                if pad.favorite {Image(systemName:"star.fill")}
+                Text("\(pad.pages.count) стр.").monospacedDigit()
+                Text(pad.updated,format:.dateTime.day().month(.abbreviated)).foregroundStyle(.secondary)
+                Spacer(minLength:0)
+                Menu {actions(pad)} label:{Image(systemName:"ellipsis.circle").font(.title3).frame(width:40,height:42)}
+                    .accessibilityLabel("Настройки блокнота \(pad.title)")
+            }.font(.caption)
+            if !pad.groupName.isEmpty {Label(pad.groupName,systemImage:"folder").font(.caption).lineLimit(1)}
+            if pad.grade>0 {Label(PadMetadata.grades[pad.grade],systemImage:pad.grade==2 ? "flag.fill":"flag").font(.caption)}
+            if !pad.tags.isEmpty {Text(pad.tags).font(.caption2).foregroundStyle(.secondary).lineLimit(1)}
+        }
+    }
+    @ViewBuilder private func actions(_ pad:PadFile)->some View {
+        Button{editing=pad}label:{Label("Название, обложка и группа",systemImage:"slider.horizontal.3")}
+        Button(pad.favorite ? "Убрать из избранного":"В избранное"){var copy=pad;copy.favorite.toggle();store.save(copy)}
+        Button("Дублировать"){var copy=pad;copy.id=UUID();copy.source=nil;copy.title+=" · копия";store.save(copy)}
+        Button("Удалить",role:.destructive){deletion=pad}
+    }
+}
+
+private struct PadMetadata:View {
+    @Binding var pad:PadFile
+    static let grades=["Обычный","Важный","Приоритетный"]
+    static func groups(_ pads:[PadFile])->[String] {
+        Set(pads.map(\.groupName).filter{!$0.isEmpty}).sorted{$0.localizedStandardCompare($1) == .orderedAscending}
+    }
+    var body:some View {
+        Section("Блокнот"){
+            TextField("Название",text:$pad.title)
+            HStack {
+                TextField("Группа, например «Учёба»",text:Binding(get:{pad.group ?? ""},set:{pad.group=$0}))
+                Menu{
+                    Button("Без группы"){pad.group=nil}
+                    ForEach(Self.groups(PadStore.shared.pads),id:\.self){name in Button(name){pad.group=name}}
+                }label:{Image(systemName:"folder").frame(width:42,height:38)}.accessibilityLabel("Выбрать группу")
+            }
+            Picker("Приоритет",selection:Binding(get:{pad.grade},set:{pad.priority=$0})){
+                ForEach(Self.grades.indices,id:\.self){i in Text(Self.grades[i]).tag(i)}
+            }
+            TextField("Метки через запятую",text:$pad.tags)
+            Toggle("Избранное",isOn:$pad.favorite)
+        }
+    }
+}
+
+private struct PadDetails:View {
+    @State var pad:PadFile
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var store=PadStore.shared
+    @AppStorage("paper") private var paper=Paper.paper
+    var body:some View {
+        NavigationStack {
+            Form{
+                PadMetadata(pad:$pad)
+                PadCoverOptions(pad:$pad)
+                if let issue=store.issue {Text(issue)}
+            }.navigationTitle("Оформление блокнота").navigationBarTitleDisplayMode(.inline)
+                .toolbar{
+                    ToolbarItem(placement:.cancellationAction){Button("Отмена"){dismiss()}}
+                    ToolbarItem(placement:.confirmationAction){
+                        Button("Сохранить"){if store.save(pad){dismiss()}}
+                            .disabled(pad.title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+                    }
+                }
+        }.printed(on:paper)
     }
 }
 
@@ -322,9 +441,7 @@ struct PadEditor: View {
                             }
                         }
                     } else if mode=="info" {
-                        TextField("Название",text:$pad.title)
-                        TextField("Метки через запятую",text:$pad.tags)
-                        Toggle("Избранное",isOn:$pad.favorite)
+                        PadMetadata(pad:$pad)
                         PadCoverOptions(pad:$pad)
                     } else {
                         Button(mode=="delete" ? "Удалить лист безвозвратно":"Удалить слой безвозвратно",role:.destructive){

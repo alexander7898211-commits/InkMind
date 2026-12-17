@@ -14,7 +14,7 @@ struct Cabinet:View {
     @State private var picker=false
     @State private var draw=false
     @State private var photo:PhotosPickerItem?
-    @State private var zoom=UUID()
+    @StateObject private var zoom=WallZoom()
     @State private var reader:Book?
     @State private var adding=false
     @State private var name=""
@@ -37,12 +37,13 @@ struct Cabinet:View {
                 } label:{ HStack{Text(current.title).font(.system(.title3,design:.serif)).lineLimit(1);Image(systemName:"chevron.down").font(.caption)} }
                 Spacer()
                 Button{suggest=true}label:{Label("Найти связь",systemImage:"sparkles")}.labelStyle(.iconOnly)
-                Button{zoom=UUID()}label:{Image(systemName:"arrow.down.right.and.arrow.up.left")}
+                Button{zoom.canvas?.fitAll()}label:{Image(systemName:"arrow.down.right.and.arrow.up.left")}
                     .accessibilityLabel("Вся стена")
                 Button{lightMenu=true}label:{Image(systemName:"sun.max")}
                     .popover(isPresented:$lightMenu){VStack{Text("Направление света");Slider(value:$light,in:0.1...0.9)}.padding(22).frame(width:285).printed(on:paper)}
                 Menu {
                     Button("Книги, цитаты и вырезки"){picker=true}
+                    Button{detail=WallObject(caption:"",kind:"Стикер",stickerColor:0)}label:{Label("Стикер",systemImage:"note")}
                     ForEach(["Мысль","Персонаж","Гипотеза","Место","Цитата"],id:\.self){kind in
                         Button(kind){detail=WallObject(caption:"",kind:kind)}
                     }
@@ -51,7 +52,7 @@ struct Cabinet:View {
                 PhotosPicker(selection:$photo,matching:.images){Image(systemName:"photo").frame(width:36,height:42)}
             }.padding(.horizontal,18).frame(height:58)
             ZStack {
-                WallCanvas(board:current,books:library.books,mode:mode,night:paper == .night && !InkMode.active,light:light,zoomID:zoom,
+                WallCanvas(board:current,books:library.books,mode:mode,night:paper == .night && !InkMode.active,light:light,controller:zoom,
                            placed:save,select:{detail=$0},thread:connect,open:open)
                 if current.items.isEmpty {
                     VStack(spacing:16) {
@@ -60,12 +61,12 @@ struct Cabinet:View {
                         Button("Повесить книгу или цитату"){picker=true}.buttonStyle(.bordered)
                     }.padding(24).background(paper.color,in:RoundedRectangle(cornerRadius:12))
                 }
-            }
+            }.overlay(alignment:.bottomTrailing){WallControls(zoom:zoom,paper:paper).padding(14)}
             Picker("Действие",selection:$mode){
                 ForEach(WallMode.allCases,id:\.self){Text($0.rawValue).tag($0)}
             }.pickerStyle(.segmented).frame(maxWidth:520).padding(.top,13).padding(.horizontal)
             Text(mode == .link ? "Протяните нить между двумя предметами или коснитесь их по очереди." :
-                    (mode == .place ? "Перетащите предмет. Касание открывает настройки подвеса." : "Потяните и отпустите. Дважды коснитесь книги, чтобы её открыть."))
+                    (mode == .place ? "Перетащите предмет. Сведите пальцы для обзора стены." : "Потяните и отпустите. Дважды коснитесь книги, чтобы её открыть."))
                 .font(.footnote).foregroundStyle(.secondary).padding(10)
         }.printed(on:paper,shade:shade)
         .alert("Новая стена",isPresented:$adding){
@@ -76,11 +77,11 @@ struct Cabinet:View {
         .confirmationDialog("Удалить эту стену вместе с нитями?",isPresented:$removing,titleVisibility:.visible){
             Button("Удалить стену",role:.destructive){store.deleteBoard()}
         }
-        .sheet(isPresented:$picker){CabinetPicker(books:library.books,store:store){item in picker=false;detail=item}}
+        .sheet(isPresented:$picker){CabinetPicker(books:library.books,store:store,area:zoom.canvas?.insertion){item in picker=false;detail=item}}
         .sheet(isPresented:$draw){
             SketchGallery{ data in
                 if let drawing=try? PKDrawing(data:data),let photo=SketchRenderer.image(drawing,limit:1300,paper:true){
-                    store.put(WallObject(caption:"Скетч",kind:"Скетч"),image:photo)
+                    store.put(WallObject(caption:"Скетч",kind:"Скетч"),image:photo,near:zoom.canvas?.insertion)
                 }
             }
         }
@@ -93,7 +94,7 @@ struct Cabinet:View {
         .onChange(of:photo){_,item in
             guard let item else{return}
             Task{
-                if let bytes=try? await item.loadTransferable(type:Data.self),let image=UIImage(data:bytes){ store.put(WallObject(caption:"Фотография",kind:"Фото"),image:image) }
+                if let bytes=try? await item.loadTransferable(type:Data.self),let image=UIImage(data:bytes){ store.put(WallObject(caption:"Фотография",kind:"Фото"),image:image,near:zoom.canvas?.insertion) }
                 else{issue="Не удалось загрузить фото."}
                 photo=nil
             }
@@ -104,7 +105,7 @@ struct Cabinet:View {
     }
     private func save(_ item:WallObject){
         if let n=current.items.firstIndex(where:{$0.id==item.id}) {store.update{$0.items[n]=item}}
-        else {store.put(item)}
+        else {store.put(item,near:zoom.canvas?.insertion)}
     }
     private func connect(_ a:UUID,_ b:UUID){tie=current.threads.first{$0.connects(a,b)} ?? ThreadLink(from:a,to:b)}
     private func open(_ item:WallObject){
@@ -118,9 +119,30 @@ struct Cabinet:View {
     }
 }
 
+private struct WallControls:View {
+    @ObservedObject var zoom:WallZoom
+    let paper:Paper
+    var body:some View {
+        HStack(spacing:0){
+            Button{zoom.canvas?.magnify(0.75)}label:{Image(systemName:"minus").frame(width:44,height:44)}
+                .accessibilityLabel("Отдалить").disabled(zoom.percent<=10)
+            Menu {
+                Button("Показать все предметы"){zoom.canvas?.fitAll()}
+                ForEach([10,25,50,75,100,150,200,320],id:\.self){n in
+                    Button("\(n) %"){zoom.canvas?.setZoom(CGFloat(n)/100)}
+                }
+            }label:{Text("\(zoom.percent) %").monospacedDigit().frame(minWidth:62,minHeight:44)}
+            Button{zoom.canvas?.magnify(4/3)}label:{Image(systemName:"plus").frame(width:44,height:44)}
+                .accessibilityLabel("Приблизить").disabled(zoom.percent>=320)
+        }.font(.subheadline).background(paper.color,in:Capsule())
+            .overlay(Capsule().stroke(paper.print.opacity(0.18))).shadow(color:.black.opacity(0.1),radius:3,y:2)
+    }
+}
+
 private struct CabinetPicker:View {
     let books:[Book]
     @ObservedObject var store:WallStore
+    let area:CGRect?
     let editItem:(WallObject)->Void
     @Environment(\.dismiss) private var dismiss
     @State private var quotes=[WallObject]()
@@ -129,14 +151,14 @@ private struct CabinetPicker:View {
             List {
                 Section("На стене") {ForEach(store.current.items){item in Button(item.caption){editItem(item)}}}
                 Section("Добавить книгу"){
-                    ForEach(books.filter{!$0.previewOnly}){book in Button(book.title){store.put(.book(book));dismiss()}}
+                    ForEach(books.filter{!$0.previewOnly}){book in Button(book.title){store.put(.book(book),near:area);dismiss()}}
                 }
                 Section("Добавить цитату"){
-                    ForEach(quotes){item in Button(item.caption){store.put(item);dismiss()}.lineLimit(3)}
+                    ForEach(quotes){item in Button(item.caption){store.put(item,near:area);dismiss()}.lineLimit(3)}
                 }
                 Section("С других стен"){
                     ForEach(store.boards.filter{$0.id != store.current.id}){board in
-                        ForEach(board.items){item in Button(item.caption){var copy=item;copy.id=UUID();store.put(copy);dismiss()}.lineLimit(2)}
+                        ForEach(board.items){item in Button(item.caption){var copy=item;copy.id=UUID();store.put(copy,near:area);dismiss()}.lineLimit(2)}
                     }
                 }
             }.navigationTitle("Предметы").toolbar{Button("Готово"){dismiss()}}
@@ -168,6 +190,20 @@ private struct CardEditor:View {
                     ShareLink(item:url)
                 }
                 TextField("Подпись",text:$item.caption,axis:.vertical).lineLimit(2...8)
+                if item.kind=="Стикер" && !InkMode.active {
+                    Section("Цвет стикера"){
+                        LazyVGrid(columns:[GridItem(.adaptive(minimum:47))]){
+                            ForEach(WallArtwork.colors.indices,id:\.self){n in
+                                Button{item.stickerColor=n}label:{
+                                    RoundedRectangle(cornerRadius:5)
+                                        .fill(Color(uiColor:UIColor(rgb:WallArtwork.colors[n])))
+                                        .frame(width:44,height:44)
+                                        .overlay{if (item.stickerColor ?? 0)==n {Image(systemName:"checkmark").foregroundStyle(.black)}}
+                                }.buttonStyle(.plain).accessibilityLabel(WallArtwork.names[n])
+                            }
+                        }
+                    }
+                }
                 if item.kind=="Книга" {
                     Text("Длина подвеса"); Slider(value:$item.length,in:0.03...0.28)
                 }

@@ -147,18 +147,16 @@ struct Reader: View {
     }
 
     private func footnotePanel(_ value:String)->some View {
-        VStack(alignment:.leading,spacing:4){
-            HStack{
-                Text("Сноска").font(.headline)
-                Spacer()
-                Button{footnote=nil}label:{ Image(systemName:"xmark").frame(width:44,height:44) }
-                    .accessibilityLabel("Закрыть сноску")
-            }
+        HStack(alignment:.top,spacing:10) {
             ScrollView {
                 Text(value).font(.system(size:max(17,min(24,size*0.85)),design:.serif))
                     .textSelection(.enabled).frame(maxWidth:.infinity,alignment:.leading)
-            }.frame(height:min(150,CGFloat(40+value.count/55*30)))
-        }.padding(.horizontal,22).padding(.bottom,19)
+                    .padding(.vertical,9)
+            }.frame(maxHeight:168).fixedSize(horizontal:false,vertical:true)
+                .scrollBounceBehavior(.basedOnSize)
+            Button{footnote=nil}label:{ Image(systemName:"xmark").frame(width:44,height:44) }
+                .accessibilityLabel("Закрыть сноску")
+        }.padding(.leading,22).padding(.trailing,10).padding(.vertical,10)
             .foregroundStyle(paper.print).background(paper.color)
             .overlay(alignment:.top){Rectangle().fill(paper.print.opacity(0.35)).frame(height:1)}
             .frame(maxWidth:820).padding(.horizontal,18)
@@ -177,8 +175,13 @@ struct Reader: View {
             let bottom: CGFloat = portrait ? 82 : 54
             VStack(spacing: 0) {
                 header.frame(height: 52).opacity(quiet ? 0 : 1).allowsHitTesting(!quiet)
-                page.overlay(alignment:leftHand ? .trailing:.leading){
-                    if let tool,sideTools && !quiet && !moving {MarginTools(paper:paper,tool:tool,pick:{pick($0)})}
+                HStack(spacing:0) {
+                    if !quiet {readingRail}
+                    page.overlay(alignment:.trailing){
+                        if let tool,sideTools && leftHand && !quiet && !moving {
+                            MarginTools(paper:paper,tool:tool,pick:{pick($0)})
+                        }
+                    }
                 }
                 footer(portrait: portrait).frame(height: bottom).opacity(quiet ? 0 : 1)
                     .allowsHitTesting(!quiet).overlay{if quiet {simpleFooter}}.zIndex(2)
@@ -301,31 +304,51 @@ struct Reader: View {
                 symbol(ribbon == nil ? "bookmark" : "bookmark.fill")
                     .foregroundStyle(Color(uiColor: (ribbon?.pigment ?? .graphite).color(paper == .night)))
             }.accessibilityLabel(ribbon == nil ? "Добавить закладку" : "Снять закладку")
-            Button {
-                answer.close()
-                selecting = false
-                warning = nil
-                pick(tool == nil ? .pencil : nil)
-            } label: { symbol(tool == nil ? "pencil" : "pencil.circle.fill") }.accessibilityLabel("Пометки")
-            Button {
-                pick(nil)
-                warning = nil
-                if answer.passage != nil { answer.close() }
-                else { selecting.toggle() }
-            } label: {
-                Group { if answer.passage == nil {QuillIcon()} else {Text("К тексту")} }
-                    .font(.system(.subheadline, design: .serif, weight: .semibold))
-                    .padding(.horizontal, 8).frame(minWidth: 42, minHeight: 34)
-                    .foregroundStyle(selecting ? paper.color : paper.print)
-                    .background(selecting ? paper.print : .clear, in: RoundedRectangle(cornerRadius: 5))
-            }.accessibilityLabel(answer.passage != nil ? "Вернуть текст" : "Обводка для ИИ")
-            Button { showAppearance = true } label: {
-                Text("Aa").font(.system(.title3, design: .serif)).frame(width: 44, height: 44)
-            }.accessibilityLabel("Шрифт и свет")
-                .popover(isPresented: $showAppearance) { appearance }
             Button{pick(nil);selecting=false;answer.close();quiet=true}label:{symbol("rectangle.dashed")}.accessibilityLabel("Только текст")
-            menu
         }.padding(.horizontal, 10)
+    }
+
+    @AppStorage("railOpacity") private var railOpacity=0.94
+    private var readingRail:some View {
+        let shape=RoundedRectangle(cornerRadius:InkMode.active ? 0:15)
+        return ScrollView(.vertical,showsIndicators:false) {
+            VStack(spacing:4) {
+                railButton("Пометки",active:tool != nil) {
+                    answer.close();selecting=false
+                    pick(tool == nil ? .pencil:nil)
+                } icon: { InkGlyph("pencil") }
+                railButton(answer.passage != nil ? "Вернуть текст":"Обводка для ИИ",active:selecting || answer.passage != nil) {
+                    pick(nil)
+                    if answer.passage != nil {answer.close();selecting=false}
+                    else {selecting.toggle()}
+                } icon: {
+                    if answer.passage == nil {QuillIcon()} else {InkGlyph("arrow.uturn.backward")}
+                }
+                Hairline().frame(width:26).padding(.vertical,3)
+                railButton("Шрифт и свет",active:showAppearance) {
+                    showAppearance=true
+                } icon: {Text("Aa").font(.system(.title3,design:.serif))}
+                .popover(isPresented:$showAppearance){appearance}
+                menu
+                if let tool,sideTools && !leftHand && !moving {
+                    Hairline().frame(width:26).padding(.vertical,3)
+                    ForEach(MarkTool.tools,id:\.self){mode in
+                        railButton(mode.rawValue,active:tool==mode){pick(mode)} icon:{InkGlyph(mode.symbol)}
+                    }
+                }
+            }.padding(4).background(paper.color.opacity(InkMode.active ? 1:railOpacity),in:shape)
+                .overlay(shape.stroke(paper.print.opacity(0.17),lineWidth:0.8))
+                .shadow(color:.black.opacity(0.05),radius:3,y:2).padding(.vertical,6)
+        }.frame(width:62).buttonStyle(.plain)
+    }
+
+    private func railButton<Icon:View>(_ label:String,active:Bool,action:@escaping ()->Void,@ViewBuilder icon:()->Icon)->some View {
+        Button(action:action) {
+            icon().frame(width:44,height:44)
+                .foregroundStyle(active ? paper.color:paper.print)
+                .background(active ? paper.print:.clear,in:RoundedRectangle(cornerRadius:InkMode.active ? 0:11))
+                .contentShape(Rectangle())
+        }.accessibilityLabel(label).accessibilityAddTraits(active ? .isSelected:[])
     }
 
     private func symbol(_ name: String) -> some View {
@@ -488,49 +511,8 @@ struct Reader: View {
 
     private var appearance: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("Страница").font(.system(.title2, design: .serif))
-                if !InkMode.active {
-                Picker("Тема", selection: $paper) {
-                    ForEach(Paper.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }.pickerStyle(.segmented)
-                }
-                HStack {
-                    InkGlyph("sun.min")
-                    Slider(value: Binding(get: { 1 - shade }, set: { shade = 1 - $0 }), in: 0.45...1)
-                        .accessibilityLabel("Яркость страницы")
-                    InkGlyph("sun.max")
-                }
-                HStack {
-                    Text("Холоднее")
-                    Slider(value: $warmth, in: -1...1).accessibilityLabel("Оттенок страницы")
-                    Text("Теплее")
-                }.font(.footnote)
-                Hairline()
-                if book.isPDF {
-                    Text("Для увеличения страницы, таблицы или рисунка разведите два пальца в режиме чтения.")
-                } else {
-                    Picker("Шрифт", selection: $typeface) {
-                        ForEach(Typeface.allCases, id: \.self) { item in
-                            Text(item.rawValue).font(Font(item.font(18))).tag(item)
-                        }
-                    }.pickerStyle(.menu)
-                    DyePicker(title: "Цвет текста книги", selected: $printColor)
-                    Text("На рассвете море отступило.").foregroundStyle(Color(uiColor: printColor.printed(on: paper))).font(Font(typeface.font(size))).lineLimit(2)
-                    HStack { Text("Кегль \(Int(size))"); Slider(value: $size, in: 15...36, step: 1) }
-                    HStack { Text("Интервал"); Slider(value: $spacing, in: 1...16, step: 1) }
-                    HStack { Text("Поля"); Slider(value: $margin, in: 14...104, step: 2) }
-                    Toggle("Разворот в альбомном режиме", isOn: $spread).font(.subheadline)
-                }
-                InkLook()
-                HStack {Text("Перо");Slider(value:$nib,in:0.6...10)}
-                HStack {Text("Маркер");Slider(value:$highWidth,in:8...65)}
-                if !InkMode.active { Button("Вернуть обычный вид") {
-                    shade = 0; warmth = 0; paper = .paper; typeface = .georgia
-                    printColor = .graphite; size = 23; spacing = 7; margin = 52; spread = true
-                } }
-            }.padding(20)
-        }.frame(width: 365, height: book.isPDF ? 320 : 550).printed(on: paper, shade: shade)
+            ReadingAppearance(isPDF:book.isPDF).padding(20)
+        }.frame(width:365,height:book.isPDF ? 415:610).printed(on:paper,shade:shade)
     }
 
     private var strokeWidth:Double {
@@ -636,5 +618,86 @@ private struct NotesView: View {
             }.background(PaperStock(paper: paper).ignoresSafeArea()).navigationTitle("Ответы ИИ")
                 .toolbar { Button("Готово") { dismiss() } }
         }.printed(on: paper)
+    }
+}
+
+struct ReadingAppearance:View {
+    var isPDF=false
+    @AppStorage("paper") private var paper = Paper.paper
+    @AppStorage("shade") private var shade = 0.0
+    @AppStorage("warmth") private var warmth = 0.0
+    @AppStorage("printColor") private var printColor = InkColor.graphite
+    @AppStorage("font") private var typeface = Typeface.georgia
+    @AppStorage("size") private var size = 23.0
+    @AppStorage("spacing") private var spacing = 7.0
+    @AppStorage("margin") private var margin = 52.0
+    @AppStorage("spread") private var spread = true
+    @AppStorage("nibWidth") private var nib=2.4
+    @AppStorage("highlightWidth") private var highWidth=31.0
+
+    var body:some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if !isPDF { sample }
+            if !InkMode.active {
+            Picker("Тема", selection: $paper) {
+                ForEach(Paper.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.pickerStyle(.segmented)
+            }
+            HStack {
+                InkGlyph("sun.min")
+                Slider(value: Binding(get: { 1 - shade }, set: { shade = 1 - $0 }), in: 0.45...1)
+                    .accessibilityLabel("Яркость страницы")
+                InkGlyph("sun.max")
+            }
+            HStack {
+                Text("Холоднее")
+                Slider(value: $warmth, in: -1...1).accessibilityLabel("Оттенок страницы")
+                Text("Теплее")
+            }.font(.footnote)
+            Hairline()
+            if isPDF {
+                Text("Для увеличения страницы, таблицы или рисунка разведите два пальца в режиме чтения.")
+            } else {
+                Picker("Шрифт", selection: $typeface) {
+                    ForEach(Typeface.allCases, id: \.self) { item in
+                        Text(item.rawValue).font(Font(item.font(18))).tag(item)
+                    }
+                }.pickerStyle(.menu)
+                DyePicker(title: "Цвет текста книги", selected: $printColor)
+                HStack { Text("Кегль \(Int(size))"); Slider(value: $size, in: 15...36, step: 1) }
+                HStack { Text("Интервал"); Slider(value: $spacing, in: 1...16, step: 1) }
+                HStack { Text("Поля"); Slider(value: $margin, in: 14...104, step: 2) }
+                Toggle("Разворот в альбомном режиме", isOn: $spread).font(.subheadline)
+            }
+            InkLook()
+            HStack {Text("Перо");Slider(value:$nib,in:0.6...10)}
+            HStack {Text("Маркер");Slider(value:$highWidth,in:8...65)}
+            if !InkMode.active { Button("Вернуть обычный вид") {
+                shade = 0; warmth = 0; paper = .paper; typeface = .georgia
+                printColor = .graphite; size = 23; spacing = 7; margin = 52; spread = true
+            }.buttonStyle(.borderless) }
+        }
+    }
+
+    private var sample:some View {
+        GeometryReader { area in
+            let inset=min(area.size.width*0.16,CGFloat(margin)*0.46)
+            HStack(spacing:0){
+                passage("На рассвете море отступило. На песке остались тонкие нити водорослей.",inset)
+                if spread {
+                    Rectangle().fill(paper.print.opacity(0.18)).frame(width:1)
+                    passage("За дюнами показался парус. Ветер перелистнул страницу.",inset)
+                }
+            }.background(PaperStock(paper:paper))
+        }.frame(height:164)
+            .clipShape(RoundedRectangle(cornerRadius:8))
+            .overlay(RoundedRectangle(cornerRadius:8).stroke(paper.print.opacity(0.18)))
+            .accessibilityLabel("Пример страницы")
+    }
+    private func passage(_ words:String,_ inset:CGFloat)->some View {
+        Text(words).font(Font(typeface.font(size))).lineSpacing(spacing)
+            .foregroundStyle(Color(uiColor:printColor.printed(on:paper)))
+            .frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.topLeading)
+            .padding(.horizontal,inset).padding(.vertical,14)
     }
 }

@@ -17,13 +17,11 @@ struct PreferencesPage:View {
         NavigationStack {
             Form {
                 DisplayControls()
-                Section("Оформление"){
-                    if !InkMode.active {
-                    Picker("Бумага",selection:$paper){ForEach(Paper.allCases,id:\.self){Text($0.rawValue)}}.pickerStyle(.segmented)
-                    Toggle("Цветные обложки",isOn:$covers)
-                    }
-                    InkLook()
+                Section("Текст и свет"){
+                    ReadingAppearance().padding(.vertical,8)
+                        .listRowBackground(paper.color)
                 }
+                if !InkMode.active {Section("Библиотека"){Toggle("Цветные обложки",isOn:$covers)}}
                 Section("Распознавание почерка") { WritingLanguage() }
                 Section("Чтение"){
                     Button{ai=true}label:{HStack{QuillIcon();Text("Искусственный интеллект")}}
@@ -53,7 +51,8 @@ struct PreferencesPage:View {
                         Text("Выберите установленный сервис в системном меню. Зрители увидят весь экран, включая уведомления.").font(.footnote)
                     }
                 }
-            }.navigationTitle("Параметры").sheet(isPresented:$ai){AISettings()}
+            }.scrollContentBackground(.hidden).background(PaperStock(paper:paper).ignoresSafeArea())
+                .navigationTitle("Параметры").sheet(isPresented:$ai){AISettings()}
         }.printed(on:paper)
     }
 }

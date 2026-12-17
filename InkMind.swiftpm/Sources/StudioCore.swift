@@ -99,6 +99,10 @@ struct PadFile: Codable, Identifiable {
     var coverFinish:Int?
     var coverSeal:String?
     var elastic:Bool?
+    var group:String?
+    var priority:Int?
+    var groupName:String { (group ?? "").trimmingCharacters(in:.whitespacesAndNewlines) }
+    var grade:Int { min(2,max(0,priority ?? 0)) }
     var bodyText: String {
         pages.map { [$0.text,$0.recognition].filter { !$0.isEmpty }.joined(separator:"\n") }.joined(separator:"\n\n")
     }
@@ -108,10 +112,27 @@ struct PadFile: Codable, Identifiable {
     }
 }
 
+enum PadOrder:String,CaseIterable {
+    case recent="По изменению",priority="По приоритету",title="По названию",pages="По числу страниц",group="По группам"
+    func ordered(_ pads:[PadFile])->[PadFile] {
+        pads.sorted { a,b in
+            switch self {
+            case .priority: if a.grade != b.grade {return a.grade>b.grade}
+            case .group: if a.groupName != b.groupName {return a.groupName.localizedStandardCompare(b.groupName) == .orderedAscending}
+            case .title: if a.title != b.title {return a.title.localizedStandardCompare(b.title) == .orderedAscending}
+            case .pages: if a.pages.count != b.pages.count {return a.pages.count>b.pages.count}
+            case .recent: if a.favorite != b.favorite {return a.favorite}
+            }
+            return a.updated>b.updated
+        }
+    }
+}
+
 struct WallObject: Identifiable,Codable {
     var id = UUID()
     var caption: String
     var kind = "Мысль"
+    var stickerColor:Int?
     var bookID: UUID?
     var section: Int?
     var offset = 0
@@ -121,6 +142,24 @@ struct WallObject: Identifiable,Codable {
     var length = 0.10
     var size = 1.0
 }
+// The original 0...1 coordinates occupy the middle of the larger wall.
+enum WallSpace {
+    static let minimum:CGFloat=0.1
+    static let maximum:CGFloat=3.2
+    static let half:CGFloat=5
+    static func clamp(_ value:CGFloat)->CGFloat {min(maximum,max(minimum,value))}
+    static func position(_ n:Double)->Double {max(-4.2,min(5.2,n))}
+    static func pan(_ proposed:CGFloat,dimension:CGFloat,zoom:CGFloat)->CGFloat {
+        let start=dimension*(1-(half+0.5)*zoom)
+        let end=dimension*(half-0.5)*zoom
+        return min(end,max(start,proposed))
+    }
+    static func fit(_ region:CGRect,in size:CGSize)->CGFloat {
+        guard size.width>0,size.height>0,!region.isNull else{return 1}
+        return min(1,clamp(min(size.width/max(1,region.width),size.height/max(1,region.height))*0.92))
+    }
+}
+
 struct ThreadLink: Identifiable,Codable {
     var id = UUID()
     var from: UUID

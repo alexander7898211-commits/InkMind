@@ -2,15 +2,15 @@ import SwiftUI
 
 struct PadCover:View {
     let pad:PadFile
-    static let names = ["Каштан","Хвоя","Индиго","Корица","Бордо","Графит","Лён"]
-    static let pigments = [0x764537,0x334E42,0x2F425D,0x9F6334,0x6E303D,0x393834,0xBAA987]
-    static let seals = ["leaf","moon.stars","sun.max","mountain.2","pencil.tip","book.closed","sparkles","heart"]
+    static let names = ["Каштан","Хвоя","Индиго","Корица","Бордо","Графит","Лён","Море","Слива","Охра","Туман","Роза"]
+    static let pigments = [0x764537,0x334E42,0x2F425D,0x9F6334,0x6E303D,0x393834,0xBAA987,0x235665,0x573454,0xC89D55,0xB4C3C9,0xC79B9B]
+    static let seals = ["leaf","moon.stars","sun.max","mountain.2","pencil.tip","book.closed","sparkles","heart","globe","flask","music.note","camera","brain","briefcase","graduationcap","pawprint","bookmark","feather","airplane","house"]
     static func color(_ n:Int)->Color {
         let c = pigments[pigments.indices.contains(n) ? n:0]
         return Color(red:Double(c >> 16)/255,green:Double((c>>8)&255)/255,blue:Double(c&255)/255)
     }
     private var tone:Color {Self.color(pad.coverFinish ?? Int(pad.id.uuid.0)%6)}
-    private var gold:Color { InkMode.active ? .white:Color(red:0.98,green:0.88,blue:0.65) }
+    private var gold:Color { [6,9,10,11].contains(pad.coverFinish ?? -1) ? Color(white:0.14) : InkMode.active ? .white:Color(red:0.98,green:0.88,blue:0.65) }
     var body:some View {
         GeometryReader { geo in
             let w=geo.size.width
@@ -55,13 +55,23 @@ struct PadCoverOptions:View {
                 PadCover(pad:pad).frame(width:110,height:158)
                 VStack(alignment:.leading,spacing:15) {
                     if !InkMode.active {
-                        Picker("Кожа",selection:Binding(get:{pad.coverFinish ?? Int(pad.id.uuid.0)%6},set:{pad.coverFinish=$0})) {
-                            ForEach(PadCover.names.indices,id:\.self){ i in Text(PadCover.names[i]).tag(i) }
+                        let chosen=pad.coverFinish ?? Int(pad.id.uuid.0)%6
+                        Text("Кожа · "+(PadCover.names.indices.contains(chosen) ? PadCover.names[chosen]:"Каштан")).font(.subheadline)
+                        LazyVGrid(columns:[GridItem(.adaptive(minimum:38),spacing:5)],spacing:5){
+                            ForEach(PadCover.names.indices,id:\.self){ i in
+                                Button{pad.coverFinish=i}label:{
+                                    Circle().fill(PadCover.color(i)).frame(width:32,height:32)
+                                        .overlay(Circle().stroke(Color.primary,lineWidth:1.6).padding(-3).opacity(chosen==i ? 1:0))
+                                        .frame(width:38,height:40)
+                                }.buttonStyle(.plain).accessibilityLabel(PadCover.names[i])
+                                    .accessibilityAddTraits(chosen==i ? .isSelected:[])
+                            }
                         }
                     }
                     Toggle("Резинка",isOn:Binding(get:{pad.elastic ?? true},set:{pad.elastic=$0}))
                 }
             }
+            Text("Знак на обложке").font(.subheadline)
             LazyVGrid(columns:[GridItem(.adaptive(minimum:42))]) {
                 ForEach(PadCover.seals,id:\.self) { icon in
                     Button {pad.coverSeal=icon} label:{

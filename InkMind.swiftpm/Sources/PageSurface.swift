@@ -103,6 +103,13 @@ final class PageTurns: ObservableObject {
 /// The same zero-padding TextKit geometry is used to break pages and paint them.
 /// Offsets always refer to the unmodified UTF-16 text of this book section.
 enum Typesetter {
+    // Match the link to the page even when the reader chooses burgundy body text.
+    static func referenceColor(_ style:Typography)->UIColor {
+        if InkMode.active {return .black}
+        let blue = style.printColor == .seal || style.printColor == .brown
+        if style.paper == .night {return UIColor(rgb:blue ? 0x7ADDF3:0xFFA087)}
+        return UIColor(rgb:blue ? 0x005987:0xA31A45)
+    }
     static func typeset(_ text: String, _ style: Typography, flow:[FlowSpan]?=nil) -> NSAttributedString {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineSpacing = style.spacing
@@ -116,7 +123,9 @@ enum Typesetter {
         if let flow {
             for span in flow where span.fits(source.length) {
                 if let note=span.note {
-                    result.addAttributes([.font:style.typeface.font(max(11,style.size*0.68)),
+                    let accent=referenceColor(style)
+                    result.addAttributes([.font:style.typeface.font(max(11,style.size*0.72)),
+                                          .foregroundColor:accent,.underlineColor:accent,
                                           .baselineOffset:style.size*0.31,
                                           .underlineStyle:NSUnderlineStyle.single.rawValue,
                                           NSAttributedString.Key("InkMindFootnote"):note],range:span.range)

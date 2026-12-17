@@ -8,7 +8,7 @@ enum InkMode {
 struct InkScreen:ViewModifier {
     @AppStorage("eInk") private var on=false
     @AppStorage("shade") private var shade=0.0
-    var ordinaryShade:Double=0
+    var ordinaryShade:Double?=nil
     func body(content:Content)->some View {
         content
             .grayscale(on ? 1:0)
@@ -19,7 +19,7 @@ struct InkScreen:ViewModifier {
                     Image(decorative:tile,scale:2,orientation:.up).resizable(resizingMode:.tile)
                         .opacity(0.074).ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
                 }
-                ReadingLight(shade:on ? shade : ordinaryShade)
+                ReadingLight(shade:on ? shade : (ordinaryShade ?? shade))
             }
     }
 }
@@ -56,17 +56,11 @@ struct PixelCurtain:View {
 
 struct DisplayControls:View {
     @AppStorage("eInk") private var enabled=false
-    @AppStorage("warmth") private var warmth=0.0
-    @AppStorage("shade") private var shade=0.0
     var body:some View {
         Section {
             Toggle("Электронная бумага · E-ink",isOn:Binding(get:{enabled},set:{ value in
                 if value != enabled { NotificationCenter.default.post(name:InkMode.toggle,object:nil) }
             }))
-            if enabled {
-                HStack {Text("Яркость");Slider(value:Binding(get:{1-shade},set:{shade=1-$0}),in:0.45...1)}
-                HStack {Text("Холоднее");Slider(value:$warmth,in:-1...1);Text("Теплее")}
-            }
         } footer:{
             Text("Матовая монохромная страница с задержкой обновления. Перо пишет чёрным без задержки. При возврате цвета прежних рисунков сохранятся.")
         }

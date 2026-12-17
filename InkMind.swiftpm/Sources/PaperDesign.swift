@@ -63,7 +63,7 @@ struct ReadingLight: View {
 }
 
 extension View {
-    func printed(on paper: Paper, shade: Double = 0) -> some View {
+    func printed(on paper: Paper, shade: Double? = nil) -> some View {
         self.foregroundStyle(paper.print)
             .tint(paper.print)
             .background(PaperStock(paper: paper).ignoresSafeArea())

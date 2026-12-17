@@ -12,10 +12,10 @@ struct LibraryMenu: View {
     @State private var selected = 0
     @State private var records = [UUID: ReadingRecord]()
     @AppStorage("shade") private var shade = 0.0
-    private let tabs = [("Книги", "books.vertical"), ("Календарь", "calendar"),
-                        ("Скетчи", "paintbrush.pointed"), ("Словарь", "text.book.closed"),
-                        ("Статистика", "chart.bar"), ("Связи","link"), ("Кабинет","pin"),
-                        ("Блокноты","book.closed"), ("Обмен","arrow.triangle.2.circlepath"), ("Параметры","slider.horizontal.3")]
+    private let tabs = [("Библиотека","books.vertical"), ("Календарь","calendar"),
+                        ("Блокнот","book.closed"), ("Словарь","text.book.closed"),
+                        ("Скетчи","paintbrush.pointed"), ("Связи","link"), ("Кабинет","pin"),
+                        ("Статистика","chart.bar"), ("Обмен","arrow.triangle.2.circlepath"), ("Параметры","slider.horizontal.3")]
     var body: some View {
         HStack(spacing: 0) {
             ScrollView(.vertical, showsIndicators:false) {
@@ -40,15 +40,14 @@ struct LibraryMenu: View {
                                     .symbolVariant(i == selected ? .fill : .none)
                                 Text(tabs[i].0).font(.system(size:11,weight:.medium))
                                     .lineLimit(1).minimumScaleFactor(0.73)
-                            }.frame(width:68, height:62)
+                            }.frame(width:74, height:61)
                                 .foregroundStyle(i == selected ? paper.color : paper.print)
                                 .background(i == selected ? paper.print : .clear,in:RoundedRectangle(cornerRadius:eink ? 0 : 12))
                         }.buttonStyle(.plain)
                             .accessibilityAddTraits(i == selected ? .isSelected : [])
                     }
-                }.padding(.top,18).frame(width:82)
-            }.frame(width:82).background(PaperStock(paper:paper).ignoresSafeArea())
-                .overlay(Color.black.opacity(shade).ignoresSafeArea().allowsHitTesting(false))
+                }.padding(.vertical,16).frame(width:88)
+            }.frame(width:88).printed(on:paper,shade:shade)
             Rectangle().fill(paper.print.opacity(0.17)).frame(width:0.6).ignoresSafeArea()
             ZStack {
                 // Keep the shelf and its file-open handler alive on every tab.
@@ -56,12 +55,12 @@ struct LibraryMenu: View {
                     .allowsHitTesting(selected == 0).accessibilityHidden(selected != 0)
                 switch selected {
                 case 1: CalendarPage(books:library.books, records:records)
-                case 2: SketchGallery()
+                case 2: PadLibrary()
                 case 3: DictionaryView(embedded:true)
-                case 4: StatisticsPage(books:library.books, records:records)
+                case 4: SketchGallery()
                 case 5: ConnectionsPage(library:library)
                 case 6: Cabinet(library:library)
-                case 7: PadLibrary()
+                case 7: StatisticsPage(books:library.books, records:records)
                 case 8: ExchangePage(library:library)
                 case 9: PreferencesPage()
                 default: EmptyView()
@@ -97,7 +96,7 @@ struct LibraryMenu: View {
         .tint(paper.print).preferredColorScheme(paper.scheme)
         .task { await Vocabulary.shared.importHistory(library.books) }
         .task(id:selected) {
-            guard selected == 1 || selected == 4 else { return }
+            guard selected == 1 || selected == 7 else { return }
             let books = library.books
             let snapshot = await Task.detached(priority:.utility) { () -> [UUID:ReadingRecord] in
                 var entries = [UUID:ReadingRecord]()

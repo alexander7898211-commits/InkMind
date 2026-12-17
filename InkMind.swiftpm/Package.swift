@@ -10,7 +10,7 @@ let package = Package(
             name: "InkMind",
             targets: ["AppModule"],
             bundleIdentifier: "app.inkmind.reader",
-            displayVersion: "0.5.2", bundleVersion: "8",
+            displayVersion: "0.5.3", bundleVersion: "9",
             appIcon: .placeholder(icon: .pencil),
             accentColor: .presetColor(.green),
             supportedDeviceFamilies: [.pad],

@@ -17,7 +17,22 @@ struct InkMindApp: App {
     }
 }
 
+struct InkWordmark:View {
+    @AppStorage("paper") private var paper=Paper.paper
+    var size:CGFloat=23
+    var body:some View {
+        HStack(alignment:.firstTextBaseline,spacing:-1.6){
+            Text(verbatim:"Ink").font(Font(InkSheet.penFont(size*1.52)))
+                .foregroundStyle(InkMode.active ? paper.print : Color(uiColor:InkColor.seal.printed(on:paper)))
+            Text(verbatim:"Mind").font(.system(size:size,weight:.medium,design:.monospaced))
+                .tracking(-size*0.055).foregroundStyle(paper.print)
+        }.fixedSize().accessibilityElement(children:.ignore).accessibilityLabel("InkMind")
+    }
+}
+
 struct Shelf: View {
+    @ObservedObject private var pads=PadStore.shared
+    @State private var records=false
     @ObservedObject var library: Library
     @AppStorage("paper") private var paper = Paper.paper
     @AppStorage("shade") private var shade = 0.0
@@ -65,45 +80,9 @@ struct Shelf: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
                     folderBar
-                    if prominent, query.isEmpty, let book = filtered.first {
-                        featured(book).contextMenu {
-                            bookActions(book)
-                            Button("Удалить из библиотеки", role: .destructive) { deleting = book }
-                        }
-                        Hairline()
-                    }
-                    HStack {
-                        Text(query.isEmpty ? (folder.isEmpty ? "Библиотека" : folder) : "Результаты").lineLimit(1).font(.system(.title2, design: .serif))
-                        Text("\(filtered.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                        Spacer()
-                        Button { importing = true } label: {
-                            Label("Добавить книги", systemImage: "plus").font(.subheadline.weight(.medium))
-                                .padding(.horizontal, 15).frame(minHeight: 43)
-                                .foregroundStyle(paper.color).background(paper.print, in: RoundedRectangle(cornerRadius: 6))
-                        }.disabled(library.importing)
-                    }
-                    if library.importing { HStack { ProgressView(); Text(library.importStatus) } }
-                    if prominent && query.isEmpty && filtered.count == 1 && library.books.count == 1 {
-                        VStack(alignment: .leading, spacing: 10) {
-                            Text("Выберите одну или несколько книг в «Файлах».").font(.system(.body, design: .serif))
-                            Text("EPUB   ·   FB2   ·   PDF   ·   Office   ·   Фото").font(.caption).tracking(1.3)
-                        }.foregroundStyle(.secondary)
-                    } else if filtered.isEmpty {
-                        ContentUnavailableView(query.isEmpty ? "Пока нет книг" : "Ничего не найдено",
-                                               systemImage: "books.vertical",
-                                               description: Text("Проверьте фильтры или выберите документы в «Файлах»."))
-                    } else {
-                        LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:16,alignment:.top),
-                                               count:asList ? 1 : columns),spacing:asList ? 16 : 26) {
-                            ForEach(Array(filtered.dropFirst(prominent && query.isEmpty ? 1 : 0))) { book in
-                                Button { open(book) } label: { tile(book) }.buttonStyle(.plain)
-                                    .contextMenu {
-                                        bookActions(book)
-                                        Button("Удалить из библиотеки", role: .destructive) { deleting = book }
-                                    }
-                            }
-                        }
-                    }
+                    if records {
+                        PadCatalog(search:query,templates:false)
+                    } else { bookShelf }
                 }
                 .frame(maxWidth: 1050, alignment: .leading)
                 .padding(.horizontal, 28).padding(.vertical, 22)
@@ -111,28 +90,31 @@ struct Shelf: View {
             .scrollIndicators(.hidden)
             .background(PaperStock(paper: paper).ignoresSafeArea())
             .toolbarBackground(paper.color, for: .navigationBar)
-            .navigationTitle("InkMind")
-            .searchable(text: $query, prompt: "Название или автор")
+            .navigationTitle("Библиотека").navigationBarTitleDisplayMode(.inline)
+            .searchable(text: $query, prompt: records ? "Название, группа или текст" : "Название или автор")
             .toolbar {
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    Button {shelfStyle=true} label:{Label("Вид полки",systemImage:"square.grid.2x2")}
-                        .popover(isPresented:$shelfStyle) { shelfOptions }
-                    Button {family=FamilyTarget(start:true)} label:{
-                        Label("Синхронизировать",systemImage:"arrow.triangle.2.circlepath").labelStyle(.titleAndIcon)
-                    }.disabled(library.importing)
-                    Menu {
-                        Toggle("Избранное",isOn:$starred)
-                        Picker("Папка",selection:$folder) {
-                            Text("Все папки").tag("")
-                            ForEach(folders,id:\.self) { Text($0).tag($0) }
-                        }
-                        Picker("Метка",selection:$tag) {
-                            Text("Все метки").tag("")
-                            ForEach(Set(library.books.flatMap { $0.tags ?? [] }).sorted(),id:\.self) { Text($0).tag($0) }
-                        }
-                        Button("Сбросить фильтры") { folder = ""; tag = ""; starred = false }
-                    } label: { Label("Фильтры",systemImage:!folder.isEmpty || !tag.isEmpty || starred ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
-                    Button { settings = true } label: { Label("Настройки ИИ", systemImage: "gearshape") }
+                ToolbarItem(placement:.topBarLeading){InkWordmark()}
+                if !records {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button {shelfStyle=true} label:{Label("Вид полки",systemImage:"square.grid.2x2")}
+                            .popover(isPresented:$shelfStyle) { shelfOptions }
+                        Button {family=FamilyTarget(start:true)} label:{
+                            Label("Синхронизировать",systemImage:"arrow.triangle.2.circlepath").labelStyle(.titleAndIcon)
+                        }.disabled(library.importing)
+                        Menu {
+                            Toggle("Избранное",isOn:$starred)
+                            Picker("Папка",selection:$folder) {
+                                Text("Все папки").tag("")
+                                ForEach(folders,id:\.self) { Text($0).tag($0) }
+                            }
+                            Picker("Метка",selection:$tag) {
+                                Text("Все метки").tag("")
+                                ForEach(Set(library.books.flatMap { $0.tags ?? [] }).sorted(),id:\.self) { Text($0).tag($0) }
+                            }
+                            Button("Сбросить фильтры") { folder = ""; tag = ""; starred = false }
+                        } label: { Label("Фильтры",systemImage:!folder.isEmpty || !tag.isEmpty || starred ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
+                        Button { settings = true } label: { Label("Настройки ИИ", systemImage: "gearshape") }
+                    }
                 }
             }
         }.printed(on: paper, shade: shade)
@@ -142,11 +124,11 @@ struct Shelf: View {
             TextField("Название",text:$folderName)
             Button("Создать") {
                 let name = folderName.trimmingCharacters(in:.whitespacesAndNewlines)
-                guard !name.isEmpty else { return }
+                guard !name.isEmpty, !reservedFolder(name) else { return }
                 let saved = (try? JSONDecoder().decode([String].self,from:emptyFolders)) ?? []
                 emptyFolders = (try? JSONEncoder().encode(Array(Set(saved+[name])))) ?? emptyFolders
-                folder=""; folderName=""
-            }
+                records=false; folder=""; folderName=""
+            }.disabled(reservedFolder(folderName.trimmingCharacters(in:.whitespacesAndNewlines)))
             Button("Отмена",role:.cancel){}
         } message:{Text("Зажмите книгу и выберите «Переместить в папку».")}
         .quickLookPreview($quick)
@@ -160,6 +142,7 @@ struct Shelf: View {
         .fileImporter(isPresented: $importing, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls):
+                records=false
                 let current=folder
                 query="";tag="";starred=false
                 Task { await library.add(urls,collection:current) }
@@ -170,7 +153,7 @@ struct Shelf: View {
         .onOpenURL { url in
             guard url.isFileURL else { return }
             reader = nil
-            folder="";tag="";starred=false
+            records=false;folder="";tag="";starred=false
             query = ""
             Task { await library.add([url]) }
         }
@@ -185,20 +168,79 @@ struct Shelf: View {
         }
     }
 
+    @ViewBuilder private var bookShelf:some View {
+        if prominent, query.isEmpty, let book = filtered.first {
+            featured(book).contextMenu {
+                bookActions(book)
+                Button("Удалить из библиотеки", role: .destructive) { deleting = book }
+            }
+            Hairline()
+        }
+        HStack {
+            Text(query.isEmpty ? (folder.isEmpty ? "Библиотека" : folder) : "Результаты").lineLimit(1).font(.system(.title2, design: .serif))
+            Text("\(filtered.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            Spacer()
+            Button { importing = true } label: {
+                Label("Добавить книги", systemImage: "plus").font(.subheadline.weight(.medium))
+                    .padding(.horizontal, 15).frame(minHeight: 43)
+                    .foregroundStyle(paper.color).background(paper.print, in: RoundedRectangle(cornerRadius: 6))
+            }.disabled(library.importing)
+        }
+        if library.importing { HStack { ProgressView(); Text(library.importStatus) } }
+        if prominent && query.isEmpty && filtered.count == 1 && library.books.count == 1 {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("Выберите одну или несколько книг в «Файлах».").font(.system(.body, design: .serif))
+                Text("EPUB   ·   FB2   ·   PDF   ·   Office   ·   Фото").font(.caption).tracking(1.3)
+            }.foregroundStyle(.secondary)
+        } else if filtered.isEmpty {
+            ContentUnavailableView(query.isEmpty ? "Пока нет книг" : "Ничего не найдено",
+                                   systemImage: "books.vertical",
+                                   description: Text("Проверьте фильтры или выберите документы в «Файлах»."))
+        } else {
+            LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:16,alignment:.top),
+                                   count:asList ? 1 : columns),spacing:asList ? 16 : 26) {
+                ForEach(Array(filtered.dropFirst(prominent && query.isEmpty ? 1 : 0))) { book in
+                    Button { open(book) } label: { tile(book) }.buttonStyle(.plain)
+                        .contextMenu {
+                            bookActions(book)
+                            Button("Удалить из библиотеки", role: .destructive) { deleting = book }
+                        }
+                }
+            }
+        }
+    }
+
+    private func reservedFolder(_ name:String)->Bool {
+        ["Все книги","Записи"].contains { name.caseInsensitiveCompare($0) == .orderedSame }
+    }
+    private func chip(_ name:String,_ symbol:String,_ count:Int,_ selected:Bool,_ tap:@escaping ()->Void)->some View {
+        Button(action:tap) {
+            HStack(spacing:8) {
+                Image(systemName:symbol)
+                Text(name)
+                Text("\(count)").font(.caption.monospacedDigit()).opacity(0.7)
+            }.padding(.horizontal,14).frame(height:44)
+                .foregroundStyle(selected ? paper.color : paper.print)
+                .background(selected ? paper.print : paper.print.opacity(0.06),in:RoundedRectangle(cornerRadius:7))
+        }.buttonStyle(.plain).accessibilityAddTraits(selected ? .isSelected:[])
+    }
+
     private var folderBar:some View {
         ScrollView(.horizontal,showsIndicators:false) {
             HStack(spacing:10) {
-                ForEach([""]+folders,id:\.self) { name in
-                    Button {folder=name} label:{
-                        HStack(spacing:8) {
-                            Image(systemName:name.isEmpty ? "books.vertical" : "folder")
-                            Text(name.isEmpty ? "Все книги" : name)
-                            Text("\(name.isEmpty ? library.books.count : library.books.filter{$0.collection==name}.count)")
-                                .font(.caption.monospacedDigit()).opacity(0.7)
-                        }.padding(.horizontal,14).frame(height:44)
-                            .foregroundStyle(folder==name ? paper.color : paper.print)
-                            .background(folder==name ? paper.print : paper.print.opacity(0.06),in:RoundedRectangle(cornerRadius:7))
-                    }.buttonStyle(.plain)
+                chip("Все книги","books.vertical",library.books.count,!records && folder.isEmpty) {
+                    if records {query=""}
+                    records=false;folder="";tag="";starred=false
+                }
+                chip("Записи","book.closed",pads.pads.count,records) {
+                    if !records {query=""}
+                    records=true
+                }
+                ForEach(folders,id:\.self) { name in
+                    chip(reservedFolder(name) ? name+" · папка":name,"folder",library.books.filter{$0.collection==name}.count,!records && folder==name){
+                        if records {query=""}
+                        records=false;folder=name
+                    }
                     .contextMenu {
                         if !name.isEmpty && !library.books.contains(where:{$0.collection==name}) {
                             Button("Удалить пустую папку",role:.destructive) {

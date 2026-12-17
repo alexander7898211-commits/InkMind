@@ -298,6 +298,16 @@ struct CoreTests {
         var motion=HangingMotion(angle:0.6,speed:1)
         for _ in 0..<420 { motion.tick(1.0/30,length:119) }
         precondition(!motion.awake)
+        let view=CGSize(width:1024,height:768)
+        precondition(WallSpace.clamp(0)==0.1 && WallSpace.clamp(4)==3.2)
+        precondition(WallSpace.pan(-9999,dimension:1000,zoom:1)==(-4500))
+        precondition(abs(WallSpace.pan(9999,dimension:1000,zoom:0.1)-450)<0.001)
+        precondition(WallSpace.position(-3.2)==(-3.2) && WallSpace.position(9)==5.2)
+        let fit=WallSpace.fit(CGRect(x:-1024,y:0,width:4096,height:768),in:view)
+        precondition(abs(fit-0.23)<0.0001)
+        let sticker=WallObject(caption:"Улика",kind:"Стикер",stickerColor:4,x:-1.6,y:2.5)
+        let restored=try JSONDecoder().decode(WallObject.self,from:JSONEncoder().encode(sticker))
+        precondition(restored.stickerColor==4 && restored.x==(-1.6) && restored.y==2.5)
         var scene=Investigation()
         let x=WallObject(caption:"A"),y=WallObject(caption:"B")
         scene.items=[x,y];scene.threads=[ThreadLink(from:x.id,to:y.id)]
@@ -311,11 +321,16 @@ struct CoreTests {
                           CGRect(x:0,y:5,width:36,height:15),CGRect(x:31,y:30,width:25,height:14)]
         precondition(WritingAlphabet.join(["а","Д","потом","или"],boxes:glyphBoxes)=="Да или\nпотом")
         var bound = pad
+        bound.id=UUID();bound.group="  Учёба ";bound.priority=2;bound.title="Альбом"
         bound.coverFinish=2;bound.coverSeal="leaf";bound.elastic=false
         let roundTrip=try JSONDecoder().decode(PadFile.self,from:JSONEncoder().encode(bound))
         precondition(roundTrip.coverFinish==2 && roundTrip.coverSeal=="leaf" && roundTrip.elastic==false)
         let decoded=try JSONDecoder().decode(PadFile.self,from:JSONEncoder().encode(pad))
-        precondition(decoded.coverFinish==nil && decoded.elastic==nil)
+        precondition(decoded.coverFinish==nil && decoded.elastic==nil && decoded.grade==0 && decoded.groupName.isEmpty)
+        precondition(roundTrip.groupName=="Учёба" && roundTrip.grade==2)
+        precondition(PadOrder.priority.ordered([decoded,roundTrip]).first?.id==roundTrip.id)
+        precondition(PadOrder.group.ordered([roundTrip,decoded]).first?.id==decoded.id)
+        precondition(PadOrder.title.ordered([decoded,roundTrip]).first?.id==roundTrip.id)
         precondition(decoded.bodyText=="Задача" && PadSync.valid(decoded))
         precondition(PadSync.choose("a","b","c") == .conflict)
         precondition(PadSync.choose("a","b","a") == .download)

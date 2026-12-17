@@ -67,7 +67,7 @@ extension WallObject {
         body(&next[index])
         return persist(next)
     }
-    @discardableResult func put(_ source:WallObject,image:UIImage? = nil)->Bool {
+    @discardableResult func put(_ source:WallObject,image:UIImage? = nil,near area:CGRect?=nil)->Bool {
         var object = source
         if let image {
             let id = UUID()
@@ -81,8 +81,9 @@ extension WallObject {
         let locations:[(Double,Double)] = [(0.18,0.31),(0.5,0.38),(0.82,0.31),(0.3,0.78),(0.7,0.77),(0.5,0.75),(0.1,0.71),(0.9,0.74)]
         let n = current.items.count
         let pos = locations[n%locations.count]
-        object.x = pos.0 + Double(n/8%3)*0.024
-        object.y = pos.1 - Double(n/8%4)*0.027
+        let frame=area ?? CGRect(x:0,y:0,width:1,height:1)
+        object.x=WallSpace.position(frame.minX+frame.width*(pos.0+Double(n/8%3)*0.024))
+        object.y=WallSpace.position(frame.minY+frame.height*(pos.1-Double(n/8%4)*0.027))
         return update { $0.items.append(object) }
     }
 }
