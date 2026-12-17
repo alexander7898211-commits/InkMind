@@ -14,6 +14,7 @@ struct Book: Codable, Identifiable {
     var collection: String?
     var tags: [String]?
     var favorite: Bool?
+    var catalogSource: String?
     var familySource:FamilySource {FamilySource(id:id,folder:folder,format:format)}
     var previewOnly: Bool { OfficeFiles.previews.contains(format.lowercased()) }
     var isPDF: Bool { format == "PDF" || OfficeFiles.images.contains(format.lowercased()) }
@@ -228,6 +229,28 @@ final class Library: ObservableObject {
             try? FileManager.default.removeItem(at:book.folder)
             throw error
         }
+    }
+
+    func addClassic(_ item: Classic, text: String, cover: Data?) async throws {
+        guard canWrite else { throw BookError.missing }
+        guard !books.contains(where:{ $0.catalogSource == item.sourceID }) else { return }
+        let job = Task.detached(priority:.userInitiated) { () throws -> Book in
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+            try FileManager.default.createDirectory(at:folder,withIntermediateDirectories:true)
+            defer { try? FileManager.default.removeItem(at:folder) }
+            let epub = try item.makeEPUB(text,cover:cover,folder:folder)
+            try Task.checkCancellation()
+            return try ShelfFiles.ingest(epub)
+        }
+        var book = try await withTaskCancellationHandler(operation:{ try await job.value },onCancel:{ job.cancel() })
+        var committed = false
+        defer { if !committed { try? FileManager.default.removeItem(at:book.folder) } }
+        try Task.checkCancellation()
+        guard !books.contains(where:{ $0.catalogSource == item.sourceID }) else { return }
+        book.catalogSource = item.sourceID
+        book.genre = item.genre
+        try replace([book] + books)
+        committed = true
     }
 
     func add(_ urls: [URL],collection:String="") async {

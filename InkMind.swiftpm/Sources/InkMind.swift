@@ -57,6 +57,9 @@ struct InkWordmark:View {
 
 struct Shelf: View {
     @ObservedObject private var pads=PadStore.shared
+    @StateObject private var store = ClassicStore()
+    @State private var showCatalog = false
+    @State private var fromCatalog: Book?
     @State private var records=false
     @ObservedObject var library: Library
     @AppStorage("paper") private var paper = Paper.paper
@@ -158,6 +161,14 @@ struct Shelf: View {
                 }
             }
         }.printed(on: paper, shade: shade)
+        .fullScreenCover(isPresented:$showCatalog,onDismiss:{
+            if let book = fromCatalog { fromCatalog = nil; open(book) }
+        }) {
+            ClassicShop(store:store,library:library) { book in
+                fromCatalog = book
+                showCatalog = false
+            }
+        }
         .sheet(item:$coverBook) { book in CoverStudio(book:book){ revision=UUID() } }
         .onChange(of:folders) { _, names in if !names.contains(folder) { folder="" } }
         .alert("Новая папка",isPresented:$newFolder){
@@ -212,6 +223,7 @@ struct Shelf: View {
     }
 
     @ViewBuilder private var bookShelf:some View {
+        ClassicTransfer(store:store,library:library,read:open)
         if prominent, query.isEmpty, let book = filtered.first {
             featured(book).contextMenu {
                 bookActions(book)
@@ -223,11 +235,14 @@ struct Shelf: View {
             Text(query.isEmpty ? (folder.isEmpty ? "Библиотека" : folder) : "Результаты").lineLimit(1).font(.system(.title2, design: .serif))
             Text("\(filtered.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             Spacer()
+            CatalogButton { showCatalog = true }
             Button { importing = true } label: {
-                Label("Добавить книги", systemImage: "plus").font(.subheadline.weight(.medium))
-                    .padding(.horizontal, 15).frame(minHeight: 43)
+                ViewThatFits(in:.horizontal) {
+                    Label("Добавить книги", systemImage: "plus").fixedSize().padding(.horizontal,15)
+                    Image(systemName:"plus").frame(width:44)
+                }.font(.subheadline.weight(.medium)).frame(minHeight: 43)
                     .foregroundStyle(paper.color).background(paper.print, in: RoundedRectangle(cornerRadius: 6))
-            }.disabled(library.importing)
+            }.accessibilityLabel("Добавить книги из файлов").disabled(library.importing)
         }
         if library.importing { HStack { ProgressView(); Text(library.importStatus) } }
         if prominent && query.isEmpty && filtered.count == 1 && library.books.count == 1 {

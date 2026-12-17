@@ -461,6 +461,7 @@ struct CoreTests {
             catch { print("Direct model transfer failed",error.localizedDescription); exit(1) }
             return
         }
+        try testClassics()
         print("Checking first word in an empty note")
         try await testInference()
         try testHandwriting()

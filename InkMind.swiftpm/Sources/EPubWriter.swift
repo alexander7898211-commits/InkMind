@@ -45,7 +45,7 @@ private extension Data {
 
 enum EPubWriter {
     static func write(_ blocks:[ReflowBlock],title:String,author:String,center:Bool,
-                      folder:URL,cover:Data?) throws ->URL {
+                      folder:URL,cover:Data?,genre:String? = nil) throws ->URL {
         guard !blocks.isEmpty else {throw BookError.noText}
         let url=folder.appendingPathComponent("InkMind.epub")
         try Data().write(to:url,options:.atomic)
@@ -56,6 +56,7 @@ enum EPubWriter {
         try zip.add("META-INF/container.xml",#"<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container"><rootfiles><rootfile full-path="book.opf" media-type="application/oebps-package+xml"/></rootfiles></container>"#)
         let title=PaperFlow.xml(title.isEmpty ? "Книга":title)
         let author=PaperFlow.xml(author)
+        let subject=genre.map { "<dc:subject>\(PaperFlow.xml($0))</dc:subject>" } ?? ""
         let id="urn:uuid:"+UUID().uuidString
         let date=ISO8601DateFormatter().string(from:Date())
         let html=#"<html xmlns="http://www.w3.org/1999/xhtml" xmlns:epub="http://www.idpf.org/2007/ops" xml:lang="ru"><head>"#
@@ -102,7 +103,7 @@ enum EPubWriter {
         <package xmlns="http://www.idpf.org/2007/opf" version="3.0" unique-identifier="uid">
         <metadata xmlns:dc="http://purl.org/dc/elements/1.1/">
         <dc:identifier id="uid">\(id)</dc:identifier><dc:title>\(title)</dc:title>
-        <dc:creator>\(author)</dc:creator><dc:language>ru</dc:language>
+        <dc:creator>\(author)</dc:creator><dc:language>ru</dc:language>\(subject)
         <meta property="dcterms:modified">\(date)</meta></metadata>
         <manifest>\(manifest)</manifest><spine>\(spine)</spine></package>
         """)
