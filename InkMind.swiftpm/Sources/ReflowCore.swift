@@ -7,7 +7,7 @@ struct ReflowSettings:Equatable {
 }
 
 struct PrintRun {
-    let range:NSRange
+    var range:NSRange
     var italic=false,bold=false,raised=false
 }
 
@@ -168,7 +168,7 @@ enum PaperFlow {
                (abs(n-page-1)<=1 || folios[n-page,default:0]>=2) {
                 let skip=m.range.length
                 lines[0].text=(first.text as NSString).substring(from:skip)
-                lines[0].runs=first.runs.compactMap{run in
+                lines[0].runs=first.runs.compactMap{run -> PrintRun? in
                     var item=run
                     let end=NSMaxRange(run.range)-skip
                     guard end>0 else{return nil}
