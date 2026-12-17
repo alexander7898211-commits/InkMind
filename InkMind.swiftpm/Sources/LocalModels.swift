@@ -1,27 +1,8 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-private final class ModelProgress: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    let size: Int64
-    let report: @Sendable (Int64) -> Void
-    private var last: Int64 = 0
-
-    init(size: Int64, report: @escaping @Sendable (Int64) -> Void) {
-        self.size = size
-        self.report = report
-    }
-
-    // The async URLSession API returns the temporary URL directly.
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask,
-                    didFinishDownloadingTo location: URL) {}
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData written: Int64,
-                    totalBytesWritten total: Int64, totalBytesExpectedToWrite expected: Int64) {
-        if total > size { downloadTask.cancel(); return }
-        guard total - last >= 500_000 || total == size else { return }
-        last = total
-        report(total)
-    }
+extension LocalVariant {
+    var partial: URL { Self.folder.appendingPathComponent(digest + ".part") }
 }
 
 @MainActor final class LocalModels: ObservableObject {
@@ -29,6 +10,8 @@ private final class ModelProgress: NSObject, URLSessionDownloadDelegate, @unchec
     @Published private(set) var installed: LocalVariant?
     @Published private(set) var installing: LocalVariant?
     @Published private(set) var received: Int64 = 0
+    @Published private(set) var transfer = ""
+    @Published private(set) var paused: [LocalVariant: Int64] = [:]
     @Published private(set) var verifying = false
     @Published private(set) var deleting = false
     @Published var issue: String?
@@ -37,20 +20,41 @@ private final class ModelProgress: NSObject, URLSessionDownloadDelegate, @unchec
 
     private init() {
         #if !SWIFT_PACKAGE
+        reloadPartial()
         installed = LocalVariant.allCases.first { FileManager.default.fileExists(atPath: $0.file.path) }
         #endif
     }
 
-    func install(_ variant: LocalVariant, from input: URL? = nil) {
+    private func reloadPartial() {
+        paused = Dictionary(uniqueKeysWithValues: LocalVariant.allCases.map { ($0, ModelTransfer.length($0.partial)) })
+    }
+
+    func discard(_ variant: LocalVariant) {
+        guard installing == nil else { return }
+        do {
+            try FileManager.default.removeItem(at: variant.partial)
+            issue = nil
+        } catch { issue = error.localizedDescription }
+        reloadPartial()
+    }
+
+    func install(_ variant: LocalVariant, from input: URL? = nil, source: ModelSource = .automatic) {
         guard installed == nil, installing == nil, !deleting else { return }
         issue = nil
-        received = 0
+        received = input == nil ? ModelTransfer.length(variant.partial) : 0
+        transfer = input == nil ? "Подключение к серверу" : "Копирование"
         verifying = false
         installing = variant
         let id = UUID()
         request = id
         task = Task {
-            defer { installing = nil; verifying = false; task = nil }
+            defer {
+                request = UUID()
+                installing = nil
+                verifying = false
+                task = nil
+                reloadPartial()
+            }
             do {
                 var folder = LocalVariant.folder
                 try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
@@ -58,45 +62,38 @@ private final class ModelProgress: NSObject, URLSessionDownloadDelegate, @unchec
                 values.isExcludedFromBackup = true
                 try folder.setResourceValues(values)
                 if let free = try folder.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
-                    .volumeAvailableCapacityForImportantUsage, free < variant.bytes + 80_000_000 {
+                    .volumeAvailableCapacityForImportantUsage, free < variant.bytes - received + 80_000_000 {
                     throw LocalIssue.space
                 }
-                let tmp = folder.appendingPathComponent("install.partial")
-                if FileManager.default.fileExists(atPath: tmp.path) { try FileManager.default.removeItem(at: tmp) }
-                defer { try? FileManager.default.removeItem(at: tmp) }
+                let temporary = folder.appendingPathComponent("install.partial")
+                let file = input == nil ? variant.partial : temporary
+                if FileManager.default.fileExists(atPath: temporary.path) { try FileManager.default.removeItem(at: temporary) }
+                defer { if input != nil { try? FileManager.default.removeItem(at: temporary) } }
 
                 if let input {
-                    try await Self.copy(input, to: tmp, size: variant.bytes) { total in
+                    try await Self.copy(input, to: file, size: variant.bytes) { total in
                         Task { @MainActor in if self.request == id { self.received = total } }
                     }
+                    verifying = true
+                    try await Self.verify(file, model: variant)
                 } else {
-                    let progress = ModelProgress(size: variant.bytes) { total in
-                        Task { @MainActor in if self.request == id { self.received = total } }
+                    try await ModelTransfer.fetch(variant, source: source, to: file) { update in
+                        Task { @MainActor in
+                            guard self.request == id else { return }
+                            self.transfer = update.source.rawValue + " · " + update.stage
+                            self.received = update.received
+                            self.verifying = update.stage == "Проверка SHA-256"
+                        }
                     }
-                    let config = URLSessionConfiguration.ephemeral
-                    config.urlCache = nil
-                    config.httpCookieStorage = nil
-                    config.urlCredentialStorage = nil
-                    let session = URLSession(configuration: config)
-                    defer { session.invalidateAndCancel() }
-                    let (file, response) = try await session.download(for: URLRequest(url: variant.source), delegate: progress)
-                    defer { try? FileManager.default.removeItem(at: file) }
-                    guard let http = response as? HTTPURLResponse, http.url?.scheme == "https" else { throw LocalIssue.damaged }
-                    guard http.statusCode == 200 else { throw LocalIssue.download(http.statusCode) }
-                    try Task.checkCancellation()
-                    try FileManager.default.moveItem(at: file, to: tmp)
                 }
-                verifying = true
-                try await Self.verify(tmp, model: variant)
                 try Task.checkCancellation()
                 try FileManager.default.setAttributes([.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
-                                                       ofItemAtPath: tmp.path)
-                try FileManager.default.moveItem(at: tmp, to: variant.file)
+                                                       ofItemAtPath: file.path)
+                try FileManager.default.moveItem(at: file, to: variant.file)
                 installed = variant
+                for other in LocalVariant.allCases { try? FileManager.default.removeItem(at: other.partial) }
             } catch {
-                if !Task.isCancelled {
-                    issue = error is URLError ? "Не удалось скачать модель. Проверьте сеть или выберите проверенный файл GGUF." : error.localizedDescription
-                }
+                if !Task.isCancelled { issue = error.localizedDescription }
             }
         }
     }
@@ -147,7 +144,12 @@ private final class ModelProgress: NSObject, URLSessionDownloadDelegate, @unchec
 struct InferenceSettings: View {
     @Binding var mode: InferenceMode
     @ObservedObject private var models = LocalModels.shared
-    @State private var choice = LocalVariant.newer
+    @AppStorage("modelDownloadSource") private var modelSource = ModelSource.automatic
+    @AppStorage("modelDownloadChoice") private var choice = LocalVariant.newer
+    private var remaining: Int64 { models.paused[choice] ?? 0 }
+    private func amount(_ bytes: Int64) -> String {
+        ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+    }
     @State private var confirming = false
     @State private var importing = false
     @State private var testing = false
@@ -194,19 +196,37 @@ struct InferenceSettings: View {
             } else if let model = models.installing {
                 if models.verifying { ProgressView("Проверяю файл модели…") }
                 else {
-                    ProgressView(value: Double(models.received), total: Double(model.bytes)) {
-                        Text(model.rawValue + " · \(models.received / 1_000_000) из " + model.size)
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(models.transfer).font(.subheadline)
+                        ProgressView(value: Double(models.received), total: Double(model.bytes))
+                        if models.received > 0 {
+                            Text("\(amount(models.received)) из \(model.size) · \(Int(100 * models.received / model.bytes)) %")
+                                .font(.footnote.monospacedDigit())
+                        }
+                        Text("Оставьте InkMind открытым. При обрыве связи загрузку можно продолжить.")
+                            .font(.footnote).foregroundStyle(.secondary)
                     }
                 }
-                Button("Отменить загрузку", role: .cancel) { models.cancel() }
+                Button(models.verifying ? "Отменить проверку" : "Приостановить") { models.cancel() }
             } else {
                 Picker("Модель", selection: $choice) {
                     ForEach(LocalVariant.allCases, id: \.self) { model in
                         Text(model.rawValue + " · " + model.size).tag(model)
                     }
                 }.onChange(of: choice) { _, _ in models.issue = nil }
-                Button { models.install(choice) } label: {
-                    Label("Скачать модель · " + choice.size, systemImage: "arrow.down.circle")
+                Picker("Сервер загрузки", selection: $modelSource) {
+                    ForEach(ModelSource.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                if modelSource == .automatic {
+                    Text("Сначала Hugging Face. Если он не отвечает, InkMind попробует ModelScope.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                Button { models.install(choice, source: modelSource) } label: {
+                    Label(remaining > 0 ? "Продолжить · " + amount(remaining) + " из " + choice.size : "Скачать модель · " + choice.size,
+                          systemImage: "arrow.down.circle")
+                }
+                if remaining > 0 {
+                    Button("Удалить незавершённую загрузку", role: .destructive) { models.discard(choice) }
                 }
                 DisclosureGroup("Установить через «Файлы»") {
                     Text("Подойдёт только \(choice.source.lastPathComponent) из указанной сборки. InkMind проверит его перед установкой.").font(.footnote)

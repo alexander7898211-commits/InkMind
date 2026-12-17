@@ -139,6 +139,7 @@ struct PDFConverter:View {
                     Text("Только текст PDF").tag(2)
                 }
                 Toggle("Убирать номера страниц и колонтитулы",isOn:$job.settings.clean)
+                Toggle("Убирать адреса сайтов",isOn:$job.settings.removeWeb)
                 Toggle("Соединять переносы слов",isOn:$job.settings.hyphens)
                 Toggle("Сохранять курсив и жирный шрифт",isOn:$job.settings.emphasis)
             }
@@ -148,7 +149,7 @@ struct PDFConverter:View {
                     Toggle("По центру",isOn:$job.settings.center)
                     Toggle("Нумеровать заголовки без номера",isOn:$job.settings.number)
                 }
-                Toggle("Ссылки на сноски",isOn:$job.settings.notes)
+                Toggle("Сохранять книжные сноски",isOn:$job.settings.notes)
                 Toggle("Крупные иллюстрации",isOn:$job.settings.pictures)
             }
             Section{

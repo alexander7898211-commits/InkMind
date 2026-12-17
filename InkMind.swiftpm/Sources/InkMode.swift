@@ -24,33 +24,50 @@ struct InkScreen:ViewModifier {
     }
 }
 
-// One small precomputed field, drawn only for the duration of a display switch.
-struct PixelCurtain:View {
-    let start:Date
-    private static let tiles:[Path] = {
-        var seed:UInt32=93214
-        var paths=Array(repeating:Path(),count:32)
-        for y in 0..<136 {
-            for x in 0..<112 {
-                seed=seed &* 1664525 &+ 1013904223
-                let band = (Int(seed >> 24)*22/256 + y*6/136 + x*4/112)
-                paths[band].addRect(CGRect(x:CGFloat(x),y:CGFloat(y),width:1.04,height:1.04))
+// Precomputed paths let the outgoing and incoming prints share the same tiny
+// grains. Only their coverage changes, with a solid frame at the mode switch.
+struct PixelCurtain: View {
+    let start: Date
+    var reverse = false
+    private static let tiles: [Path] = {
+        var seed: UInt64 = 4267
+        func noise() -> Double {
+            seed = seed &* 6364136223846793005 &+ 1
+            return Double(seed >> 40) / 16777216
+        }
+        var paths = Array(repeating: Path(), count: 48)
+        for y in 0..<192 {
+            for x in 0..<160 {
+                let u = (Double(x) - 6) / 160
+                let v = (Double(y) - 22) / 192
+                let radius = hypot(u, v)
+                let contour = 0.035 * sin(13*u + 7*v) + 0.023 * cos(15*v - 8*u)
+                let time = 0.5 * radius + contour + 0.19 * noise() + 0.13 * noise()
+                let n = min(47, max(0, Int(time * 48)))
+                paths[n].addRect(CGRect(x: CGFloat(x), y: CGFloat(y), width: 1.08, height: 1.08))
             }
         }
         return paths
     }()
-    var body:some View {
-        TimelineView(.animation(minimumInterval:1.0/30)) { tick in
-            let time = tick.date.timeIntervalSince(start)
-            let fill = min(1,max(0,min(time,0.84-time)/0.33))
-            Canvas { graphics,size in
-                graphics.scaleBy(x:size.width/112,y:size.height/136)
-                let bound = Int(fill*32)
-                for i in 0..<bound {
-                    graphics.fill(Self.tiles[i],with:.color(Color(white:i+2>=bound && fill<1 ? 0.38:0.93)))
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30)) { tick in
+            let time = max(0,tick.date.timeIntervalSince(start))
+            let closing = time < 0.43
+            let progress = min(1.0, max(0.0, closing ? time / 0.36 : (time - 0.43) / 0.43))
+            let edge = Int(48 * progress)
+            Canvas { graphics, size in
+                graphics.scaleBy(x: size.width / 160, y: size.height / 192)
+                for i in Self.tiles.indices {
+                    let distance = closing ? edge - i - 1 : i - edge
+                    if distance < 0 { continue }
+                    let front = min(1.0, Double(distance) / 7.0)
+                    let fade = min(1.0, min(progress,1-progress) * 9)
+                    let imprint = (1 - front) * fade * (closing ? 0.64 : 0.40)
+                    let shade = (reverse ? 0.92 : 0.96) - imprint - (i % 3 == 0 ? 0.018 : 0)
+                    graphics.fill(Self.tiles[i], with: .color(Color(white:shade)))
                 }
             }
-        }.ignoresSafeArea().accessibilityHidden(true)
+        }.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 

@@ -7,6 +7,7 @@ struct LibraryMenu: View {
     @AppStorage("eInk") private var eink=false
     @Environment(\.accessibilityReduceMotion) private var reduced
     @State private var curtain:Date?
+    @State private var returningToColor = false
     @State private var refresh=false
     @State private var switching=false
     @State private var selected = 0
@@ -19,9 +20,24 @@ struct LibraryMenu: View {
     var body: some View {
         HStack(spacing: 0) {
             ScrollView(.vertical, showsIndicators:false) {
-                VStack(spacing: 10) {
+                VStack(spacing: 9) {
                     ForEach(tabs.indices, id:\.self) { i in
-                        if i == 1 { Hairline().frame(width: 38).padding(.vertical, 7) }
+                        if i == 1 {
+                            Button {
+                                NotificationCenter.default.post(name: InkMode.toggle, object: nil)
+                            } label: {
+                                VStack(spacing: 5) {
+                                    Image(systemName: "circle.lefthalf.filled").font(.system(size: 21))
+                                    Text("E-ink").font(.system(size: 11, weight: .semibold))
+                                }.frame(width: 74, height: 54)
+                                    .foregroundStyle(eink ? paper.color : paper.print)
+                                    .background(eink ? paper.print : paper.print.opacity(0.06),
+                                                in: RoundedRectangle(cornerRadius: eink ? 0 : 12))
+                            }.buttonStyle(.plain)
+                                .accessibilityLabel(eink ? "Выключить E-ink" : "Включить E-ink")
+                                .accessibilityAddTraits(eink ? .isSelected : [])
+                            Hairline().frame(width: 38).padding(.vertical, 5)
+                        }
                         Button {
                             guard !switching,selected != i else {return}
                             if !eink {selected=i}
@@ -75,13 +91,13 @@ struct LibraryMenu: View {
         .background(LockInstaller())
         .disabled(switching)
         .overlay {
-            if let curtain { PixelCurtain(start:curtain) }
+            if let curtain { PixelCurtain(start:curtain, reverse:returningToColor) }
             if refresh {Color(white:0.84).opacity(0.35).ignoresSafeArea().allowsHitTesting(false)}
         }
         .onReceive(NotificationCenter.default.publisher(for:InkMode.toggle)) { _ in
             guard !switching else{return}
             if reduced {eink.toggle();return}
-            switching=true;curtain=Date()
+            switching=true;returningToColor=eink;curtain=Date()
             Task { @MainActor in
                 try? await Task.sleep(for:.milliseconds(390))
                 eink.toggle()

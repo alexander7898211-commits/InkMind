@@ -65,6 +65,7 @@ struct Typography: Equatable {
 
 struct PageSurface: UIViewRepresentable {
     let book: Book
+    let stopLine: ReadingStop
     let index: Int
     let initialOffset: Double
     let jumpID: UUID
@@ -138,12 +139,17 @@ enum Typesetter {
         if let flow {
             for span in flow where span.italic != true && span.bold != true && span.fits(source.length) {
                 if let note=span.note {
-                    let accent=referenceColor(style)
+                    let accent: UIColor = InkMode.active ? .white : referenceColor(style)
                     result.addAttributes([.font:style.typeface.font(max(11,style.size*0.72)),
                                           .foregroundColor:accent,.underlineColor:accent,
                                           .baselineOffset:style.size*0.31,
                                           .underlineStyle:NSUnderlineStyle.single.rawValue,
                                           NSAttributedString.Key("InkMindFootnote"):note],range:span.range)
+                    if InkMode.active {
+                        result.addAttributes([.backgroundColor: UIColor.black,
+                            .font: UIFont.monospacedDigitSystemFont(ofSize:max(13,style.size*0.75),weight:.bold),
+                            .underlineStyle: 0, .kern: 1.5], range:span.range)
+                    }
                 } else {
                     let title=NSMutableParagraphStyle()
                     title.alignment=span.centered ? .center : .natural
@@ -282,6 +288,9 @@ final class ReadingSurface: UIView {
     private let overlay = InkOverlay()
     private let marginalia = Marginalia()
     private let handles = StickerTouch()
+    private let restLayer = UIView()
+    private var firstVisit = true
+    private var glowTask: Task<Void,Never>?
     private var pendingTurn: Task<Void,Never>?
     private let pageTap = UITapGestureRecognizer()
     private let message = UILabel()
@@ -328,13 +337,15 @@ final class ReadingSurface: UIView {
         message.numberOfLines = 0
         message.isHidden = true
         leaves.forEach { addSubview($0) }
-        [gutter, pdfView, message, marginalia, clearing, overlay, handles].forEach { addSubview($0) }
+        [gutter, pdfView, message, restLayer, marginalia, clearing, overlay, handles].forEach { addSubview($0) }
         overlay.completed = { [weak self] path in self?.select(path) }
         overlay.onCut = { [weak self] area in self?.marginalia.liveCut = area }
         handles.marks=marginalia
         handles.isMultipleTouchEnabled=true
         handles.tapped={ [weak self] item in self?.config?.onMark(item,false) }
         handles.commit={ [weak self] item,point in self?.move(item,to:point) }
+        restLayer.isUserInteractionEnabled = false
+        restLayer.clipsToBounds = true
         marginalia.isUserInteractionEnabled = false
         marginalia.backgroundColor = .clear
         pageTap.addTarget(self, action: #selector(tapped(_:)))
@@ -367,7 +378,11 @@ final class ReadingSurface: UIView {
             return
         }
         guard !config.selecting else { return }
-        if config.book.isPDF && pdfView.scaleFactor > pdfView.scaleFactorForSizeToFit * 1.03 { config.onCenter(); return }
+        if config.book.isPDF && pdfView.scaleFactor > pdfView.scaleFactorForSizeToFit * 1.03 {
+            rememberTap(touch)
+            config.onCenter()
+            return
+        }
         let location = gesture.location(in: self)
         if let leaf = leaves.first(where: { !$0.isHidden && $0.frame.contains(location) }),
            leaf.source.string.contains("⟦"),
@@ -382,7 +397,76 @@ final class ReadingSurface: UIView {
         let x = gesture.location(in: self).x / bounds.width
         if x < 0.28 { turn(-1) }
         else if x > 0.72 { turn(1) }
-        else { config.onCenter() }
+        else { rememberTap(location); config.onCenter() }
+    }
+
+    private func rememberTap(_ point: CGPoint) {
+        guard let config, ReadingStop.enabled else { return }
+        if config.book.isPDF, let page = pdfView.document?.page(at: config.index) {
+            let at = page.characterIndex(at: pdfView.convert(point, to:page))
+            if at != NSNotFound && at >= 0 { config.stopLine.mark(at) }
+        } else if let leaf = leaves.first(where:{ !$0.isHidden && $0.frame.contains(point) }),
+                  let word = leaf.words(section.string,in:overlay).first(where:{ $0.rect.insetBy(dx:-3,dy:-2).contains(point) }) {
+            config.stopLine.mark(word.range.location)
+        }
+    }
+
+    private func clearRest() {
+        glowTask?.cancel()
+        restLayer.layer.removeAllAnimations()
+        restLayer.subviews.forEach { $0.removeFromSuperview() }
+    }
+
+    func welcomeBack() {
+        clearRest()
+        guard config?.stopLine.highlight != nil else { return }
+        glowTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(210)) } catch { return }
+            self?.drawRest()
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            guard let self else { return }
+            let duration = UIAccessibility.isReduceMotionEnabled ? 0.0 : 0.55
+            UIView.animate(withDuration:duration) { self.restLayer.alpha = 0 }
+        }
+    }
+
+    private func drawRest() {
+        guard let config, let offset = config.stopLine.highlight, config.passage == nil else { return }
+        var rows = [CGRect]()
+        var target: CGRect
+        if config.book.isPDF, let page = pdfView.document?.page(at: config.index) {
+            let n = page.numberOfCharacters
+            guard n > offset, n < 60000,
+                  let hit = page.selection(for: NSRange(location:offset,length:1)),
+                  let visible = page.selection(for:NSRange(location:0,length:n)) else { return }
+            target = pdfView.convert(hit.bounds(for:page), from:page)
+            rows = visible.selectionsByLine().map { pdfView.convert($0.bounds(for:page),from:page) }
+        } else {
+            guard let leaf = leaves.first(where:{ !$0.isHidden && NSLocationInRange(offset, $0.span) }) else { return }
+            let hit = leaf.selectionRect(NSRange(location:offset,length:1))
+            target = hit.offsetBy(dx:leaf.frame.minX,dy:leaf.frame.minY)
+            let layout = leaf.sheet.layout
+            layout.enumerateLineFragments(forGlyphRange: NSRange(location:0,length:layout.numberOfGlyphs)) {
+                _, used, _, _, _ in
+                rows.append(self.convert(used.offsetBy(dx:0,dy:4), from:leaf.sheet))
+            }
+        }
+        rows = rows.filter { $0.width > 1 && $0.height > 0 && $0.intersects(bounds) }
+        guard !target.isNull, let closest = rows.indices.min(by:{
+            abs(rows[$0].midY - target.midY) < abs(rows[$1].midY - target.midY)
+        }) else { return }
+        let color: UIColor = InkMode.active ? .black : (config.style.paper == .night ? .systemYellow : UIColor(rgb:0xDA9617))
+        restLayer.frame = bounds
+        restLayer.alpha = 1
+        for i in ReadingEstimate.group(around:closest,total:rows.count) {
+            let band = UIView(frame:rows[i].insetBy(dx:-3,dy:0))
+            band.backgroundColor = color.withAlphaComponent(i == closest ? (InkMode.active ? 0.19 : 0.28) : 0.11)
+            band.layer.cornerRadius = InkMode.active ? 0 : 3
+            restLayer.addSubview(band)
+        }
+        let marker = UIView(frame:CGRect(x:target.minX, y:target.maxY, width:max(9,target.width), height:2))
+        marker.backgroundColor = color.withAlphaComponent(0.82)
+        restLayer.addSubview(marker)
     }
 
     @objc private func swiped(_ sender: UISwipeGestureRecognizer) {
@@ -433,6 +517,7 @@ final class ReadingSurface: UIView {
         }
         handles.reset()
         if !skipInsert && config.intercept(direction) {return}
+        clearRest()
         let target = first + columns * direction
         guard !config.book.isPDF, spans.indices.contains(target) else {
             guard (0..<config.book.count).contains(config.index + direction) else { return }
@@ -449,7 +534,8 @@ final class ReadingSurface: UIView {
 
     func configure(_ next: PageSurface) {
         let changed = config?.index != next.index || config?.book.id != next.book.id || config?.jumpID != next.jumpID
-        if changed { pendingTurn?.cancel();pendingTurn=nil;handles.reset() }
+        if changed { pendingTurn?.cancel();pendingTurn=nil;handles.reset();clearRest() }
+        if next.passage != nil && config?.passage == nil { clearRest() }
         handles.isHidden = next.selecting || next.passage != nil || (next.tool != nil && !next.choosingSticker) || next.pendingSticker != nil
         if changed || !next.selecting || next.passage != nil { questionTask?.cancel(); questionTask = nil }
         if changed || config?.style != next.style || config?.spread != next.spread {
@@ -519,7 +605,12 @@ final class ReadingSurface: UIView {
         guard canShow else { return }
         if config.book.isPDF {
             pdfView.autoScales = true
-            if let page = pdfView.document?.page(at: config.index) { pdfView.go(to: page) }
+            if let page = pdfView.document?.page(at: config.index) {
+                pdfView.go(to: page)
+                let text = pdfView.document?.allowsCopying == true && page.numberOfCharacters < 60000 ? (page.string ?? "") : ""
+                config.stopLine.display(section:config.index,text:text,
+                    span:NSRange(location:0,length:min(text.utf16.count,page.numberOfCharacters)),fraction:0)
+            }
             repaint()
             reportSize(bounds.size, columns: 1)
         } else {
@@ -539,6 +630,11 @@ final class ReadingSurface: UIView {
             showLeaves()
         }
         showInk()
+        if firstVisit { firstVisit = false; welcomeBack() }
+        else if restLayer.alpha > 0 && !restLayer.subviews.isEmpty {
+            restLayer.subviews.forEach { $0.removeFromSuperview() }
+            drawRest()
+        }
     }
 
     private func reportSize(_ size: CGSize, columns: Int) {
@@ -570,6 +666,7 @@ final class ReadingSurface: UIView {
         let saved = position
         guard spans.indices.contains(first) else { return }
         let visible = NSUnionRange(spans[first], spans[min(first + columns - 1, spans.count - 1)])
+        config.stopLine.display(section:config.index,text:section.string,span:visible,fraction:saved)
         DispatchQueue.main.async { [weak self] in
             guard self?.config?.jumpID == config.jumpID else { return }
             config.onPlace(page, count, saved, visible)

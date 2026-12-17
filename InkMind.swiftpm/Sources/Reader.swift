@@ -78,7 +78,8 @@ struct Reader: View {
         _marks = StateObject(wrappedValue: Marks(book))
         let page = min(book.count - 1, Int(book.position))
         _index = State(initialValue: page)
-        _offset = State(initialValue: book.position - Double(page))
+        let stop = ReadingStop.previous(book.positionKey, position: book.position)
+        _offset = State(initialValue: book.isPDF ? 0 : (stop?.fraction ?? (book.position - Double(page))))
     }
 
     private var style: Typography {
@@ -92,7 +93,7 @@ struct Reader: View {
 
     private var page: some View {
         let id = jumpID
-        return PageSurface(book: book, index: index, initialOffset: offset, jumpID: id, style: style, spread: spread,
+        return PageSurface(book: book, stopLine: meter.stopLine, index: index, initialOffset: offset, jumpID: id, style: style, spread: spread,
             selecting: selecting && aiMode != .disabled, circle: circle, tool: tool, pigment: InkMode.active ? .graphite : pigment, pendingSticker: pendingSticker,
             choosingSticker:moving,strokeWidth:strokeWidth,onClip:{image in pick(nil);clip=BookClip(image:image)},intercept:intercept,
             marks: quiet ? [] : marks.items.filter { $0.section == index && $0.bookmark != true && (!hidden.contains($0.tool) || (moving && $0.tool == .sticker)) },
@@ -100,6 +101,7 @@ struct Reader: View {
             eraseMode: eraseMode, onTrim: { items in marks.trim(items) },
             onMark: { mark, erase in
                 warning = nil
+                if !erase && mark.range.length > 0 { meter.stopLine.mark(mark.range.location) }
                 if erase { marks.save(mark, delete: true) }
                 else if mark.tool == .sticker {
                     if pendingSticker != nil {
@@ -124,6 +126,7 @@ struct Reader: View {
             script: animation && !voiceOver, onSelection: { passage in
                 warning = nil
                 skip = false
+                meter.stopLine.mark(passage.range.location)
                 if InferenceMode.enabled { answer.select(passage) }
             }, onError: { warning = $0 }, onPlace: { page, count, value, range in
                 guard jumpID == id else { return }
@@ -182,13 +185,13 @@ struct Reader: View {
     private var reading: Bool {
         scenePhase == .active && !showAppearance && !showSettings && !showNotes && !showDictionary &&
             navigation == nil && editing == nil && !followUp && game == nil && !drawingEditor && !timing &&
-            inserted == nil && clip == nil && tool == nil && answer.passage == nil && !seeking
+            inserted == nil && clip == nil && tool == nil && answer.passage == nil && !seeking && footnote == nil && !selecting
     }
 
     private var layout: some View {
         GeometryReader { geo in
             let portrait = geo.size.height >= geo.size.width
-            let bottom: CGFloat = portrait ? 82 : 54
+            let bottom: CGFloat = 82
             VStack(spacing: 0) {
                 Group {
                     if quiet {FocusHeader(paper:paper){quiet=false}}
@@ -221,7 +224,10 @@ struct Reader: View {
         }
         .statusBarHidden(quiet)
         .overlay(alignment:.top) { if !quiet {BadgeToast(paper:paper)} }
-        .onChange(of:scenePhase,initial:true) { _, phase in meter.foreground(phase == .active) }
+        .onChange(of:scenePhase,initial:true) { old, phase in
+            meter.foreground(phase == .active)
+            if old != .active && phase == .active { turns.page?.welcomeBack() }
+        }
         .onChange(of: reading, initial: true) { _, flag in meter.active(flag) }
         .onChange(of:answer.pending) { _, flag in if !flag { meter.sampleUsage() } }
         .onChange(of:drawingEditor) { _, flag in if !flag { meter.sampleUsage() } }
@@ -522,7 +528,7 @@ struct Reader: View {
                     Button { turns.turn(1) } label: { symbol("chevron.right") }
                         .disabled(index + 1 >= book.count && leaf >= leafCount && extra(at:currentPage)==nil).accessibilityLabel("Вперёд")
                 }.font(.system(.footnote, design:.serif)).frame(height:40)
-                if portrait && !selecting {
+                if !selecting {
                     if meter.map.count > 0 {
                         PageRail(count:meter.map.count, current:currentPage, bookmarks:ticks, paper:paper,
                                  jump:{ i in

@@ -332,6 +332,7 @@ final class Library: ObservableObject {
         do {
             try replace(books.filter { $0.id != book.id })
             UserDefaults.standard.removeObject(forKey: book.positionKey)
+            UserDefaults.standard.removeObject(forKey: book.positionKey + ".line")
             try FileManager.default.removeItem(at: book.folder)
         } catch { self.error = error.localizedDescription }
     }

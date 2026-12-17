@@ -3,6 +3,37 @@ import CryptoKit
 import CoreGraphics
 
 @MainActor func testInference() async throws {
+    let words = Array(stride(from: 0, to: 200, by: 4))
+    func estimated(_ seconds: Double, _ tapped: Bool = false) -> Int? {
+        ReadingEstimate.word(words, base: 20, elapsed: seconds, explicit: tapped, pace: 0.25, units: 200, pdf: false)
+    }
+    precondition(estimated(2) == nil && estimated(4) == 32 && estimated(60) == 196)
+    precondition(estimated(10, true) == 20 && estimated(14, true) == 28)
+    precondition(ReadingEstimate.group(around: 0, total: 2) == 0..<2)
+    precondition(ReadingEstimate.group(around: 15, total: 19) == 13..<16)
+    let stop = ReadingPoint(section: 4, offset: 75, length: 300, savedPosition: 4.2)
+    precondition(stop.matches(4.2) && !stop.matches(4.4) && stop.fraction == 0.25)
+    var landscape = PadPage()
+    landscape.landscape = true
+    let mixed = try JSONDecoder().decode([PadPage].self, from: JSONEncoder().encode([PadPage(),landscape]))
+    precondition(mixed[0].landscape == nil && mixed[0].sheetBounds.height == mixed[1].sheetBounds.width)
+    precondition(mixed[1].sheetBounds.width > mixed[1].sheetBounds.height)
+    print("Reading pause, tap priority, three-line return and mixed notebook orientations passed")
+
+    let remote = ModelSource.huggingFace.url(for: .newer)
+    func accepts(_ code: Int, _ range: String, _ count: Int, _ offset: Int64 = 100, url: URL? = nil) -> Bool {
+        let reply = HTTPURLResponse(url: url ?? remote, statusCode: code, httpVersion: "HTTP/1.1",
+                      headerFields: ["Content-Range":range,"Content-Length":String(count)])!
+        do { try ModelTransfer.check(reply, offset: offset, size: 200); return true }
+        catch { return false }
+    }
+    precondition(accepts(206,"bytes 100-199/200",100))
+    precondition(!accepts(206,"bytes 99-199/200",101))
+    precondition(!accepts(206,"bytes 100-199/200",101))
+    precondition(!accepts(200,"",200) && accepts(200,"",200,0))
+    precondition(!accepts(403,"",200,0) && !accepts(200,"",200,0,url:URL(string:"http://example.org")))
+    precondition(ModelSource.automatic.order == [.huggingFace,.modelScope])
+    print("Download response validation, resume offsets, HTTPS and server selection passed")
     var history = StrokeHistory<String>()
     history.begin()
     history.changing(from: "")
@@ -113,4 +144,28 @@ import CoreGraphics
     do { try LocalVariant.verify(file, size: size + 1, sha: digest, cancelled: { false }); preconditionFailure() } catch LocalIssue.damaged {}
     do { try LocalVariant.verify(file, size: size, sha: digest, cancelled: { true }); preconditionFailure() } catch is CancellationError {}
     print("Local AI routing, offline privacy, quotas, recovery, cancellation and integrity tests passed")
+}
+
+func testModelDownload() async throws {
+    let file = URL(fileURLWithPath: "build/test-model.gguf")
+    let transfer = Task {
+        try await ModelTransfer.fetch(.newer, source: .automatic, to: file) { update in
+            if update.received == 0 { print("Starting", update.source.rawValue, update.stage) }
+        }
+    }
+    for _ in 0..<750 {
+        try await Task.sleep(nanoseconds: 50_000_000)
+        if ModelTransfer.length(file) >= 262144 { break }
+    }
+    transfer.cancel()
+    _ = try? await transfer.value
+    let partial = ModelTransfer.length(file)
+    print("Paused at", partial, "bytes")
+    try await ModelTransfer.fetch(.newer, source: .automatic, to: file) { update in
+        if update.received == partial || update.received == LocalVariant.newer.bytes {
+            print("Transfer", update.source.rawValue, update.stage, update.received)
+        }
+    }
+    precondition(ModelTransfer.length(file) == LocalVariant.newer.bytes)
+    print("Swift model transfer and SHA-256 verified")
 }

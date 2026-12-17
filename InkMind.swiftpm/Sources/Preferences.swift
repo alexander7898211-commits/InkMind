@@ -11,6 +11,7 @@ struct PreferencesPage:View {
     @AppStorage("lockInk") private var protect=false
     @AppStorage("lockTime") private var timeout=5
     @AppStorage("showColor") private var covers=true
+    @AppStorage("readingStop") private var readingStop = true
     @State private var ai=false
     @State private var issue=""
     var body:some View {
@@ -24,6 +25,8 @@ struct PreferencesPage:View {
                 if !InkMode.active {Section("Библиотека"){Toggle("Цветные обложки",isOn:$covers)}}
                 PenSettings()
                 Section("Чтение"){
+                    Toggle("Подсветка места остановки",isOn:$readingStop)
+                    Text("При возвращении на несколько секунд подсвечиваются три строки. Положение оценивается по темпу чтения, времени и касаниям текста.").font(.footnote)
                     Button{ai=true}label:{HStack{QuillIcon();Text("Искусственный интеллект")}}
                     Text("В книге коснитесь пунктирного прямоугольника, чтобы оставить только страницу и темп. Касание центра вернёт меню.").font(.footnote)
                 }

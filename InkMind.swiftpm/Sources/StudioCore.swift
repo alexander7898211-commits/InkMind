@@ -81,6 +81,10 @@ struct PadPage: Codable, Identifiable {
     var checked = false
     var showText = true
     var showPicture = true
+    var landscape: Bool?
+    var sheetBounds: CGRect {
+        landscape == true ? CGRect(x: 0, y: 0, width: 960, height: 704) : CGRect(x: 0, y: 0, width: 704, height: 960)
+    }
 }
 struct PadFile: Codable, Identifiable {
     var id = UUID()

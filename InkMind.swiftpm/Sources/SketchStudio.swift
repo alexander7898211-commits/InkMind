@@ -20,6 +20,7 @@ struct SketchStudio: View {
     @State private var item: SketchItem
     private let originalTitle: String
     @State private var brush = Brush.fountain
+    @State private var expanded = false
     @State private var color = Color(red:0.23,green:0.18,blue:0.16)
     @State private var width = 3.0
     @State private var strength = 0.88
@@ -68,7 +69,8 @@ struct SketchStudio: View {
         return title.isEmpty ? "Скетч" : title
     }
     var body: some View {
-        VStack(spacing:10) {
+        VStack(spacing: expanded ? 0 : 10) {
+            if !expanded {
             navigation
             Hairline()
             tools
@@ -77,13 +79,18 @@ struct SketchStudio: View {
                 controls
                 if !InkMode.active { swatches }
             }
+            }
             DrawingCanvas(document:doc,brush:brush,color:UIColor(color).withAlphaComponent(strength),
                           width:width * (0.65 + 0.35 * strength))
-                .background(Color.white).clipShape(RoundedRectangle(cornerRadius:10))
+                .background(Color.white).clipShape(RoundedRectangle(cornerRadius:expanded ? 0 : 10))
                 .overlay(RoundedRectangle(cornerRadius:10).stroke(paper.print.opacity(0.23),lineWidth:0.6))
-            Text(brush == .erase ? "Выберите удаление целого штриха или стирание только под пальцем." : "Нажим меняет плотность и ширину штриха.")
+            if !expanded { Text(brush == .erase ? "Выберите удаление целого штриха или стирание только под пальцем." : "Нажим меняет плотность и ширину штриха.")
                 .font(.footnote).foregroundStyle(.secondary)
-        }.padding(.horizontal,18).padding(.vertical,12).printed(on:paper)
+            }
+        }.padding(.horizontal,expanded ? 0 : 18).padding(.vertical,expanded ? 0 : 12)
+            .ignoresSafeArea(.container, edges: expanded ? .all : [])
+            .overlay { if expanded { DrawingFocus(doc: doc, brush: $brush, expanded: $expanded) } }
+            .statusBarHidden(expanded).printed(on:paper)
             .interactiveDismissDisabled()
             .alert("Скетчи",isPresented:Binding(get:{ notice != nil },set:{ if !$0 { notice = nil } })) {
                 Button("Готово") { notice = nil }
@@ -108,6 +115,9 @@ struct SketchStudio: View {
             }
             TextField("Название скетча",text:$item.title).focused($naming)
                 .font(.system(.title3,design:.serif)).multilineTextAlignment(.center).submitLabel(.done)
+            Button { naming = false; expanded = true } label: {
+                InkGlyph("arrow.up.left.and.arrow.down.right").frame(width: 42, height: 42)
+            }.accessibilityLabel("Рисовать на весь экран")
             if busy { ProgressView() }
             Menu {
                 Button { export(photo:false) } label: { Label("PNG в «Файлы»",systemImage:"folder") }

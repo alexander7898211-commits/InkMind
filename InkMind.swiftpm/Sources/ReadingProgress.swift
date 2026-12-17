@@ -29,6 +29,7 @@ final class ReadingMeter: ObservableObject {
     @Published private(set) var record: ReadingRecord
     @Published private(set) var map = PageMap()
     @Published var storageWarning: String?
+    let stopLine: ReadingStop
     private let book: Book
     private let writable: Bool
     private var start: TimeInterval?
@@ -48,6 +49,7 @@ final class ReadingMeter: ObservableObject {
 
     init(book: Book) {
         self.book = book
+        stopLine = ReadingStop(key:book.positionKey, position:book.position, pdf:book.isPDF)
         let stored = book.record()
         writable = stored != nil
         record = stored ?? ReadingRecord()
@@ -114,6 +116,7 @@ final class ReadingMeter: ObservableObject {
     }
 
     func active(_ flag: Bool) {
+        stopLine.reading(flag, pace: record.samples >= 2 ? record.secondsPerUnit : nil)
         if flag {
             if start == nil {
                 let now = ProcessInfo.processInfo.systemUptime
@@ -133,6 +136,7 @@ final class ReadingMeter: ObservableObject {
 
     func checkpoint(force: Bool = false, sample: PageSample? = nil) {
         guard let start, let last = savedTime else { return }
+        if sample == nil { stopLine.save(pace: record.samples >= 2 ? record.secondsPerUnit : nil) }
         let now = ProcessInfo.processInfo.systemUptime
         let date = Date()
         // Drop brief flick-throughs. Never credit more than 3 minutes
@@ -328,8 +332,22 @@ struct PageTurn: View {
             let w = geometry.size.width
             ZStack {
                 if InkMode.active {
-                    Rectangle().fill(.black.opacity(0.16)).opacity(slide ? 0 : 1)
-                    PaperStock(paper:.light).opacity(slide ? 0 : 0.27)
+                    ZStack {
+                        PaperStock(paper:.light).opacity(0.55)
+                        Rectangle().fill(.black.opacity(0.12))
+                        Canvas { context, size in
+                            var seed: UInt32 = 889
+                            for row in 0..<95 {
+                                seed = seed &* 1664525 &+ 1013904223
+                                let ratio = CGFloat((seed >> 24) & 255) / 255
+                                let length = size.width * (0.03 + 0.18 * ratio)
+                                let y = CGFloat(row) * size.height / 95
+                                let x = direction > 0 ? size.width - length : 0
+                                let box = CGRect(x: x, y: y, width: length, height: size.height/95 + 0.3)
+                                context.fill(Path(box), with: .color(.black.opacity(0.16 * Double(1 - ratio))))
+                            }
+                        }
+                    }.opacity(slide ? 0 : 1)
                 } else {
                     LinearGradient(colors:[.black.opacity(0.19),.clear],
                         startPoint:direction > 0 ? .trailing : .leading,endPoint:direction > 0 ? .leading : .trailing)

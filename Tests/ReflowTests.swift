@@ -42,6 +42,32 @@ extension CoreTests {
         let joined=try PaperFlow.convert([[line("лицо нового жиль-",0.62)],[line("1 ца, 12 комнат и 1984 год.",0.08)]],options)
         precondition(joined.first?.plain=="лицо нового жильца, 12 комнат и 1984 год.")
         precondition(text.contains("кто-то"))
+        var phrase=line("В 1984 году (https://example.com/news?id=20) жилец¹",0.30)
+        phrase.runs=[PrintRun(range:(phrase.text as NSString).range(of:"жилец"),italic:true),
+                     PrintRun(range:(phrase.text as NSString).range(of:"¹"),raised:true)]
+        var continuation=line("продолжал читать книгу у окна.",0.35)
+        continuation.box.origin.x=0.13
+        let paper=[
+            [line("А. Автор 57",0.02,10),line("Глава 4",0.16,18),phrase,continuation,
+             line("1 Книжное пояснение (www.example.com).",0.84,9),line("57",0.94)],
+            [line("А. Автор 58",0.02,10),line("Скачано с сайта библиотека.рф",0.18),line("2. Список",0.23),
+             line("В доме было 12 комнат.",0.35),line("стр. 58 из 125",0.93)]
+        ]
+        let clean=try PaperFlow.convert(paper,ReflowSettings())
+        let visible=clean.map(\.plain).joined(separator:"\n")
+        precondition(visible=="Глава 4\nВ 1984 году жилец¹ продолжал читать книгу у окна.\n2. Список\nВ доме было 12 комнат.",visible)
+        let markup=clean.map(\.markup).joined()
+        precondition(markup.contains("<em>жилец</em><a epub:type=\"noteref\"") && !markup.contains("example.com"),markup)
+        let cleaned=try EPubWriter.write(clean,title:"Книга",author:"Автор",center:true,folder:path,cover:nil)
+        let decoded=try BookText.decode(Data(contentsOf:cleaned),type:"epub")
+        let converted=decoded.media.flow?.values.flatMap{$0} ?? []
+        precondition(converted.compactMap(\.note).count==1 && converted.contains{$0.note?.contains("Книжное пояснение.")==true})
+        precondition(converted.contains{$0.italic==true} && !decoded.sections.joined().contains("example.com"))
+        var keep=ReflowSettings()
+        keep.removeWeb=false
+        let retained=try PaperFlow.convert(paper,keep)
+        precondition(retained.contains{$0.plain.contains("https://example.com")})
+        print("Web cleanup, chapter and year preservation, italic ranges and tappable EPUB notes passed")
         options.notes=false;options.emphasis=false;options.headings=false
         let simple=try PaperFlow.convert(pages,options)
         precondition(simple.allSatisfy{$0.level==0 && $0.notes.isEmpty && !$0.markup.contains("<em>")})

@@ -25,7 +25,7 @@ jobs:
           xcodebuild -version
           python3 tools/fixtures.py
           mkdir -p build
-          xcrun swiftc -Onone -g -j 4 -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/{Archive,TextImport,ReflowCore,EPubWriter,PDFExtraction,Selection,StrokeHistory,Cloud,InferenceCore,InkMask,ReadingCore,HandwritingCore,Milestones,IdeasCore,OfficeFiles,StudioCore,InkBackup,FamilyFiles}.swift Tests/CoreTests.swift Tests/ReflowTests.swift Tests/InferenceTests.swift -o build/core-tests
+          xcrun swiftc -Onone -g -j 4 -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/{Archive,TextImport,ReflowCore,EPubWriter,PDFExtraction,Selection,StrokeHistory,Cloud,InferenceCore,ModelTransfer,InkMask,ReadingCore,ReadingStop,HandwritingCore,Milestones,IdeasCore,OfficeFiles,StudioCore,InkBackup,FamilyFiles}.swift Tests/CoreTests.swift Tests/ReflowTests.swift Tests/InferenceTests.swift -o build/core-tests
           /usr/bin/time -l build/core-tests
       - name: Prepare verified llama.cpp runtime
         run: bash tools/llama.sh
@@ -82,7 +82,7 @@ jobs:
           framework="$PWD/Vendor/llama.xcframework/macos-arm64_x86_64"
           xcrun clang -fobjc-arc -fmodules -I. -F"$framework" -framework Foundation -framework llama \
             -Wl,-rpath,"$framework" InkLocal.m Tests/LocalSmoke.m -o build/test-local
-          if curl -fsSL --max-time 100 'https://huggingface.co/bartowski/Qwen_Qwen3.5-0.8B-GGUF/resolve/f36b1ea49a332ede8fe5f389bbf5b3575ef71f48/Qwen_Qwen3.5-0.8B-Q4_K_M.gguf' -o build/test-model.gguf; then
+          if build/core-tests --model-download; then
             echo 'fb044e93939a70469c905781334f5de1e6c8b608ced6cbc8c9249bd4127d9526  build/test-model.gguf' | shasum -a 256 -c -
             /usr/bin/time -l build/test-local build/test-model.gguf
           else

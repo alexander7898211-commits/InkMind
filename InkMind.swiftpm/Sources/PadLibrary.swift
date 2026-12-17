@@ -34,9 +34,9 @@ struct PadCatalog:View {
                 || pad.bodyText.localizedCaseInsensitiveContains(search)
         })
     }
-    private func create(_ style:LeafStyle,quick:Bool=false){
+    private func create(_ style:LeafStyle,quick:Bool=false,landscape:Bool=false){
         let name=quick ? "Заметка · \(Date().formatted(date:.numeric,time:.shortened))" : (style == .plain ? "Новый блокнот":style.rawValue)
-        var pad=PadFile(title:name,pages:[PadPage(style:style)])
+        var pad=PadFile(title:name,pages:[PadPage(style:style,landscape:landscape)])
         pad.favorite=starred;pad.group=group;pad.priority=max(0,grade)
         open=pad
     }
@@ -49,6 +49,9 @@ struct PadCatalog:View {
                 Spacer()
                 Button{create(.plain,quick:true)}label:{Label("Быстрая запись",systemImage:"square.and.pencil")}
                 Menu {
+                    Menu("Альбомный блокнот") {
+                        ForEach(LeafStyle.allCases,id:\.self){ style in Button(style.rawValue){create(style,landscape:true)} }
+                    }
                     ForEach(LeafStyle.allCases,id:\.self){ style in Button(style.rawValue){create(style)} }
                 } label:{Label("Новый блокнот",systemImage:"plus")}
             }
@@ -252,6 +255,7 @@ struct PadEditor: View {
     private func activate(_ i:Int,_ l:Int=0){
         index=i;layer=l;doc.load(current.layers[l].ink);pop="";status=""
     }
+    @State private var expanded = false
     @State private var changingPage = false
     @State private var toolHint:Brush?
     @State private var hintJob:Task<Void,Never>?
@@ -296,8 +300,36 @@ struct PadEditor: View {
         else if let turn {turn(step);dismiss()}
     }
     private func add(_ page:PadPage){
-        capture();pad.pages.insert(page,at:index+1);activate(index+1);persist()
+        capture()
+        var newPage = page
+        if newPage.landscape == nil { newPage.landscape = current.landscape ?? false }
+        pad.pages.insert(newPage,at:index+1);activate(index+1);persist()
     }
+    private func setOrientation(_ wide: Bool) {
+        guard wide != (current.landscape ?? false) else { return }
+        capture()
+        var page = current
+        page.landscape = wide
+        let box = page.sheetBounds
+        // Use the same transform for visible and hidden layers. Shrink only
+        // when ink would otherwise be cropped by the shorter edge.
+        let drawings = page.layers.map { try? PKDrawing(data: $0.ink) }
+        let extent = drawings.compactMap { $0?.bounds }.filter { !$0.isEmpty }.reduce(CGRect.null) { $0.union($1) }
+        if !extent.isEmpty {
+            let factor = min(1, (box.width - 4) / max(1, extent.maxX), (box.height - 4) / max(1, extent.maxY))
+            if factor < 1 {
+                for i in page.layers.indices {
+                    if let drawing = drawings[i] {
+                        page.layers[i].ink = drawing.transformed(using: CGAffineTransform(scaleX: factor, y: factor)).dataRepresentation()
+                    }
+                }
+            }
+        }
+        pad.pages[index] = page
+        activate(index, layer)
+        persist()
+    }
+
     private func icon(_ name:String,_ label:String,_ action:@escaping ()->Void)->some View {
         Button(action:action){InkGlyph(name).frame(width:36,height:39)}.accessibilityLabel(label)
     }
@@ -305,15 +337,18 @@ struct PadEditor: View {
         Binding(get:{pop==key},set:{if !$0 {pop=""}})
     }
     var body:some View {
-        VStack(spacing:5) {
+        VStack(spacing:expanded ? 0:5) {
+            if !expanded {
             top
             Hairline()
             if brush == .erase { EraserPicker().padding(.vertical, 4) }
+            }
             HStack(spacing:0){
-                if !leftHand {rail}
+                if !expanded && !leftHand {rail}
                 GeometryReader { geo in
-                    let zoom=min(geo.size.width/704,geo.size.height/960)
-                    sheet.frame(width:704,height:960).scaleEffect(zoom)
+                    let box = current.sheetBounds
+                    let zoom=min(geo.size.width/box.width,geo.size.height/box.height)
+                    sheet.frame(width:box.width,height:box.height).scaleEffect(zoom)
                         .frame(width:geo.size.width,height:geo.size.height)
                         .overlay(alignment:leftHand ? .topTrailing:.topLeading){
                             if let toolHint {
@@ -327,9 +362,9 @@ struct PadEditor: View {
                             }
                         }
                 }
-                if leftHand {rail}
+                if !expanded && leftHand {rail}
             }
-            HStack(spacing:12){
+            if !expanded { HStack(spacing:12){
                 icon("chevron.left","Назад"){flip(-1)}.disabled(index==0 && turn==nil)
                 Button("\(index+1) / \(pad.pages.count)"){pop="pages"}.monospacedDigit()
                     .popover(isPresented:shown("pages")){pagesMenu}
@@ -338,7 +373,14 @@ struct PadEditor: View {
                 Button(current.checked ? "Готово ✓":"Отметить"){pad.pages[index].checked.toggle();later()}.font(.footnote)
                 if !status.isEmpty {Text(status).font(.caption)}
             }
-        }.padding(10).background(Color(red:0.93,green:0.918,blue:0.877).ignoresSafeArea())
+            }
+        }.padding(expanded ? 0 : 10).background(Color(red:0.93,green:0.918,blue:0.877).ignoresSafeArea())
+            .ignoresSafeArea(.container, edges: expanded ? .all : [])
+            .overlay {
+                if expanded {
+                    DrawingFocus(doc:doc,brush:Binding(get:{brush},set:{pad.tool=$0.rawValue;later()}),expanded:$expanded)
+                }
+            }.statusBarHidden(expanded)
             .tint(Color(white:0.2)).preferredColorScheme(.light).modifier(InkScreen())
             .onChange(of:doc.version){_,_ in later()}
             .onChange(of:phase){_,v in if v != .active {persist()} }
@@ -352,6 +394,7 @@ struct PadEditor: View {
             icon("chevron.backward","Закрыть"){if persist(){dismiss()}}
             Button{mode="info"}label:{Text(pad.title).font(.system(.headline,design:.serif)).lineLimit(1)}
             Spacer()
+            icon("arrow.up.left.and.arrow.down.right","Рисовать на весь экран"){toolHint=nil;expanded=true}
             icon("arrow.uturn.backward","Отменить"){doc.undo()}.disabled(!doc.canUndo)
             icon("arrow.uturn.forward","Вернуть"){doc.redo()}.disabled(!doc.canRedo)
             icon("square.3.layers.3d","Слои"){pop="layers"}.popover(isPresented:shown("layers")){layers}
@@ -373,6 +416,10 @@ struct PadEditor: View {
                     Button("ИИ · весь блокнот"){analyze(pad.bodyText)}
                 }
                 Button("На стену"){capture();if WallStore.shared.put(WallObject(caption:pad.title,kind:"Лист"),image:PagePrint.image(current)){status="В кабинете"}}
+                Picker("Ориентация листа", selection: Binding(get: { current.landscape ?? false }, set: setOrientation)) {
+                    Label("Книжная", systemImage: "rectangle.portrait").tag(false)
+                    Label("Альбомная", systemImage: "rectangle").tag(true)
+                }
                 Menu("Бумага"){ForEach(LeafStyle.allCases,id:\.self){item in Button(item.rawValue){pad.pages[index].style=item;later()}}}
                 Toggle("Выравнивать фигуры",isOn:$snap)
                 Divider()
@@ -440,7 +487,7 @@ struct PadEditor: View {
                     DrawingCanvas(document:doc,brush:brush,color:tint,width:pad.thickness)
                         .opacity(current.layers[i].visible ? 1:0).allowsHitTesting(current.layers[i].visible)
                 } else if current.layers[i].visible {
-                    PadInk(data:current.layers[i].ink).equatable().allowsHitTesting(false)
+                    PadInk(data:current.layers[i].ink,box:current.sheetBounds).equatable().allowsHitTesting(false)
                 }
             }
         }.clipped().background(Color.white.shadow(color:.black.opacity(0.09),radius:5,y:2))
@@ -450,12 +497,12 @@ struct PadEditor: View {
         List {
             ForEach(pad.pages.indices,id:\.self){i in
                 Button{capture();activate(i)}label:{
-                    HStack {Text("\(i+1)").monospacedDigit();Text(pad.pages[i].text.isEmpty ? pad.pages[i].style.rawValue:pad.pages[i].text).lineLimit(1)
+                    HStack {Image(systemName:pad.pages[i].landscape == true ? "rectangle":"rectangle.portrait");Text("\(i+1)").monospacedDigit();Text(pad.pages[i].text.isEmpty ? pad.pages[i].style.rawValue:pad.pages[i].text).lineLimit(1)
                         if pad.pages[i].checked {InkGlyph("checkmark")}
                     }
                 }
             }
-            Button("Дублировать лист"){capture();var p=current;p.id=UUID();add(p)}
+            Button("Дублировать лист"){capture();var p=current;p.id=UUID();p.landscape=current.landscape ?? false;add(p)}
             Button("Лист выше"){capture();pad.pages.swapAt(index,index-1);activate(index-1);persist()}.disabled(index==0)
             Button("Удалить лист",role:.destructive){pop="";mode="delete"}.disabled(pad.pages.count==1)
         }.frame(width:330,height:395)
@@ -544,13 +591,14 @@ private struct PadBackground:View,Equatable {
     let page:PadPage
     static func ==(a:Self,b:Self)->Bool {
         let x=a.page,y=b.page
-        return x.style==y.style && x.text==y.text && x.picture==y.picture && x.showText==y.showText && x.showPicture==y.showPicture
+        return x.landscape==y.landscape && x.style==y.style && x.text==y.text && x.picture==y.picture && x.showText==y.showText && x.showPicture==y.showPicture
     }
     var body:some View {Image(uiImage:PagePrint.image(page)).resizable()}
 }
 private struct PadInk:View,Equatable {
     let data:Data
+    let box:CGRect
     var body:some View {
-        if let img=PagePrint.ink(data) {Image(uiImage:img).resizable()}
+        if let img=PagePrint.ink(data,bounds:box) {Image(uiImage:img).resizable()}
     }
 }

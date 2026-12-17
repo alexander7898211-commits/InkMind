@@ -25,8 +25,25 @@ struct InkMindApp: App {
 
 struct InkWordmark:View {
     @AppStorage("paper") private var paper=Paper.paper
+    @AppStorage("eInk") private var electronic = false
     var size:CGFloat=23
     var body:some View {
+        if electronic {
+            HStack(spacing: 0) {
+                Text("ink").font(.system(size: size * 0.79, weight: .black, design: .monospaced))
+                    .tracking(-0.9).padding(.horizontal, 5).frame(height: 27)
+                    .foregroundStyle(.white).background(.black)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("MIND").font(.system(size: 13, weight: .black, design: .monospaced)).tracking(1.7)
+                    Text("E-INK").font(.system(size: 8, weight: .bold, design: .monospaced)).tracking(3.0)
+                }.padding(.horizontal, 6).frame(height: 27).foregroundStyle(.black)
+            }.fixedSize().background(.white).overlay(Rectangle().stroke(.black,lineWidth:1.3))
+                .accessibilityElement(children: .ignore).accessibilityLabel("InkMind · E-ink")
+        } else {
+            standard
+        }
+    }
+    private var standard: some View {
         HStack(alignment:.firstTextBaseline,spacing:-1.6){
             Text(verbatim:"ink").font(Font(InkSheet.penFont(size*1.52)))
             Text(verbatim:"Mind").font(.system(size:size,weight:.medium,design:.monospaced))

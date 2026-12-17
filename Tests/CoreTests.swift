@@ -413,6 +413,11 @@ struct CoreTests {
 
     @MainActor static func main() async throws {
         setbuf(stdout,nil)
+        if CommandLine.arguments.contains("--model-download") {
+            do { try await testModelDownload() }
+            catch { print("Direct model transfer failed",error.localizedDescription); exit(1) }
+            return
+        }
         print("Checking first word in an empty note")
         try await testInference()
         try testHandwriting()
