@@ -635,9 +635,106 @@ struct ReadingAppearance:View {
     @AppStorage("nibWidth") private var nib=2.4
     @AppStorage("highlightWidth") private var highWidth=31.0
 
+    @AppStorage("customPagesV1") private var saved=Data()
+    @State private var draft=""
+    @State private var naming=false
+    @State private var removeName:String?
+    @State private var lastChoice=""
+    private var custom:[PagePreset] {
+        (try? JSONDecoder().decode([PagePreset].self,from:saved)) ?? []
+    }
+    // Targets are baseline distance divided by type size, not extra TextKit spacing.
+    private static let standard:[PagePreset] = {
+        func edition(_ name:String,_ face:Typeface,_ size:Double,_ ratio:Double,_ inset:Double)->PagePreset {
+            let natural=Double(face.font(size).lineHeight)
+            return PagePreset(name:name,face:face.rawValue,size:size,
+                              spacing:PagePreset.gap(size:size,ratio:ratio,natural:natural),
+                              margin:inset,spread:true)
+        }
+        return [edition("Карманное издание",.times,18,1.20,32),
+                edition("Классический роман",.georgia,22,14.0/11,52),
+                edition("Современная проза",.ptSerif,24,16.0/12,62),
+                edition("Научное издание",.times,20,1.20,94),
+                edition("Крупная печать",.palatino,28,1.43,72)]
+    }()
+    private var current:PagePreset {
+        PagePreset(name:"",face:typeface.rawValue,size:size,spacing:spacing,margin:margin,spread:spread,
+                   paper:paper.rawValue,ink:printColor.rawValue,shade:shade,warmth:warmth)
+    }
+    private var selected:String {
+        let options=custom+Self.standard
+        let now=current
+        return options.first{$0.name==lastChoice && $0.matches(now)}?.name
+            ?? options.first{$0.matches(now)}?.name ?? "Свои настройки"
+    }
+    private func apply(_ value:PagePreset) {
+        guard let font=Typeface(rawValue:value.face) else{return}
+        typeface=font;size=value.size;spacing=value.spacing;margin=value.margin;spread=value.spread
+        if let n=value.shade {shade=n}
+        if let n=value.warmth {warmth=n}
+        if let p=value.paper,let stock=Paper(rawValue:p) {paper=stock}
+        if let c=value.ink,let dye=InkColor(rawValue:c) {printColor=dye}
+        lastChoice=value.name
+    }
+    private var newName:String {draft.trimmingCharacters(in:.whitespacesAndNewlines)}
+    private func savePreset(){
+        var list=custom,entry=current
+        entry.name=newName
+        if let i=PagePreset.index(entry.name,in:list){list[i]=entry}
+        else {list.append(entry)}
+        if let data=try? JSONEncoder().encode(list){saved=data;lastChoice=entry.name}
+    }
+    private func option(_ value:PagePreset,_ choice:String)->some View {
+        Button{apply(value)}label:{
+            if value.name==choice {Label(value.name,systemImage:"checkmark")}
+            else {Text(value.name)}
+            Text("\(value.face) · \(Int(value.size)) · поля \(Int(value.margin))")
+        }
+    }
+    private var presets:some View {
+        let choice=selected
+        let users=custom
+        return VStack(alignment:.leading,spacing:8) {
+            HStack {
+                Menu{
+                    if !users.isEmpty {
+                        Section("Мои пресеты"){ForEach(users){value in option(value,choice)}}
+                    }
+                    Section("Книжные пресеты"){ForEach(Self.standard){value in option(value,choice)}}
+                    if !users.isEmpty {
+                        Menu("Удалить пресет"){
+                            ForEach(users){value in Button(value.name,role:.destructive){removeName=value.name}}
+                        }
+                    }
+                }label:{Label(choice,systemImage:"chevron.up.chevron.down").font(.headline)}
+                Spacer()
+            }
+            HStack{
+                Text(typeface.rawValue+" · \(Int(size))").lineLimit(1).minimumScaleFactor(0.7)
+                Spacer()
+                Button{draft="";naming=true}label:{Label("Сохранить пресет",systemImage:"plus.circle")}
+                    .buttonStyle(.borderless)
+            }.font(.subheadline)
+        }.padding(.vertical,4)
+        .alert("Сохранить пресет",isPresented:$naming){
+            TextField("Название",text:$draft)
+            Button(PagePreset.index(newName,in:users)==nil ? "Сохранить":"Заменить"){savePreset()}
+                .disabled(newName.isEmpty || newName.count>48 || PagePreset.index(newName,in:Self.standard) != nil)
+            Button("Отмена",role:.cancel){}
+        }message:{
+            Text("До 48 знаков. Запомню шрифт, размер, интервал, поля, разворот, бумагу, цвет текста и свет. Имена книжных пресетов зарезервированы.")
+        }
+        .alert("Удалить «\(removeName ?? "")»?",isPresented:Binding(get:{removeName != nil},set:{if !$0 {removeName=nil}}),presenting:removeName){name in
+            Button("Удалить",role:.destructive){
+                if let data=try? JSONEncoder().encode(custom.filter{$0.name != name}) {saved=data}
+            }
+            Button("Отмена",role:.cancel){}
+        }
+    }
+
     var body:some View {
         VStack(alignment: .leading, spacing: 16) {
-            if !isPDF { sample }
+            if !isPDF { presets; sample }
             if !InkMode.active {
             Picker("Тема", selection: $paper) {
                 ForEach(Paper.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -665,8 +762,8 @@ struct ReadingAppearance:View {
                 }.pickerStyle(.menu)
                 DyePicker(title: "Цвет текста книги", selected: $printColor)
                 HStack { Text("Кегль \(Int(size))"); Slider(value: $size, in: 15...36, step: 1) }
-                HStack { Text("Интервал"); Slider(value: $spacing, in: 1...16, step: 1) }
-                HStack { Text("Поля"); Slider(value: $margin, in: 14...104, step: 2) }
+                HStack { Text("Интервал +\(spacing,format:.number.precision(.fractionLength(0...1)))"); Slider(value: $spacing, in: 0...16, step: 0.5) }
+                HStack { Text("Поля \(Int(margin))"); Slider(value: $margin, in: 14...104, step: 2) }
                 Toggle("Разворот в альбомном режиме", isOn: $spread).font(.subheadline)
             }
             InkLook()

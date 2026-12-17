@@ -178,3 +178,29 @@ struct Investigation: Identifiable,Codable {
         threads.removeAll { $0.from == id || $0.to == id }
     }
 }
+
+// Saved styles use raw names so older installations can read the remaining values.
+struct PagePreset:Codable,Equatable,Identifiable {
+    var name:String
+    var face:String
+    var size:Double
+    var spacing:Double
+    var margin:Double
+    var spread:Bool
+    var paper:String?
+    var ink:String?
+    var shade:Double?
+    var warmth:Double?
+    var id:String {name}
+    static func gap(size:Double,ratio:Double,natural:Double)->Double {
+        min(16,max(0,((size*ratio-natural)*2).rounded()/2))
+    }
+    func matches(_ current:PagePreset)->Bool {
+        face==current.face && size==current.size && spacing==current.spacing &&
+        margin==current.margin && spread==current.spread &&
+        (paper==nil || (paper==current.paper && ink==current.ink && shade==current.shade && warmth==current.warmth))
+    }
+    static func index(_ name:String,in list:[PagePreset])->Int? {
+        list.firstIndex{$0.name.localizedCaseInsensitiveCompare(name) == .orderedSame}
+    }
+}

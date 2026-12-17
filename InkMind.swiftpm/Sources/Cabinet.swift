@@ -14,7 +14,7 @@ struct Cabinet:View {
     @State private var picker=false
     @State private var draw=false
     @State private var photo:PhotosPickerItem?
-    @StateObject private var zoom=WallZoom()
+    @State private var zoom=WallZoom()
     @State private var reader:Book?
     @State private var adding=false
     @State private var name=""

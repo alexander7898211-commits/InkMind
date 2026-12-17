@@ -306,8 +306,19 @@ struct CoreTests {
         let fit=WallSpace.fit(CGRect(x:-1024,y:0,width:4096,height:768),in:view)
         precondition(abs(fit-0.23)<0.0001)
         let sticker=WallObject(caption:"Улика",kind:"Стикер",stickerColor:4,x:-1.6,y:2.5)
-        let restored=try JSONDecoder().decode(WallObject.self,from:JSONEncoder().encode(sticker))
-        precondition(restored.stickerColor==4 && restored.x==(-1.6) && restored.y==2.5)
+        let savedSticker=try JSONDecoder().decode(WallObject.self,from:JSONEncoder().encode(sticker))
+        precondition(savedSticker.stickerColor==4 && savedSticker.x==(-1.6) && savedSticker.y==2.5)
+        let roman=PagePreset(name:"Роман",face:"Georgia",size:22,spacing:2,margin:52,spread:true)
+        var personal=roman
+        personal.name="Тихий вечер";personal.paper="Кремовая";personal.ink="Сепия"
+        personal.shade=0.25;personal.warmth=0.5
+        let savedStyles=try JSONDecoder().decode([PagePreset].self,from:JSONEncoder().encode([personal]))
+        precondition(savedStyles==[personal] && PagePreset.index("тихий вечер",in:savedStyles)==0)
+        precondition(roman.matches(personal) && !personal.matches(roman))
+        personal.size=23
+        precondition(!roman.matches(personal))
+        precondition(PagePreset.gap(size:20,ratio:1.2,natural:23.1)==1)
+        precondition(PagePreset.gap(size:20,ratio:1.2,natural:28)==0)
         var scene=Investigation()
         let x=WallObject(caption:"A"),y=WallObject(caption:"B")
         scene.items=[x,y];scene.threads=[ThreadLink(from:x.id,to:y.id)]
