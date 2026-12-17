@@ -114,29 +114,142 @@ public sealed class CardInfo:Sheet {
     }
 }
 public sealed class Prefs:Sheet {
-    public Prefs(Library library):base(library,"Читатели и оформление",510,522){
+    readonly ComboBox theme,font,picker;
+    readonly NumericUpDown size,margin,gap;
+    readonly PaperPanel sample;
+    readonly Button remove;
+    readonly TextBox name;
+    readonly PagePreset[] books;
+    readonly System.Collections.Generic.List<PagePreset> custom;
+    bool updating;
+    static PagePreset Edition(string name,string face,int size,double ratio,int margin){
+        using(var f=FontOf(face,size)){
+            int gap=Math.Max(0,(int)Math.Round(size*ratio-f.GetHeight(96)));
+            return new PagePreset{Name=name,Face=face,Size=size,Gap=gap,Margin=margin};
+        }
+    }
+    NumericUpDown Step(int value,int lo,int hi,int x,int y){
+        return Place(new NumericUpDown{Minimum=lo,Maximum=hi,BackColor=White,ForeColor=Ink,Value=Math.Max(lo,Math.Min(hi,value))},x,y,80,30);
+    }
+    public Prefs(Library library):base(library,"Читатели и оформление",842,562){
         AsDialog();
-        LabelAt("Читатели и оформление",30,14,450,54,27,true);
-        LabelAt("Имя первого",32,87,185,28);
-        var a=Field(Settings.People[0].Name,219,88,256);
-        LabelAt("Имя второго",32,133,185,28);
-        var b=Field(Settings.People[1].Name,219,134,256);
-        LabelAt("Вид для профиля «"+Person.Name+"»",30,192,450,37,19,true);
-        LabelAt("Бумага",32,244,185,28);
-        var theme=SelectAt(new[]{"Молочная","Сепия","Тёмная"},Person.Theme,219,246,256);
-        LabelAt("Шрифт книги",32,290,185,28);
+        books=new[]{
+            Edition("Карманное издание","Times New Roman",18,1.20,7),
+            Edition("Классический роман","Georgia",22,14.0/11,11),
+            Edition("Современная проза","Cambria",24,16.0/12,12),
+            Edition("Научное издание","Times New Roman",20,1.20,13),
+            Edition("Крупная печать","Palatino Linotype",28,1.43,14)
+        };
+        custom=(Person.Presets??new System.Collections.Generic.List<PagePreset>()).ToList();
+        LabelAt("Читатели и оформление",29,11,454,48,26,true);
+        LabelAt("Имя первого",31,74,128,28);
+        var a=Field(Settings.People[0].Name,164,76,220);
+        LabelAt("Имя второго",31,115,128,28);
+        var b=Field(Settings.People[1].Name,164,117,220);
+        LabelAt("Страница · "+Person.Name,30,166,355,39,20,true);
+        LabelAt("Бумага",31,216,118,28);
+        theme=SelectAt(new[]{"Молочная","Сепия","Тёмная"},Person.Theme,164,217,220);
+        LabelAt("Шрифт",31,259,118,28);
         var fonts=new[]{"Georgia","Palatino Linotype","Cambria","Times New Roman","Segoe UI","Verdana"};
-        var font=SelectAt(fonts,Array.IndexOf(fonts,Person.Face),219,292,256);
-        LabelAt("Размер",32,336,185,28);
-        var size=Place(new NumericUpDown{Minimum=15,Maximum=40,BackColor=White,ForeColor=Ink,Value=Person.Size},219,338,95,34);
-        LabelAt("У каждого свой прогресс, закладки и заметки. Профили на этом ПК переключаются без пароля.",32,372,440,54,14,false,Muted);
-        ButtonAt("Отмена",32,454,115,Close);
-        ButtonAt("Сохранить",317,454,157,()=>{
+        font=SelectAt(fonts,Math.Max(0,Array.IndexOf(fonts,Person.Face)),164,260,220);
+        LabelAt("Размер",31,301,126,28);
+        size=Step(Person.Size,15,40,164,302);
+        LabelAt("Интервал +",31,343,126,28);
+        gap=Step(Person.Gap,0,16,164,344);
+        LabelAt("пикселей",255,342,127,28,14,false,Muted);
+        LabelAt("Поля, %",31,385,126,28);
+        margin=Step(Person.Margin,0,22,164,386);
+        LabelAt("0 — авто",255,384,127,28,14,false,Muted);
+        LabelAt("У каждого читателя свои пресеты, прогресс, закладки и заметки.",31,422,355,56,14,false,Muted);
+        LabelAt("Пресеты",419,17,387,38,21,true);
+        picker=SelectAt(new[]{"Свои настройки"},0,422,73,276);
+        remove=ButtonAt("Удалить",707,71,103,RemovePreset,false,34);
+        name=Field("",422,117,211);name.MaxLength=48;name.AccessibleName="Название пресета";
+        ButtonAt("Сохранить пресет",644,113,166,SavePreset,false,36);
+        LabelAt("Введите название слева и сохраните пресет.",422,153,391,29,13,false,Muted);
+        sample=Place(new PaperPanel(),422,193,388,274);
+        sample.Paint+=DrawSample;
+        theme.SelectedIndexChanged+=Changed;font.SelectedIndexChanged+=Changed;
+        size.ValueChanged+=Changed;gap.ValueChanged+=Changed;margin.ValueChanged+=Changed;
+        picker.SelectedIndexChanged+=(s,e)=>ApplyPreset();
+        Reload();
+        ButtonAt("Отмена",31,493,117,Close);
+        ButtonAt("Сохранить",651,493,159,()=>{
             if(String.IsNullOrWhiteSpace(a.Text)||String.IsNullOrWhiteSpace(b.Text))return;
             Settings.People[0].Name=a.Text.Trim();Settings.People[1].Name=b.Text.Trim();
             if(Person.Theme!=2)Person.DayTheme=Person.Theme;
-            Person.Theme=theme.SelectedIndex;Person.Face=font.Text;Person.Size=(int)size.Value;lib.Save();DialogResult=DialogResult.OK;Close();
+            Person.Theme=theme.SelectedIndex;Person.Face=font.Text;Person.Size=(int)size.Value;
+            Person.Margin=(int)margin.Value;Person.Gap=(int)gap.Value;Person.Presets=custom;
+            lib.Save();DialogResult=DialogResult.OK;Close();
         },true);
+    }
+    PagePreset Current(){
+        return new PagePreset{Name=name.Text.Trim(),Face=font.Text,Size=(int)size.Value,Theme=theme.SelectedIndex,Gap=(int)gap.Value,Margin=(int)margin.Value};
+    }
+    void Reload(){
+        updating=true;
+        picker.Items.Clear();picker.Items.Add("Свои настройки");
+        foreach(var entry in custom.Concat(books))picker.Items.Add(entry.Name);
+        var current=Current();
+        picker.SelectedIndex=1+Array.FindIndex(custom.Concat(books).ToArray(),p=>p.Matches(current));
+        updating=false;UpdateSelection();
+    }
+    void UpdateSelection(){
+        remove.Enabled=picker.SelectedIndex>0&&picker.SelectedIndex<=custom.Count;
+        sample.Invalidate();
+    }
+    void Changed(object sender,EventArgs args){
+        if(updating)return;
+        picker.SelectedIndex=0;
+        UpdateSelection();
+    }
+    void ApplyPreset(){
+        if(updating)return;
+        int n=picker.SelectedIndex-1;
+        if(n>=0){
+            var value=n<custom.Count?custom[n]:books[n-custom.Count];
+            updating=true;
+            font.SelectedIndex=font.Items.IndexOf(value.Face);size.Value=value.Size;
+            gap.Value=value.Gap;margin.Value=value.Margin;
+            if(value.Theme>=0)theme.SelectedIndex=value.Theme;
+            updating=false;
+        }
+        UpdateSelection();
+    }
+    void SavePreset(){
+        var value=Current();
+        if(value.Name.Length==0){name.Focus();return;}
+        Func<PagePreset,bool> same=p=>String.Equals(p.Name,value.Name,StringComparison.CurrentCultureIgnoreCase);
+        if(books.Any(same)||value.Name=="Свои настройки"){
+            MessageBox.Show(this,"Выберите другое имя для своего пресета.");return;
+        }
+        var existing=custom.FirstOrDefault(same);
+        if(existing!=null){
+            if(MessageBox.Show(this,"Заменить пресет «"+existing.Name+"»?","InkMind",MessageBoxButtons.YesNo)!=DialogResult.Yes)return;
+            custom.Remove(existing);
+        }
+        custom.Insert(0,value);name.Clear();Reload();
+    }
+    void RemovePreset(){
+        if(!remove.Enabled)return;
+        custom.RemoveAt(picker.SelectedIndex-1);Reload();
+    }
+    void DrawSample(object sender,PaintEventArgs e){
+        var p=Current();
+        var g=e.Graphics;
+        g.Clear(C(p.Theme==2?"242525":p.Theme==1?"F5E9CE":"FAF8F2"));
+        int inset=(p.Margin==0?11:p.Margin)*sample.Width/100;
+        var inner=new Rectangle(inset,20,sample.Width-inset*2,sample.Height-38);
+        string text="На рассвете море отступило так далеко, что из воды показалась старая мостовая. Между камнями поблёскивали лужицы. В одной из них лежала медная астролябия. За дюнами показался парус.";
+        var book=new FlowBook();
+        book.Blocks.Add(new FlowBook.Block{Length=text.Length});
+        using(var f=FontOf(p.Face,p.Size))
+        using(var format=new StringFormat(StringFormat.GenericTypographic){FormatFlags=StringFormatFlags.LineLimit|StringFormatFlags.MeasureTrailingSpaces})
+        using(var preview=new FlowLayout(book,text,inner,f,format,p.Gap)){
+            preview.Measure(g,new System.Collections.Generic.List<int>());
+            preview.Paint(g,0,C(p.Theme==2?"F0EADC":"2B2925"),Accent);
+        }
+        using(var border=new Pen(Rule))g.DrawRectangle(border,0,0,sample.Width-1,sample.Height-1);
     }
 }
 public sealed class AccessDialog:Sheet {
@@ -237,7 +350,54 @@ public sealed class ConvertDialog:Sheet {
     Reflow.Preview source;
     readonly CancellationTokenSource stop=new CancellationTokenSource();
     readonly Item original;
-    TextBox body,title;
+    RichTextBox body;
+    TextBox title;
+    Reflow.Options renderedStyle;
+    [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window,int message,IntPtr wparam,IntPtr lparam);
+    void PausePaint(bool pause){
+        SendMessage(body.Handle,0x000B,pause?IntPtr.Zero:new IntPtr(1),IntPtr.Zero);
+        if(!pause)body.Invalidate();
+    }
+    void ShowEmphasis(){
+        bool[] map=renderedStyle.Italic;
+        if(map==null)return;
+        using(var face=new Font(body.Font,FontStyle.Italic)){
+            for(int i=0;i<map.Length;){
+                if(!map[i]){i++;continue;}
+                int first=i;
+                while(i<map.Length&&map[i])i++;
+                body.Select(first,i-first);
+                body.SelectionFont=face;
+            }
+        }
+        body.Select(0,0);body.ScrollToCaret();
+    }
+    [DllImport("user32.dll",EntryPoint="SendMessageW",ExactSpelling=true)]
+    static extern IntPtr GetFormat(IntPtr window,int message,IntPtr selection,[In,Out] byte[] format);
+    void ReadEmphasis(bool[] map,int start,int length){
+        if(length<=0)return;
+        body.Select(start,length);
+        // RichTextBox.SelectionFont can return a regular font for a mixed range.
+        // EM_GETCHARFORMAT returns a bit mask of properties shared by the selection.
+        const int EM_GETCHARFORMAT=0x043A,CFM_ITALIC=2;
+        var format=new byte[92]; // CHARFORMATW
+        format[0]=(byte)format.Length;
+        GetFormat(body.Handle,EM_GETCHARFORMAT,new IntPtr(1),format);
+        if((format[4]&CFM_ITALIC)!=0 || length==1){
+            if((format[8]&CFM_ITALIC)!=0)for(int i=start;i<start+length;i++)map[i]=true;
+            return;
+        }
+        int half=length/2;
+        ReadEmphasis(map,start,half);ReadEmphasis(map,start+half,length-half);
+    }
+    void ToggleItalic(){
+        if(source==null||body.ReadOnly||body.SelectionLength==0)return;
+        using(var old=body.SelectionFont)
+        using(var face=new Font(body.Font,old!=null&&old.Italic?FontStyle.Regular:FontStyle.Italic)){
+            body.SelectionFont=face;
+        }
+        body.Modified=true;body.Focus();
+    }
     CheckBox headers,hyphens,columns,lines,chapters,center,numbers;
     ComboBox notes;
     Label state;
@@ -266,14 +426,16 @@ public sealed class ConvertDialog:Sheet {
         ButtonAt("Глава",31,222,92,()=>Mark("# "),false,32);
         ButtonAt("Подглава",131,222,111,()=>Mark("## "),false,32);
         ButtonAt("Абзац",250,222,89,()=>Mark(""),false,32);
-        LabelAt("Поставьте курсор в строку, чтобы изменить её тип.",355,220,532,36,14,false,Muted);
-        body=Place(new TextBox{Multiline=true,MaxLength=10000000,AcceptsReturn=true,ScrollBars=ScrollBars.Vertical,
+        ButtonAt("Курсив",348,222,102,ToggleItalic,false,32);
+        LabelAt("Выделите фразу и нажмите «Курсив» или Ctrl+I.",468,220,422,36,14,false,Muted);
+        body=Place(new RichTextBox{Multiline=true,MaxLength=10000000,DetectUrls=false,ScrollBars=RichTextBoxScrollBars.Vertical,
             BackColor=White,ForeColor=Ink,BorderStyle=BorderStyle.FixedSingle,Font=FontOf("Georgia",18),ReadOnly=true},31,264,858,H-404);
         state=LabelAt("Читаю PDF…",31,H-136,858,53,14,false,Muted);
         LabelAt("В редакторе [^3.1] означает сноску 1 со страницы 3. В книге у слова останется только цифра.",31,H-83,470,68,13,false,Muted);
         preview=ButtonAt("Как в книге",524,H-68,159,()=>Export(true),false,44);
         save=ButtonAt("Сохранить EPUB",695,H-68,194,()=>Export(false),true,44);
         save.Enabled=preview.Enabled=false;
+        body.KeyDown+=(s,e)=>{if(e.KeyData==(Keys.Control|Keys.I)){e.SuppressKeyPress=true;ToggleItalic();}};
         body.TextChanged+=(s,e)=>{if(!rendering)save.Enabled=preview.Enabled=source!=null&&body.TextLength>0;};
         foreach(var c in new[]{headers,hyphens,columns,lines,chapters,numbers})c.CheckedChanged+=(s,e)=>Change();
         notes.SelectedIndexChanged+=(s,e)=>Change();
@@ -303,18 +465,32 @@ public sealed class ConvertDialog:Sheet {
         if(source==null || body.ReadOnly || !Ensure(false))return;
         string s=body.Text;
         int from=s.LastIndexOf('\n',Math.Max(0,body.SelectionStart-1))+1;
-        int end=s.IndexOf('\r',from);if(end<0)end=s.Length;
+        int end=s.IndexOf('\n',from);if(end<0)end=s.Length;
         string value=s.Substring(from,end-from).Trim();
         if(value.Length==0||value.StartsWith("[^"))return;
-        if(value.StartsWith("## "))value=value.Substring(3);else if(value.StartsWith("# "))value=value.Substring(2);
-        body.Select(from,end-from);body.SelectedText=prefix+value;body.Modified=true;body.Focus();
+        int skip=value.StartsWith("## ")?3:value.StartsWith("# ")?2:0;
+        body.Select(from,s.Substring(from,end-from).Length-s.Substring(from,end-from).TrimStart().Length+skip);
+        body.SelectedText=prefix;body.Modified=true;body.Focus();
     }
     void Export(bool sample){
         if(!Ensure(false)||String.IsNullOrWhiteSpace(title.Text))return;
         string dest=Path.Combine(lib.Root,Guid.NewGuid().ToString("N")+".epub");
         try{
             var options=Options();
-            Reflow.Write(dest,title.Text,body.Text,options);
+            string edited=body.Text;
+            options.Formatted=edited;
+            if(!body.Modified && renderedStyle!=null && renderedStyle.Formatted==edited){
+                options.Italic=renderedStyle.Italic;
+            }else{
+                int start=body.SelectionStart,length=body.SelectionLength;
+                PausePaint(true);
+                try{
+                    options.Italic=new bool[edited.Length];
+                    ReadEmphasis(options.Italic,0,edited.Length);
+                }finally{body.Select(start,length);PausePaint(false);}
+            }
+            Reflow.Write(dest,title.Text,edited,options);
+            options.Formatted=null;options.Italic=null;
             string name=String.Join(" ",title.Text.Split(Path.GetInvalidFileNameChars(),StringSplitOptions.RemoveEmptyEntries)).Trim().Trim('.');
             if(name.Length>78)name=name.Substring(0,78);
             if(sample){
@@ -330,7 +506,14 @@ public sealed class ConvertDialog:Sheet {
         rendering=true;
         try{
             body.ReadOnly=false;
-            body.Text=Reflow.Flow(source,headers.Checked,hyphens.Checked,columns.Checked,lines.Checked,true,Options());
+            renderedStyle=Options();
+            Reflow.Flow(source,headers.Checked,hyphens.Checked,columns.Checked,lines.Checked,true,renderedStyle);
+            PausePaint(true);
+            try{
+                body.Clear();body.SelectionFont=body.Font;
+                body.Text=renderedStyle.Formatted;
+                ShowEmphasis();
+            }finally{PausePaint(false);}
             body.Modified=false;body.ClearUndo();dirty=false;renderedOptions=FormatKey();
             state.Text=diagnostics="Страниц — "+source.Pages.Count+"     Глав — "+source.Chapters+"     Подглав — "+source.Subchapters+
                 "     Сносок — "+source.Notes+"     По нажатию — "+source.Linked+

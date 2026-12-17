@@ -16,6 +16,9 @@ public static class Reflow {
         public bool Chapters=true,Center=true,Number;
         // 0: inline references, 1: endnotes, 2: keep original lines.
         public int NoteMode;
+        // Transient only. Offsets refer to the editor's LF-normalized UTF-16 text.
+        internal string Formatted;
+        internal bool[] Italic;
     }
     sealed class Outline {
         int chapter,part;
@@ -123,6 +126,8 @@ public static class Reflow {
         public double Width;
         public bool Bold;
         internal List<Stop> Stops;
+        internal List<int> Slanted;
+        internal string Original;
         internal Line Copy(){return (Line)MemberwiseClone();}
         public string Text;
         public double X,End,Y,H,Size,PageHeight;
@@ -136,6 +141,7 @@ public static class Reflow {
         var a=numbers.OrderBy(n=>n).ToArray();
         return a.Length>0?a[a.Length/2]:fallback;
     }
+    static readonly Regex SlantedName=new Regex(@"Italic|Oblique|Slanted|Kursiv|[-,]It(?:MT)?$",RegexOptions.IgnoreCase|RegexOptions.Compiled);
     static List<Line> Rows(Pig.Content.Page page){
         var words=page.GetWords().Where(w=>!String.IsNullOrWhiteSpace(w.Text)).OrderByDescending(w=>w.BoundingBox.Bottom).ToList();
         var rows=new List<List<Pig.Content.Word>>();
@@ -160,6 +166,15 @@ public static class Reflow {
                     line=new Line{X=w.BoundingBox.Left,Y=line.Y,H=h,Size=size,PageHeight=page.Height,Width=page.Width,Text=""};
                 }
                 line.Text+=(line.Text.Length==0||Regex.IsMatch(w.Text,@"^[,.;:!?%)»]")?"":" ")+w.Text;
+                int pos=line.Text.Length-w.Text.Length;
+                foreach(var ch in w.Letters){
+                    int len=ch.Value.Length;
+                    if(ch.FontDetails.IsItalic||SlantedName.IsMatch(ch.FontName??"")){
+                        if(line.Slanted==null)line.Slanted=new List<int>();
+                        for(int k=0;k<len && pos+k<line.Text.Length;k++)line.Slanted.Add(pos+k);
+                    }
+                    pos+=len;
+                }
                 line.End=w.BoundingBox.Right;
                 if(line.Stops==null){
                     line.Stops=new List<Stop>();
@@ -169,6 +184,7 @@ public static class Reflow {
             }
             result.Add(line);
         }
+        foreach(var line in result)if(line.Slanted!=null)line.Original=line.Text;
         return result;
     }
     public static async Task<Preview> Read(string path,IProgress<string> progress,CancellationToken cancel){
@@ -304,8 +320,45 @@ public static class Reflow {
         if(ids.Count==0)return 0;
         return LinkNotes(rows,ids,page,type,firstNote,linked);
     }
+    // Headings, reference markers and dehyphenation change offsets. Project emphasis
+    // onto retained tokens of this specific line, never onto matching words elsewhere.
+    static void MapEmphasis(Line line,string value,int offset,List<int> output){
+        if(line.Slanted==null || line.Original==null)return;
+        var source=line.Original.Replace('\u00ad','-');
+        int first=value.IndexOf(source,StringComparison.Ordinal);
+        if(first>=0){
+            foreach(int i in line.Slanted)output.Add(offset+first+i);
+            return;
+        }
+        var flags=new HashSet<int>(line.Slanted);
+        string dest=Reference.Replace(value,m=>new string(' ',m.Length));
+        int pos=0;
+        foreach(Match token in Regex.Matches(source,@"[\p{L}\p{M}]+|\d+|[^\s]")){
+            int start=dest.IndexOf(token.Value,pos,StringComparison.Ordinal);
+            if(start<0)continue;
+            for(int i=0;i<token.Length;i++)if(flags.Contains(token.Index+i))output.Add(offset+start+i);
+            pos=start+token.Length;
+        }
+    }
+    static void StoreEmphasis(Options options,string text,List<int> positions){
+        options.Formatted=text.Replace("\r\n","\n");
+        options.Italic=null;
+        if(positions.Count==0)return;
+        var mask=new bool[options.Formatted.Length];
+        int n=0,clean=0;
+        for(int i=0;i<text.Length;i++){
+            if(text[i]=='\r'&&i+1<text.Length&&text[i+1]=='\n')continue;
+            while(n<positions.Count&&positions[n]<i)n++;
+            if(n<positions.Count&&positions[n]==i && !Char.IsWhiteSpace(text[i]))mask[clean]=true;
+            clean++;
+        }
+        for(int i=1;i<mask.Length-1;i++)
+            if(options.Formatted[i]==' '&&mask[i-1]&&mask[i+1])mask[i]=true;
+        options.Italic=mask;
+    }
     public static string Flow(Preview doc,bool headers,bool hyphens,bool columns,bool keepLines=false,bool moveNotes=true,Options options=null){
         doc.Chapters=doc.Subchapters=doc.Linked=0;
+        var italicPositions=new List<int>();
 
         bool linked=options!=null&&options.NoteMode==0;
         if(options!=null)moveNotes=options.NoteMode!=2;
@@ -390,6 +443,7 @@ public static class Reflow {
                         else if(!newPara||first&&!lastShort&&!title&&Char.IsLower(s[0]))result.Append(" ");
                         else result.Append("\r\n\r\n");
                     }
+                    if(options!=null)MapEmphasis(line,s,result.Length,italicPositions);
                     result.Append(s);
                     lastShort=title||(line.End<right-Math.Max(h*2.7,(right-left)*0.14)&&Regex.IsMatch(s,@"[.!?:;»…)”]$"));
                     prev=line;first=false;
@@ -416,11 +470,29 @@ public static class Reflow {
             if(detached.Count>0)result.Append("\r\n\r\nПримечания\r\n\r\n").Append(String.Join("\r\n\r\n",detached));
             if(definitions.Count>0)result.Append("\r\n\r\n").Append(String.Join("\r\n\r\n",definitions));
         }
-        return result.ToString();
+        string final=result.ToString();
+        if(options!=null)StoreEmphasis(options,final,italicPositions);
+        return final;
+    }
+
+    static void AddRun(XElement block,string value,int start,int end,int from,bool[] italic){
+        if(italic==null||from<0){block.Add(value.Substring(start,end-start));return;}
+        while(start<end){
+            bool tilted=italic[from+start];
+            int stop=start+1;
+            while(stop<end && italic[from+stop]==tilted)stop++;
+            string part=value.Substring(start,stop-start);
+            if(tilted)block.Add(new XElement(block.Name.Namespace+"em",part));
+            else block.Add(part);
+            start=stop;
+        }
     }
 
     // Standard EPUB 3 with UTF-8 XHTML, navigable section list and stored first member.
     public static void Write(string path,string title,string text,Options options=null){
+        text=text.Replace("\r\n","\n");
+        var italic=options!=null&&options.Formatted==text ? options.Italic:null;
+        int nextOffset=0;
         var paragraphs=Regex.Split(text.Trim(),@"(?:\r?\n\s*)+").Where(s=>s.Trim().Length>0).ToArray();
         if(paragraphs.Length==0)throw new InvalidDataException("Нет текста для книги.");
         XNamespace op="http://www.idpf.org/2007/opf",dc="http://purl.org/dc/elements/1.1/",x="http://www.w3.org/1999/xhtml",ep="http://www.idpf.org/2007/ops";
@@ -457,8 +529,14 @@ public static class Reflow {
             var asides=new Dictionary<string,XElement>();
             do{
                 string p=paragraphs[pos++];chars+=p.Length;
+                int raw=italic==null?-1:text.IndexOf(p,nextOffset,StringComparison.Ordinal);
+                if(raw>=0)nextOffset=raw+p.Length;
                 int level=rich?(p.StartsWith("# ")?1:p.StartsWith("## ")?2:0):(Heading(p)?1:0);
-                if(level>0&&rich)p=p.Substring(level+1).Trim();
+                if(level>0&&rich){
+                    string original=p;
+                    p=p.Substring(level+1).Trim();
+                    if(raw>=0)raw+=original.IndexOf(p,level+1,StringComparison.Ordinal);
+                }
                 var block=new XElement(x+(level==1?"h1":level==2?"h2":"p"));
                 if(level>0){
                     string target="h"+(++headingIndex);
@@ -481,14 +559,14 @@ public static class Reflow {
                     if(!notes.TryGetValue(m.Value,out value))throw new InvalidDataException("Не найден текст сноски "+m.Value+". Верните примечание или уберите ссылку.");
                     string number=m.Groups[2].Value;
                     string target="fn-"+m.Groups[1].Value+"-"+number;
-                    block.Add(p.Substring(at,m.Index-at));
+                    AddRun(block,p,at,m.Index,raw,italic);
                     block.Add(new XElement(x+"a",new XAttribute(ep+"type","noteref"),new XAttribute("href","#"+target),
                         new XElement(x+"sup",number)));
                     if(!asides.ContainsKey(target))asides[target]=new XElement(x+"aside",new XAttribute("id",target),new XAttribute(ep+"type","footnote"),value);
                     at=m.Index+m.Length;
                     used.Add(m.Value);
                 }
-                block.Add(p.Substring(at));body.Add(block);
+                AddRun(block,p,at,p.Length,raw,italic);body.Add(block);
             }while(pos<paragraphs.Length&&chars<34000&&paragraphs[pos]!="Примечания"&&
                 !(rich?paragraphs[pos].StartsWith("# ")&&body.Elements(x+"p").Any():Heading(paragraphs[pos])));
             body.Add(asides.Values);

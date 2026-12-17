@@ -41,6 +41,7 @@ page.drawString(240,29,"3")
 page.showPage()
 page.save()
 
+pdfmetrics.registerFont(TTFont("TestSlanted", "C:/Windows/Fonts/ariali.ttf"))
 page=Canvas('build/fixtures/Chapters.pdf',pagesize=(490,680))
 for number in [4,5]:
     page.setFont("Test",22)
@@ -52,8 +53,9 @@ for number in [4,5]:
         page.drawString(43,517-i*21,t)
     page.drawString(43,410,"На столе лежала")
     x=43+pdfmetrics.stringWidth("На столе лежала ", "Test",13)
+    page.setFont("TestSlanted",13)
     page.drawString(x,410,"астролябия")
-    x+=pdfmetrics.stringWidth("астролябия","Test",13)
+    x+=pdfmetrics.stringWidth("астролябия","TestSlanted",13)
     page.setFont("Test",8)
     page.drawString(x,416,"1")
     page.setFont("Test",13)

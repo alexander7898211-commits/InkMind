@@ -37,6 +37,8 @@ class BookTests {
         Check(flow.Blocks.Count(b=>b.Level==1&&b.Center)==2&&flow.Blocks.Count(b=>b.Level==2&&b.Center)==2,"heading layout");
         Check(!page.Contains("[^")&&!page.Contains("прибор")&&page.Contains("астролябия¹,")&&flow.Notes.Count==4,"notes separated");
         Check(flow.Notes[0].Note.Contains("Старинный")&&flow.Notes[2].Note.Contains("меди")&&flow.Notes.All(n=>page[n.Start]=='¹'||page[n.Start]=='²'),"page-local numbering");
+        var tilt=flow.Blocks.Where(b=>b.Italics!=null).SelectMany(b=>b.Italics).ToList();
+        Check(tilt.Count==2&&tilt.All(r=>page.Substring(r.First,r.Length)=="астролябия"),"PDF italics stop before superscript on both pages");
         using(var z=ZipFile.OpenRead(output)){
             XNamespace x="http://www.w3.org/1999/xhtml",ep="http://www.idpf.org/2007/ops";
             using(var stream=z.GetEntry("nav.xhtml").Open()){
@@ -46,6 +48,7 @@ class BookTests {
             foreach(var entry in z.Entries.Where(e=>e.FullName.StartsWith("part"))){
                 using(var stream=entry.Open()){
                     var xml=XDocument.Load(stream);
+                    Check(xml.Descendants(x+"em").Any(e=>e.Value=="астролябия"),"EPUB emphasis");
                     var links=xml.Descendants(x+"a").Where(a=>(string)a.Attribute(ep+"type")=="noteref").ToArray();
                     Check(links.Length==2&&links.All(a=>xml.Descendants(x+"aside").Any(d=>"#"+(string)d.Attribute("id")== (string)a.Attribute("href"))),"references resolve locally");
                 }

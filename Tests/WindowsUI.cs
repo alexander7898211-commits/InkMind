@@ -37,6 +37,27 @@ class WindowsUI {
             b.Save("build/"+name+".png",System.Drawing.Imaging.ImageFormat.Png);
         }
     }
+    static void CheckArrow(Reading reader,Control target,Keys key,int expected){
+        target.Focus();
+        var msg=Message.Create(target.Handle,0x0100,(IntPtr)(int)key,IntPtr.Zero);
+        target.PreProcessMessage(ref msg);
+        if(Field<int>(reader,"index")!=expected)throw new Exception("Page after "+target.GetType().Name+" "+key+" should be "+expected);
+    }
+    static void CheckNoteInk(Reading reader,bool night){
+        var page=Field<PaperPanel>(reader,"page");
+        using(var b=new Bitmap(page.Width,page.Height)){
+            page.DrawToBitmap(b,page.ClientRectangle);
+            var box=Field<FlowLayout>(reader,"layout").Targets.First().Box;
+            int colorPixels=0;
+            // Only inspect the glyph above its underline.
+            for(int y=(int)box.Top;y<box.Top+box.Height*0.56;y++)
+                for(int x=(int)box.Left+4;x<box.Right-4;x++){
+                    Color c=b.GetPixel(x,y);
+                    if(c.R>c.G+(night?39:55) && c.R>c.B+30)colorPixels++;
+                }
+            if(colorPixels<2)throw new Exception("Missing colored reference glyph: "+(night?"night":"day"));
+        }
+    }
     [STAThread] static void Main(){
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
@@ -84,7 +105,7 @@ class WindowsUI {
                 Invoke(convert,"LoadPreview",convert,EventArgs.Empty);
                 for(int i=0;i<500&&field.GetValue(convert)==null;i++){Application.DoEvents();Thread.Sleep(10);}
                 if(field.GetValue(convert)==null)throw new Exception("PDF preview failed");
-                if(!convert.Controls.OfType<TextBox>().Any(box=>box.Multiline && box.Text.Contains("астролябия")))throw new Exception("No text in preview");
+                if(!convert.Controls.OfType<RichTextBox>().Any(box=>box.Multiline && box.Text.Contains("астролябия")))throw new Exception("No text in preview");
                 Shot(convert,"preview");
             }
             var structured=lib.Add(Path.GetFullPath("build/fixtures/Chapters.pdf"));
@@ -92,9 +113,19 @@ class WindowsUI {
                 LoadOffscreen(editor);
                 for(int i=0;i<500&&Field<Reflow.Preview>(editor,"source")==null;i++){Application.DoEvents();Thread.Sleep(10);}
                 var auto=Field<CheckBox>(editor,"numbers");auto.Checked=true;
-                var box=Field<TextBox>(editor,"body");
+                var box=Field<RichTextBox>(editor,"body");
+                int italic=box.Text.IndexOf("астролябия",StringComparison.Ordinal);
+                if(italic<0)throw new Exception("Test word missing in PDF editor");
+                box.Select(italic,10);
+                if(box.SelectionFont==null||!box.SelectionFont.Italic)throw new Exception("Missing PDF italics in editor");
+                box.Select(italic+10,1);
+                if(box.SelectionFont.Italic)throw new Exception("Italic leaked onto note");
+                box.Select(0,0);box.ScrollToCaret();
                 if(!box.Text.Contains("4.1 Острова"))throw new Exception("Converter editor stale");
                 Shot(editor,"structure");
+                int phrase=box.Text.IndexOf("запад",StringComparison.Ordinal);
+                box.Select(phrase,5);Invoke(editor,"ToggleItalic");
+                if(!box.SelectionFont.Italic||!box.Modified)throw new Exception("Editor style was not marked as modified");
                 Invoke(editor,"Export",false);
             }
             if(!new Library(dir).Settings.Conversion.Number)throw new Exception("Conversion settings not saved");
@@ -103,6 +134,16 @@ class WindowsUI {
                 LoadOffscreen(reader);
                 for(int i=0;i<200&&!Field<bool>(reader,"ready");i++){Application.DoEvents();Thread.Sleep(10);}
                 Shot(reader,"chapter-read");
+                var convertedText=Field<string>(reader,"text");
+                var italics=Field<FlowBook>(reader,"flow").Blocks.Where(b=>b.Italics!=null).SelectMany(b=>b.Italics).Select(r=>convertedText.Substring(r.First,r.Length)).ToArray();
+                if(!italics.Contains("запад")||!italics.Contains("астролябия"))throw new Exception("Saved italic ranges incorrect "+string.Join(" | ",italics));
+                var back=reader.Controls.OfType<Button>().First(b=>b.Text=="‹");
+                CheckArrow(reader,back,Keys.Left,0);
+                CheckArrow(reader,back,Keys.Right,1);
+                CheckArrow(reader,Field<TextBox>(reader,"number"),Keys.Left,1);
+                CheckArrow(reader,back,Keys.Control|Keys.Left,1);
+                CheckArrow(reader,Field<TrackBar>(reader,"rail"),Keys.Left,0);
+                CheckNoteInk(reader,false);
                 var flow=Field<FlowLayout>(reader,"layout");
                 if(flow==null||flow.Targets.Count<1)throw new Exception("No note targets");
                 var panel=Field<PaperPanel>(reader,"page");
@@ -129,9 +170,33 @@ class WindowsUI {
                 LoadOffscreen(reader);
                 for(int i=0;i<200&&!Field<bool>(reader,"ready");i++){Application.DoEvents();Thread.Sleep(10);}
                 Invoke(reader,"Turn",0);
-                Shot(reader,"night-read");
+                Shot(reader,"night-read");CheckNoteInk(reader,true);
                 Invoke(reader,"ShowFootnote","1. Старинный угломерный прибор.");Shot(reader,"night-note");
             }
+            using(var prefs=new Prefs(lib)){
+                LoadOffscreen(prefs);
+                var picker=Field<ComboBox>(prefs,"picker");
+                if(picker.Items.Count!=6)throw new Exception("Missing book presets");
+                for(int n=1;n<6;n++){picker.SelectedIndex=n;Application.DoEvents();}
+                picker.SelectedIndex=3;
+                Field<NumericUpDown>(prefs,"gap").Value=5;
+                Field<TextBox>(prefs,"name").Text="Пример";
+                Invoke(prefs,"SavePreset");
+                if(picker.Text!="Пример")throw new Exception("Preset not selected");
+                Shot(prefs,"preset");
+                prefs.Controls.OfType<Button>().Single(c=>c.Text=="Сохранить").PerformClick();
+            }
+            var restored=new Library(dir);
+            if(restored.Settings.People[0].Presets.Count!=1||restored.Settings.People[1].Presets.Count!=0||restored.Settings.People[0].Gap!=5)throw new Exception("Preset not isolated");
+            using(var reader=new Reading(lib,first)){
+                LoadOffscreen(reader);
+                for(int i=0;i<200&&!Field<bool>(reader,"ready");i++){Application.DoEvents();Thread.Sleep(10);}
+                var pages=Field<FlowLayout>(reader,"layout").Pages;
+                if(pages.Count<2||pages.SelectMany(list=>list).Sum(row=>row.Count)!=Field<string>(reader,"text").Length)throw new Exception("Spacing dropped text");
+                Shot(reader,"styled-text");
+            }
+            Console.WriteLine("OK 5 typography presets, per-reader save, adjustable leading, PDF italic text, manual italics and EPUB roundtrip.");
+            Console.WriteLine("OK keyboard arrows on buttons and slider, input cursor, day and night reference digits.");
             Console.WriteLine("OK click on note, dismissal, theme persistence and converter settings.");
             Console.WriteLine("OK Windows UI, reader switching, turn, bookmark, saved position and independent second reader, PDF preview.");
         }finally{if(Directory.Exists(dir))Directory.Delete(dir,true);}

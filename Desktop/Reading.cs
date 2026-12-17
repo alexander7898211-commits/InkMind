@@ -45,11 +45,21 @@ public sealed class Reading:Sheet {
         KeyDown+=(s,e)=>{
             if(e.KeyCode==Keys.Escape){if(footnote!=null){HideFootnote();return;}if(quiet){quiet=false;LayoutPage();}else Close();return;}
             if(e.Control&&e.KeyCode==Keys.F&&text.Length>0){FindText();e.SuppressKeyPress=true;return;}
-            if(number!=null&&number.Focused)return;
-            if(e.KeyCode==Keys.Right||e.KeyCode==Keys.PageDown||e.KeyCode==Keys.Space){Turn(index+1);e.SuppressKeyPress=true;}
-            if(e.KeyCode==Keys.Left||e.KeyCode==Keys.PageUp){Turn(index-1);e.SuppressKeyPress=true;}
+            if(EditingText || e.Modifiers!=Keys.None)return;
+            if(e.KeyCode==Keys.PageDown||e.KeyCode==Keys.Space){Turn(index+1);e.SuppressKeyPress=true;}
+            if(e.KeyCode==Keys.PageUp){Turn(index-1);e.SuppressKeyPress=true;}
         };
         MouseWheel+=(s,e)=>{if(footnote!=null||!ready||zoom>1)return;Turn(index+(e.Delta<0?1:-1));};
+    }
+    bool EditingText {get{return ActiveControl is TextBoxBase || (number!=null&&number.ContainsFocus);}}
+    // WinForms may consume Left/Right for focus navigation before KeyDown.
+    protected override bool ProcessCmdKey(ref Message msg,Keys keyData){
+        if(ready&&!making&&!EditingText&&(keyData==Keys.Left||keyData==Keys.Right)){
+            int next=index+(keyData==Keys.Right?1:-1);
+            if(next>=0&&next<total)Turn(next);
+            return true;
+        }
+        return base.ProcessCmdKey(ref msg,keyData);
     }
     async void OpenBook(object sender,EventArgs e){
         try{
@@ -73,6 +83,7 @@ public sealed class Reading:Sheet {
             page.Paint+=DrawPage;
             page.MouseMove+=(s,e)=>page.Cursor=layout!=null&&layout.Hit(e.Location)!=null?Cursors.Hand:Cursors.Default;
             page.MouseClick+=(s,e)=>{
+                ActiveControl=null;
                 var note=layout==null?null:layout.Hit(e.Location);
                 if(note!=null){ShowFootnote(note);return;}
                 if(footnote!=null){HideFootnote();return;}
@@ -100,24 +111,30 @@ public sealed class Reading:Sheet {
             ButtonAt("›",W-75,H-57,53,()=>Turn(index+1));
             count=LabelAt("",W-209,H-57,126,40,14,false,Muted);
             number=Field("",95,H-51,74);
-            number.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Return){int n;if(Int32.TryParse(number.Text,out n)){Turn(n-1);page.Focus();}e.SuppressKeyPress=true;}};
+            number.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Return){int n;if(Int32.TryParse(number.Text,out n)){Turn(n-1);ActiveControl=null;}e.SuppressKeyPress=true;}};
             rail=Place(new TrackBar{Minimum=0,Maximum=0,TickStyle=TickStyle.None,AutoSize=false,BackColor=Paper,TabStop=false},188,H-50,W-(flow.Blocks.Any(b=>b.Level>0)?530:420),35);
             rail.Scroll+=(s,e)=>{if(rail.Value!=index)Turn(rail.Value);};
             if(text.Length>0)Paginate();
             rail.Maximum=Math.Max(0,total-1);
-            Turn(PageOf(current.Position));page.Focus();
+            Turn(PageOf(current.Position));ActiveControl=null;
         }finally{making=false;ResumeLayout();Invalidate();}
     }
     void Paginate(){
         if(readingFont!=null)readingFont.Dispose();readingFont=FontOf(Person.Face,Person.Size);
-        int width=Math.Min(808,page.Width-172);
+        int width=Person.Margin==0?Math.Min(808,page.Width-172):
+            Math.Min(page.Width,1120)*(100-2*Math.Max(4,Math.Min(22,Person.Margin)))/100;
         area=new Rectangle((page.Width-width)/2,26,width,page.Height-49);
         starts.Clear();
         int offset=0;
         using(var g=page.CreateGraphics()){
             if(layout!=null){layout.Dispose();layout=null;}
-            if(flow.Blocks.Count>0){
-                layout=new FlowLayout(flow,text,area,readingFont,style);
+            if(flow.Blocks.Count>0||Person.Gap>0){
+                var source=flow;
+                if(source.Blocks.Count==0){
+                    source=new FlowBook();
+                    source.Blocks.Add(new FlowBook.Block{Length=text.Length});
+                }
+                layout=new FlowLayout(source,text,area,readingFont,style,Math.Max(0,Math.Min(16,Person.Gap)));
                 layout.Measure(g,starts);
                 total=starts.Count;return;
             }
@@ -164,7 +181,7 @@ public sealed class Reading:Sheet {
     }
     void DrawPage(object sender,PaintEventArgs e){
         var g=e.Graphics;
-        if(layout!=null)layout.Paint(g,index,Ink,Accent);
+        if(layout!=null)layout.Paint(g,index,Ink,Person.Theme==2?C("FFA087"):C("A31A45"));
         else if(starts.Count>index){
             int n=(index==starts.Count-1?text.Length:starts[index+1])-Position;
             using(var b=new SolidBrush(Ink))g.DrawString(text.Substring(Position,n),readingFont,b,area,style);

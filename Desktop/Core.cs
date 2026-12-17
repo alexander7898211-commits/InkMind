@@ -24,7 +24,17 @@ public sealed class Place {
     public bool Favorite;
     public DateTime Last;
 }
+public sealed class PagePreset {
+    public string Name,Face;
+    public int Size,Gap,Margin;
+    public int Theme=-1;
+    public bool Matches(PagePreset active){
+        return Face==active.Face && Size==active.Size && Gap==active.Gap && Margin==active.Margin && (Theme<0||Theme==active.Theme);
+    }
+}
 public sealed class Profile {
+    public List<PagePreset> Presets=new List<PagePreset>();
+    public int Gap,Margin;
     public string Name="Читатель";
     public int Size=22;
     public string Face="Georgia";

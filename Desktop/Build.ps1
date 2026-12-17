@@ -1,5 +1,5 @@
 param([switch]$Tests,[switch]$Versioned,[switch]$DiscoveryTest)
-$output=if ($Versioned) {'dist/0.5.2/InkMind-Windows'} else {'dist/InkMind-Windows'}
+$output=if ($Versioned) {'dist/0.5.3/InkMind-Windows'} else {'dist/InkMind-Windows'}
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 $deps = @(

@@ -148,10 +148,26 @@ public sealed class Shelf:Sheet {
             }
         }finally{ResumeLayout();building=false;Invalidate();}
     }
+    static float Ascent(Font face){
+        var family=face.FontFamily;
+        return face.Size*family.GetCellAscent(face.Style)/family.GetEmHeight(face.Style);
+    }
+    void DrawWordmark(Graphics g){
+        using(var pen=FontOf("Segoe Script",28))
+        using(var mono=FontOf("Consolas",24,true))
+        using(var seal=new SolidBrush(Accent))
+        using(var text=new SolidBrush(Ink))
+        using(var format=new StringFormat(StringFormat.GenericTypographic)){
+            const float x=69,baseline=61;
+            float width=g.MeasureString("Ink",pen,200,format).Width;
+            g.DrawString("Ink",pen,seal,x,baseline-Ascent(pen),format);
+            g.DrawString("Mind",mono,text,x+width-2,baseline-Ascent(mono),format);
+        }
+    }
     protected override void OnPaintBackground(PaintEventArgs e){
         var g=e.Graphics;g.Clear(Paper);Box(g,Side,0,0,211,H);Line(g,Rule,211,0,211,H);
         if(emblem!=null)g.DrawImage(emblem,21,31,40,40);
-        Draw(g,"InkMind","Georgia",24,Ink,69,37,137,40);
+        DrawWordmark(g);
         Line(g,Rule,22,142,188,142);Line(g,Rule,242,87,W-29,87);
         if(server!=null){
             using(var brush=new SolidBrush(server.Running?C("608565"):Muted))g.FillEllipse(brush,29,H-41,7,7);
