@@ -50,7 +50,7 @@ public sealed class PdfBook:IDisposable {
             using(var bitmap=await decoder.GetSoftwareBitmapAsync(BitmapPixelFormat.Bgra8,BitmapAlphaMode.Premultiplied)){
                 var result=await engine.RecognizeAsync(bitmap);
                 return result.Lines.Where(l=>l.Words.Count>0).Select(l=>new Reflow.Line{
-                    Text=l.Text, PageHeight=bitmap.PixelHeight, X=l.Words.Min(w=>w.BoundingRect.X), End=l.Words.Max(w=>w.BoundingRect.X+w.BoundingRect.Width),
+                    Text=l.Text, Width=bitmap.PixelWidth, PageHeight=bitmap.PixelHeight, X=l.Words.Min(w=>w.BoundingRect.X), End=l.Words.Max(w=>w.BoundingRect.X+w.BoundingRect.Width),
                     Y=l.Words.Average(w=>w.BoundingRect.Y), H=l.Words.Average(w=>w.BoundingRect.Height)
                 }).ToList();
             }
@@ -92,7 +92,7 @@ public static class BookIO {
             .Select(e=>Regex.Replace(e.Value,@"\s+"," ").Trim()).Where(s=>s.Length>0).ToArray();
         return string.Join("\n\n",lines);
     }
-    public static string Read(string path){
+    public static string Read(string path,FlowBook layout=null){
         string type=Library.Format(path);
         if(type=="fb2"){
             using(var file=File.OpenRead(path)){var xml=Xml(file);return string.Join("\n\n",xml.Descendants().Where(e=>Local(e)=="body").Select(Paragraphs));}
@@ -127,7 +127,9 @@ public static class BookIO {
                     string file=Relative(root,href);
                     try{
                         var xml=Part(z,file);var body=xml.Descendants().FirstOrDefault(x=>Local(x)=="body");
-                        if(body!=null){var value=Paragraphs(body);text.Append(value.Length>0?value:body.Value).Append("\n\n");}
+                        if(body!=null && Attr(body,"data-inkmind")=="flow1") {
+                            FlowBook.Append(body,text,layout);
+                        }else if(body!=null){var value=Paragraphs(body);text.Append(value.Length>0?value:body.Value).Append("\n\n");}
                     }catch(XmlException){using(var r=new StreamReader(z.GetEntry(file).Open()))text.Append(Plain(r.ReadToEnd())).Append("\n\n");}
                     if(text.Length>10000000)throw new InvalidDataException("Слишком большой текст.");
                 }

@@ -1,5 +1,7 @@
 ﻿using System;
 using System.IO;
+using System.IO.Compression;
+using System.Xml.Linq;
 using System.Linq;
 using System.Threading;
 using System.Threading.Tasks;
@@ -18,6 +20,54 @@ class BookTests {
             Console.WriteLine(ext+" · "+body.Length);
             Check(body.Length>3,ext);
         }
+        var original=await Reflow.Read(Path.Combine(dir,"Chapters.pdf"),new Progress<string>(),CancellationToken.None);
+        var options=new Reflow.Options();
+        string draft=Reflow.Flow(original,true,true,false,false,true,options);
+        Check(original.Chapters==2&&original.Subchapters==2&&original.Linked==4,"outline and footnote detection");
+        Check(draft.Contains("# Глава 4")&&draft.Contains("## Острова")&&draft.Contains("## 5.2 Возвращение"),"preserve source numbering");
+        Check(draft.Contains("астролябия[^1.1], рядом")&&draft.Contains("берег[^2.2]")&&draft.Contains("1984 год"),"superscript geometry and bracketed note");
+        options.Number=true;
+        var marked=Reflow.Flow(original,true,true,false,false,true,options);
+        Check(marked.Contains("## 4.1 Острова")&&marked.Contains("## 5.2 Возвращение"),"fill missing numbers only");
+        Check(Reflow.Flow(original,true,true,false,false,true,options)==marked,"no mutations on refresh");
+        string output=Path.Combine(dir,"Notes-"+Guid.NewGuid().ToString("N")+".epub");
+        Reflow.Write(output,"Атлас моря",marked,options);
+        var flow=new FlowBook();
+        string page=BookIO.Read(output,flow);
+        Check(flow.Blocks.Count(b=>b.Level==1&&b.Center)==2&&flow.Blocks.Count(b=>b.Level==2&&b.Center)==2,"heading layout");
+        Check(!page.Contains("[^")&&!page.Contains("прибор")&&page.Contains("астролябия¹,")&&flow.Notes.Count==4,"notes separated");
+        Check(flow.Notes[0].Note.Contains("Старинный")&&flow.Notes[2].Note.Contains("меди")&&flow.Notes.All(n=>page[n.Start]=='¹'||page[n.Start]=='²'),"page-local numbering");
+        using(var z=ZipFile.OpenRead(output)){
+            XNamespace x="http://www.w3.org/1999/xhtml",ep="http://www.idpf.org/2007/ops";
+            using(var stream=z.GetEntry("nav.xhtml").Open()){
+                var toc=XDocument.Load(stream);
+                Check(toc.Descendants(x+"ol").Count()==3&&toc.Descendants(x+"a").Count()==4,"two-level EPUB navigation");
+            }
+            foreach(var entry in z.Entries.Where(e=>e.FullName.StartsWith("part"))){
+                using(var stream=entry.Open()){
+                    var xml=XDocument.Load(stream);
+                    var links=xml.Descendants(x+"a").Where(a=>(string)a.Attribute(ep+"type")=="noteref").ToArray();
+                    Check(links.Length==2&&links.All(a=>xml.Descendants(x+"aside").Any(d=>"#"+(string)d.Attribute("id")== (string)a.Attribute("href"))),"references resolve locally");
+                }
+            }
+        }
+        string broken=Path.Combine(dir,Guid.NewGuid().ToString("N")+".epub");
+        bool caught=false;
+        try{Reflow.Write(broken,"Нет сноски","Слово[^1.3]",options);}catch(InvalidDataException){caught=true;}
+        Check(caught&&!File.Exists(broken),"dangling footnote prevented");
+        string left=Path.Combine(dir,Guid.NewGuid().ToString("N")+".epub");
+        options.Center=false;
+        Reflow.Write(left,"Проверка"," Фрагмент\r\n\r\n# 1. Название\r\n\r\n## 1.2 Подглава\r\n\r\nЕщё текст",options);
+        var leftFlow=new FlowBook();
+        BookIO.Read(left,leftFlow);
+        Check(leftFlow.Blocks.Count(b=>b.Level>0)==2&&leftFlow.Blocks.All(b=>!b.Center),"manual levels and left alignment");
+        options.NoteMode=1;
+        string endnotes=Reflow.Flow(original,true,true,false,false,true,options);
+        Check(endnotes.Contains("Примечания")&&!endnotes.Contains("[^"),"endnotes option");
+        options.NoteMode=2;options.Chapters=false;
+        string embedded=Reflow.Flow(original,true,true,false,false,true,options);
+        Check(embedded.Contains("Старинный")&&!embedded.Contains("Примечания")&&!embedded.Contains("## "),"leave text and disable headings");
+        Console.WriteLine("OK PDF headings, numbering, repeated notes, exact reference offsets and EPUB navigation.");
         var edges=await Reflow.Read(Path.Combine(dir,"Boundaries.pdf"),new Progress<string>(),CancellationToken.None);
         string clean=Reflow.Flow(edges,true,true,false);
         Console.WriteLine(clean);

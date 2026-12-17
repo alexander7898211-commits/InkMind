@@ -28,7 +28,7 @@ public sealed class Profile {
     public string Name="Читатель";
     public int Size=22;
     public string Face="Georgia";
-    public int Theme=0;
+    public int Theme=0,DayTheme=0;
     public Dictionary<string,Place> Places=new Dictionary<string,Place>();
     public Place At(Item item){
         Place state;
@@ -38,6 +38,7 @@ public sealed class Profile {
 }
 public sealed class Preferences {
     public string RememberNetwork="";
+    public Reflow.Options Conversion=new Reflow.Options();
     public int Who;
     public bool Tiles=true;
     public int Order;

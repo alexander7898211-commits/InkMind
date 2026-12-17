@@ -6,7 +6,7 @@ using System.Windows.Forms;
 [assembly: System.Reflection.AssemblyTitle("InkMind")]
 [assembly: System.Reflection.AssemblyProduct("InkMind")]
 [assembly: System.Reflection.AssemblyDescription("Семейная библиотека")]
-[assembly: System.Reflection.AssemblyVersion("0.5.1.0")]
+[assembly: System.Reflection.AssemblyVersion("0.5.2.0")]
 namespace InkMind {
 static class App {
     [STAThread] static void Main(){

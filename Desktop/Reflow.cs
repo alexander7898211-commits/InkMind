@@ -12,14 +12,125 @@ using Pig=UglyToad.PdfPig;
 
 namespace InkMind {
 public static class Reflow {
+    public sealed class Options {
+        public bool Chapters=true,Center=true,Number;
+        // 0: inline references, 1: endnotes, 2: keep original lines.
+        public int NoteMode;
+    }
+    sealed class Outline {
+        int chapter,part;
+        static readonly Regex Subsection=new Regex(@"^(?i:подглава\b|подраздел\b|section\b|subchapter\b|§)\s*|^\d{1,3}(?:\.\d{1,3})+\.?(?:\s+[\p{Lu}«]|$)");
+        static readonly Regex Prefix=new Regex(@"^(?:(?:глава|часть|раздел|книга|подглава|подраздел|chapter|part|section|subchapter|§)\s*)?(?<n>\d{1,4})(?:\.(?<s>\d{1,3}))?(?:[.)\s:—–-]|$)",RegexOptions.IgnoreCase);
+        readonly double major;
+        public Outline(Preview source,double body){
+            if(body<=0)return;
+            // Learn the upper recurring heading size across different pages.
+            // A one-off book title is often larger than its chapters.
+            major=source.Pages.SelectMany(p=>p.Where(l=>l.Size>=body*1.12 && l.Text.Length<=110 &&
+                (l.Bold||Heading(l.Text.Trim())||l.Width>0&&Math.Abs(l.X+l.End-l.Width)<l.Width*0.1))
+                .Select(l=>Math.Round(l.Size,1)).Distinct())
+                .GroupBy(size=>size).Where(group=>group.Count()>=2)
+                .Select(group=>group.Key).OrderByDescending(size=>size).FirstOrDefault();
+        }
+        public int Level(Line l,string s,double body,double height){
+            if(s.Length>130)return 0;
+            if(Heading(s)||Regex.IsMatch(s,@"^(?:предисловие|послесловие|вступление|комментарии|приложение|preface|afterword)(?:$|\s+\p{L}{1,24}$)",RegexOptions.IgnoreCase))return 1;
+            if(Subsection.IsMatch(s))return 2;
+            double ratio=l.Size>0 && body>0?l.Size/body:l.H/height;
+            bool center=l.Width>0 && Math.Abs(l.X+l.End-l.Width)<0.10*l.Width && (l.End-l.X)<l.Width*0.78;
+            if(major>0&&l.Size>0 && (center||l.Bold||Heading(s)) && ratio>=0.97 && s.Length<105){
+                if(l.Size>=major-0.1)return 1;
+                if(ratio>1.06)return 2;
+                if(l.Bold&&center&&ratio>1.01)return 2;
+                return 0;
+            }
+            if(ratio>=1.35 || ratio>=1.1 && (center||l.Bold||s.Length<70)){
+                if(Prefix.IsMatch(s)||ratio>=1.32)return 1;
+                return 2;
+            }
+            if(center&&ratio>=0.97&&s.Length<82&&!Regex.IsMatch(s,@"[.,;?!—…]$") &&
+               (l.Bold||Regex.IsMatch(s,@"^(?:[IVXLCDM]+|\d{1,3}|[\p{Lu}\s«»\-]{4,})$")))return 1;
+            return 0;
+        }
+        public string Mark(int level,string title,bool number){
+            var match=Prefix.Match(title);
+            if(level==1){
+                chapter=match.Success?Int32.Parse(match.Groups["n"].Value):chapter+1;
+                part=0;
+            }else{
+                if(match.Groups["s"].Success)chapter=Int32.Parse(match.Groups["n"].Value);
+                if(chapter<=0)chapter=1;
+                part=match.Groups["s"].Success?Int32.Parse(match.Groups["s"].Value):part+1;
+            }
+            bool already=match.Success||Regex.IsMatch(title,@"^(?:(?:глава|часть|книга|раздел|подглава|chapter|part|section)\s+)?(?:[IVXLCDM]+\b|перв\w*|втор\w*|трет\w*|четв[её]рт\w*|пят\w*|шест\w*|седьм\w*|восьм\w*|девят\w*|десят\w*)",RegexOptions.IgnoreCase);
+            if(number&&!already)title=(level==1?chapter+". ":chapter+"."+part+" ")+title;
+            return (level==1?"# ":"## ")+title;
+        }
+    }
+
+    static readonly Regex Reference=new Regex(@"\[\^(\d{1,6})\.(\d{1,3})\]");
+    static string Tag(int page,string number){return "[^"+page+"."+number+"]";}
+    static readonly Regex Label=new Regex(@"^(?:\[(\d{1,3})\]|(\d{1,3})[.)]?|(\*{1,3}))(?:\s+|$)(.*)$");
+    static string NoteLabel(Match m){return m.Groups[1].Success?m.Groups[1].Value:m.Groups[2].Value;}
+    static int LinkNotes(List<Line> rows,List<string> ids,int page,double type,double firstNote,bool linked){
+        int count=0;
+        var groups=ids.GroupBy(s=>s).Where(g=>g.Count()==1).Select(g=>g.Key).ToList();
+        var candidates=groups.ToDictionary(s=>s,s=>new[]{s});
+        for(int i=1;i<groups.Count;i++){
+            string key=groups[i-1]+groups[i];
+            if(!candidates.ContainsKey(key))candidates.Add(key,new[]{groups[i-1],groups[i]});
+        }
+        // The small line can contain several separated references above the
+        // same baseline. Apply edits from right to left, using PDF word ends.
+        var insertions=new Dictionary<Line,List<KeyValuePair<int,string>>>();
+        var removed=new HashSet<Line>();
+        for(int i=0;i<rows.Count;i++){
+            Line line=rows[i];
+            if(line.Y>=firstNote || line.TypeHeight>=type*0.82)continue;
+            string[] labels;
+            string value=Regex.Replace(line.Text,@"\s+","");
+            if(!candidates.TryGetValue(value,out labels))continue;
+            var target=rows.Skip(i+1).Take(12).Where(l=>l.TypeHeight>=type*0.9&&l.Y>=line.Y&&l.Y-line.Y<=type*0.85)
+                .OrderBy(l=>Math.Max(0,Math.Max(l.X-line.X,line.X-l.End))).FirstOrDefault();
+            if(target==null)continue;
+            if(linked){
+                if(target.Stops==null||target.Stops.Count==0)continue;
+                var stop=target.Stops.OrderBy(t=>Math.Abs(t.Right-line.X)).First();
+                if(Math.Abs(stop.Right-line.X)>type*0.95||stop.Offset<=0)continue;
+                int at=stop.Offset;
+                if(!insertions.ContainsKey(target))insertions.Add(target,new List<KeyValuePair<int,string>>());
+                insertions[target].Add(new KeyValuePair<int,string>(at,string.Concat(labels.Select(label=>Tag(page,label)))));
+            }
+            count+=labels.Length;removed.Add(line);
+        }
+        rows.RemoveAll(removed.Contains);
+        foreach(var pair in insertions)foreach(var position in pair.Value.OrderByDescending(x=>x.Key))
+            pair.Key.Text=pair.Key.Text.Insert(position.Key,position.Value);
+        if(linked){
+            foreach(var l in rows.Where(l=>l.Y<firstNote)){
+                l.Text=Regex.Replace(l.Text,@"(?<=[\p{L}»)”.,!?])\s*(?:\[(\d{1,3})\]|([⁰¹²³⁴⁵⁶⁷⁸⁹]{1,3}))",m=>{
+                    string label=m.Groups[1].Success?m.Groups[1].Value:String.Concat(m.Groups[2].Value.Select(c=>"⁰¹²³⁴⁵⁶⁷⁸⁹".IndexOf(c).ToString()));
+                    if(!groups.Contains(label))return m.Value;
+                    count++;return Tag(page,label);
+                });
+            }
+        }
+        return count;
+    }
+
+    internal struct Stop { public float Right; public int Offset; }
     public sealed class Line {
+        public double Width;
+        public bool Bold;
+        internal List<Stop> Stops;
+        internal Line Copy(){return (Line)MemberwiseClone();}
         public string Text;
         public double X,End,Y,H,Size,PageHeight;
         public double TypeHeight {get{return Size>0?Size:H;}}
     }
     public sealed class Preview {
         public List<List<Line>> Pages=new List<List<Line>>();
-        public int Scans,Empty,Removed,Joined,Notes,References;
+        public int Scans,Empty,Removed,Joined,Notes,References,Chapters,Subchapters,Linked;
     }
     static double Median(IEnumerable<double> numbers,double fallback){
         var a=numbers.OrderBy(n=>n).ToArray();
@@ -41,15 +152,20 @@ public static class Reflow {
             var parts=r.OrderBy(w=>w.BoundingBox.Left).ToList();
             double h=Median(parts.Select(w=>w.BoundingBox.Height),10);
             double size=Median(parts.Select(w=>w.Letters.Count>0?w.Letters[0].PointSize:0),0);
-            var line=new Line{X=parts[0].BoundingBox.Left,Y=page.Height-r[0].BoundingBox.Bottom,H=h,Size=size,PageHeight=page.Height,Text=""};
+            var line=new Line{X=parts[0].BoundingBox.Left,Y=page.Height-r[0].BoundingBox.Bottom,H=h,Size=size,PageHeight=page.Height,Width=page.Width,Text=""};
             foreach(var w in parts){
                 double gap=w.BoundingBox.Left-line.End;
                 if(line.Text!=""&&gap>Math.Max(h*3.4,page.Width*0.07)){
                     result.Add(line);
-                    line=new Line{X=w.BoundingBox.Left,Y=line.Y,H=h,Size=size,PageHeight=page.Height,Text=""};
+                    line=new Line{X=w.BoundingBox.Left,Y=line.Y,H=h,Size=size,PageHeight=page.Height,Width=page.Width,Text=""};
                 }
                 line.Text+=(line.Text.Length==0||Regex.IsMatch(w.Text,@"^[,.;:!?%)»]")?"":" ")+w.Text;
                 line.End=w.BoundingBox.Right;
+                if(line.Stops==null){
+                    line.Stops=new List<Stop>();
+                    line.Bold=w.Letters.Count>0 && (w.Letters[0].FontName??"").IndexOf("Bold",StringComparison.OrdinalIgnoreCase)>=0;
+                }
+                line.Stops.Add(new Stop{Right=(float)line.End,Offset=line.Text.Length});
             }
             result.Add(line);
         }
@@ -137,15 +253,15 @@ public static class Reflow {
             return;
         }
     }
-    static int ExtractNotes(List<Line> rows,List<string> notes,int page,double bodySize){
-        if(rows.Count<3)return 0;
+    static int ExtractNotes(List<Line> rows,List<string> notes,int page,double bodySize,bool linked){
+        if(rows.Count<2)return 0;
         double type=bodySize>0&&rows.Any(l=>l.Size>0)?bodySize:Math.Max(1,Median(rows.Select(r=>r.TypeHeight),10));
         var ids=new List<string>();
         double firstNote=Double.MaxValue;
         for(int i=1;i<rows.Count;i++){
             var row=rows[i];
             if(row.PageHeight<=0 || row.Y/row.PageHeight<0.32)continue;
-            var marker=Regex.Match(row.Text.Trim(),@"^(?:\[(\d{1,3})\]|(\d{1,3})[.)]?|(\*{1,3}))(?:\s+|$)(.*)$");
+            var marker=Label.Match(row.Text.Trim());
             if(!marker.Success)continue;
             bool next=i+1<rows.Count;
             bool lone=String.IsNullOrWhiteSpace(marker.Groups[4].Value);
@@ -159,7 +275,7 @@ public static class Reflow {
             bool small=(lone?rows[i+1]:row).TypeHeight<type*0.9;
             bool gap=row.Y-rows[i-1].Y>type*1.7;
             bool quote=lone&&Regex.IsMatch(rows[i+1].Text.TrimStart(),@"^(\.\.\.|…)");
-            if(!(raised||small&&gap||quote&&gap))continue;
+            if(!(raised||small&&(gap||row.Y>=firstNote)||quote&&gap))continue;
             if(!raised && lone && Number.IsMatch(rows[i+1].Text))continue;
             var note=new StringBuilder("С. "+page+" · "+row.Text.Trim());
             int end=i+1;
@@ -170,6 +286,7 @@ public static class Reflow {
                 string t=r.Text.Trim();
                 if(Number.IsMatch(t) && end==rows.Count-1)break;
                 if(end>i+1 && (Number.IsMatch(t) || Regex.IsMatch(t,@"^\[?\d{1,3}[\].)]\s")))break;
+                if(small && !lone && end>=i+1 && Label.IsMatch(t) && Math.Abs(r.X-row.X)<type)break;
                 if(t.Length>0 && Char.IsLower(t[0]) && EndBreak.IsMatch(rows[end-1].Text)){
                     if(!KeepDash(rows[end-1].Text,t))note.Length--;
                 }else note.Append(" ");
@@ -185,27 +302,17 @@ public static class Reflow {
             i--;
         }
         if(ids.Count==0)return 0;
-        // Two adjacent reference numbers can arrive as one word (e.g. 7273).
-        // Only consume labels that have matching notes on this very page.
-        var candidates=new HashSet<string>(ids);
-        for(int i=1;i<ids.Count;i++)candidates.Add(ids[i-1]+ids[i]);
-        int count=0;
-        for(int i=0;i<rows.Count;i++){
-            Line line=rows[i];
-            if(line.Y>=firstNote || line.TypeHeight>=type*0.82)continue;
-            string value=Regex.Replace(line.Text,@"\s+","");
-            if(!candidates.Contains(value))continue;
-            var target=rows.Skip(i+1).Take(12).FirstOrDefault(l=>l.TypeHeight>=type*0.9);
-            if(target==null||target.Y-line.Y<0||target.Y-line.Y>type*0.85)continue;
-            count+=ids.Contains(value)?1:2;
-            rows.RemoveAt(i--);
-        }
-        return count;
+        return LinkNotes(rows,ids,page,type,firstNote,linked);
     }
-    public static string Flow(Preview doc,bool headers,bool hyphens,bool columns,bool keepLines=false,bool moveNotes=true){
+    public static string Flow(Preview doc,bool headers,bool hyphens,bool columns,bool keepLines=false,bool moveNotes=true,Options options=null){
+        doc.Chapters=doc.Subchapters=doc.Linked=0;
+
+        bool linked=options!=null&&options.NoteMode==0;
+        if(options!=null)moveNotes=options.NoteMode!=2;
         doc.Removed=0;doc.Joined=0;doc.Notes=0;doc.References=0;
         double bodySize=doc.Pages.SelectMany(p=>p).Where(l=>l.Size>0).GroupBy(l=>Math.Round(l.Size,1))
             .OrderByDescending(g=>g.Sum(l=>l.Text.Length)).Select(g=>g.Key).FirstOrDefault();
+        var outline=new Outline(doc,bodySize);
         var notes=new List<string>();
         int pageIndex=-1,previousNotePage=-2;
         var repeat=new Dictionary<string,int>();
@@ -221,13 +328,14 @@ public static class Reflow {
                 if(!headers||i!=0&&i!=raw.Count-1||Heading(r.Text.Trim()))return true;
                 int n;
                 bool repeated=raw.Count>=5&&repeat.TryGetValue(Key(r),out n)&&n>=Math.Max(2,doc.Pages.Count/3);
+                if(options!=null && options.Chapters && r.Size>bodySize*1.1 && bodySize>0)return true;
                 if(IsPageNumber(raw,i,pageIndex)||repeated){doc.Removed++;return false;}
                 return true;
-            }).ToList();
+            }).Select(l=>linked?l.Copy():l).ToList();
             if(moveNotes&&!keepLines){
                 if(previousNotePage==pageIndex-1)ContinueNote(rows,notes,bodySize);
                 int before=notes.Count;
-                doc.References+=ExtractNotes(rows,notes,pageIndex+1,bodySize);
+                doc.References+=ExtractNotes(rows,notes,pageIndex+1,bodySize,linked);
                 if(before<notes.Count)previousNotePage=pageIndex;
             }
             if(rows.Count==0)continue;
@@ -260,7 +368,15 @@ public static class Reflow {
                         });
                     }
                     bool large=line.Size>0&&bodySize>0?line.Size>bodySize*1.22:line.H>h*1.32;
-                    bool title=Heading(s)||(large&&s.Length<100);
+                    int level=options!=null&&options.Chapters&&!keepLines?outline.Level(line,s,bodySize,h):0;
+                    if(level==0&&options!=null&&options.Chapters&&!keepLines&&rowIndex>0&&line.Bold&&line.Width>0&&
+                       Math.Abs(line.X+line.End-line.Width)<line.Width*0.1&&line.Size>0&&line.Size>=bodySize*0.97&&s.Length<80&&
+                       lines[rowIndex-1].Size>line.Size&&lines[rowIndex-1].Bold&&line.Y-lines[rowIndex-1].Y<line.Size*3)level=2;
+                    bool title=level>0||Heading(s)||(large&&s.Length<100);
+                    if(level>0){
+                        s=outline.Mark(level,s,options.Number);
+                        if(level==1)doc.Chapters++;else doc.Subchapters++;
+                    }
                     bool newPara=title||Regex.IsMatch(s,@"^[—–•]\s")||lastShort
                         ||(line.X-left>h*0.92&&line.X<right-h*4)
                         ||(!first&&prev!=null&&line.Y-prev.Y>step*1.43);
@@ -282,13 +398,29 @@ public static class Reflow {
         }
         if(notes.Count>0){
             doc.Notes=notes.Count;
-            result.Append("\r\n\r\nПримечания\r\n\r\n").Append(String.Join("\r\n\r\n",notes));
+            var detached=new List<string>();
+            var definitions=new List<string>();
+            var markers=new HashSet<string>();
+            if(linked)foreach(Match m in Reference.Matches(result.ToString()))markers.Add(m.Value);
+            foreach(string note in notes){
+                var prefix=Regex.Match(note,@"^С\. (\d+) · (.+)$");
+                var label=Label.Match(prefix.Groups[2].Value);
+                if(linked&&prefix.Success&&label.Success&&NoteLabel(label)!=""){
+                    string tag=Tag(Int32.Parse(prefix.Groups[1].Value),NoteLabel(label));
+                    if(markers.Remove(tag)){
+                        definitions.Add(tag+": "+label.Groups[4].Value.Trim());doc.Linked++;continue;
+                    }
+                }
+                detached.Add(note);
+            }
+            if(detached.Count>0)result.Append("\r\n\r\nПримечания\r\n\r\n").Append(String.Join("\r\n\r\n",detached));
+            if(definitions.Count>0)result.Append("\r\n\r\n").Append(String.Join("\r\n\r\n",definitions));
         }
         return result.ToString();
     }
 
     // Standard EPUB 3 with UTF-8 XHTML, navigable section list and stored first member.
-    public static void Write(string path,string title,string text){
+    public static void Write(string path,string title,string text,Options options=null){
         var paragraphs=Regex.Split(text.Trim(),@"(?:\r?\n\s*)+").Where(s=>s.Trim().Length>0).ToArray();
         if(paragraphs.Length==0)throw new InvalidDataException("Нет текста для книги.");
         XNamespace op="http://www.idpf.org/2007/opf",dc="http://purl.org/dc/elements/1.1/",x="http://www.w3.org/1999/xhtml",ep="http://www.idpf.org/2007/ops";
@@ -298,21 +430,75 @@ public static class Reflow {
         var data=new List<KeyValuePair<string,string>>();
         data.Add(new KeyValuePair<string,string>("mimetype","application/epub+zip"));
         data.Add(new KeyValuePair<string,string>("META-INF/container.xml","<container version=\"1.0\" xmlns=\"urn:oasis:names:tc:opendocument:xmlns:container\"><rootfiles><rootfile full-path=\"book.opf\" media-type=\"application/oebps-package+xml\"/></rootfiles></container>"));
-        int n=0,pos=0;
+        bool rich=options!=null;
+        var notes=new Dictionary<string,string>();
+        if(rich&&options.NoteMode==0){
+            var bodyLines=new List<string>();
+            foreach(string line in paragraphs){
+                var match=Reference.Match(line);
+                if(match.Success&&match.Index==0&&line.Substring(match.Length).StartsWith(":")){
+                    string value=line.Substring(match.Length+1).Trim();
+                    if(value.Length==0||notes.ContainsKey(match.Value))
+                        throw new InvalidDataException("Проверьте текст или повтор номера у сноски "+match.Value);
+                    notes[match.Value]=match.Groups[2].Value+". "+value;
+                }else bodyLines.Add(line);
+            }
+            paragraphs=bodyLines.ToArray();
+        }
+        if(paragraphs.Length==0)throw new InvalidDataException("Нет основного текста.");
+        var used=new HashSet<string>();
+        int n=0,pos=0,headingIndex=0;
+        XElement parent=null;
         while(pos<paragraphs.Length){
             string id="part"+(++n),href=id+".xhtml";
-            string caption=Heading(paragraphs[pos])?paragraphs[pos]:(n==1?title:"Часть "+n);
+            string caption=n==1?title:"Часть "+n;
             var body=new XElement(x+"body");int chars=0;
+            if(rich)body.SetAttributeValue("data-inkmind","flow1");
+            var asides=new Dictionary<string,XElement>();
             do{
                 string p=paragraphs[pos++];chars+=p.Length;
-                body.Add(new XElement(x+(Heading(p)?"h2":"p"),p));
-            }while(pos<paragraphs.Length&&chars<34000&&paragraphs[pos]!="Примечания"&&(!Heading(paragraphs[pos])||chars<800));
+                int level=rich?(p.StartsWith("# ")?1:p.StartsWith("## ")?2:0):(Heading(p)?1:0);
+                if(level>0&&rich)p=p.Substring(level+1).Trim();
+                var block=new XElement(x+(level==1?"h1":level==2?"h2":"p"));
+                if(level>0){
+                    string target="h"+(++headingIndex);
+                    block.SetAttributeValue("id",target);
+                    bool center=rich&&options.Center;
+                    if(center)block.SetAttributeValue("class","center");
+                    block.SetAttributeValue("style",center?"text-align:center":"text-align:left");
+                    string label=Reference.Replace(p,"");
+                    var li=new XElement(x+"li",new XElement(x+"a",new XAttribute("href",href+"#"+target),label));
+                    if(level==1||parent==null){nav.Add(li);if(level==1)parent=li;}
+                    else {
+                        if(parent.Element(x+"ol")==null)parent.Add(new XElement(x+"ol"));
+                        parent.Element(x+"ol").Add(li);
+                    }
+                    if(body.IsEmpty)caption=label;
+                }
+                int at=0;
+                if(rich&&options.NoteMode==0)foreach(Match m in Reference.Matches(p)){
+                    string value;
+                    if(!notes.TryGetValue(m.Value,out value))throw new InvalidDataException("Не найден текст сноски "+m.Value+". Верните примечание или уберите ссылку.");
+                    string number=m.Groups[2].Value;
+                    string target="fn-"+m.Groups[1].Value+"-"+number;
+                    block.Add(p.Substring(at,m.Index-at));
+                    block.Add(new XElement(x+"a",new XAttribute(ep+"type","noteref"),new XAttribute("href","#"+target),
+                        new XElement(x+"sup",number)));
+                    if(!asides.ContainsKey(target))asides[target]=new XElement(x+"aside",new XAttribute("id",target),new XAttribute(ep+"type","footnote"),value);
+                    at=m.Index+m.Length;
+                    used.Add(m.Value);
+                }
+                block.Add(p.Substring(at));body.Add(block);
+            }while(pos<paragraphs.Length&&chars<34000&&paragraphs[pos]!="Примечания"&&
+                !(rich?paragraphs[pos].StartsWith("# ")&&body.Elements(x+"p").Any():Heading(paragraphs[pos])));
+            body.Add(asides.Values);
             manifest.Add(new XElement(op+"item",new XAttribute("id",id),new XAttribute("href",href),new XAttribute("media-type","application/xhtml+xml")));
             spine.Add(new XElement(op+"itemref",new XAttribute("idref",id)));
-            nav.Add(new XElement(x+"li",new XElement(x+"a",new XAttribute("href",href),caption)));
-            var page=new XElement(x+"html",new XElement(x+"head",new XElement(x+"title",caption)),body);
+            var page=new XElement(x+"html",new XAttribute(XNamespace.Xmlns+"epub",ep),new XElement(x+"head",new XElement(x+"title",caption)),body);
             data.Add(new KeyValuePair<string,string>(href,page.ToString(SaveOptions.DisableFormatting)));
         }
+        if(used.Count!=notes.Count)throw new InvalidDataException("Верните ссылку в текст или удалите оставшееся примечание "+notes.Keys.First(k=>!used.Contains(k)));
+        if(nav.IsEmpty)nav.Add(new XElement(x+"li",new XElement(x+"a",new XAttribute("href","part1.xhtml"),title)));
         var toc=new XElement(x+"html",new XAttribute(XNamespace.Xmlns+"epub",ep),new XElement(x+"head",new XElement(x+"title",title)),new XElement(x+"body",new XElement(x+"nav",new XAttribute(ep+"type","toc"),nav)));
         data.Add(new KeyValuePair<string,string>("nav.xhtml",toc.ToString()));
         var package=new XElement(op+"package",new XAttribute("unique-identifier","uid"),new XAttribute("version","3.0"),

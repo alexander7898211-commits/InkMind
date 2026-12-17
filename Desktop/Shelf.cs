@@ -112,7 +112,8 @@ public sealed class Shelf:Sheet {
         if(building||IsDisposed||W<900||H<500)return;
         building=true;SuspendLayout();ClearPage();Theme();
         try{
-            LabelAt(tabs[tab],241,25,W-573,54,33,true);
+            LabelAt(tabs[tab],241,25,W-714,54,33,true);
+            ButtonAt(Person.Theme==2?"Светлая тема":"Тёмная тема",W-458,31,133,()=>{SwitchTheme();ShowShelf();});
             ButtonAt("Обновить",W-312,31,111,RefreshBooks);
             ButtonAt("＋  Добавить книги",W-188,31,159,Choose,true);
             var who=SelectAt(Settings.People.Select(p=>p.Name).ToArray(),Settings.Who,22,101,168);
@@ -258,7 +259,7 @@ public sealed class Shelf:Sheet {
         }
     }
     void MenuFor(Item book,Point point){
-        var m=new ContextMenuStrip{Font=Font};
+        var m=new ContextMenuStrip{Font=Font,BackColor=Paper,ForeColor=Ink};
         var place=Person.At(book);
         m.Items.Add("Читать",null,(s,e)=>Open(book));
         m.Items.Add(place.Favorite?"Убрать из избранного":"В избранное",null,(s,e)=>{place.Favorite=!place.Favorite;lib.Save();Filter();});

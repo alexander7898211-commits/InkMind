@@ -18,6 +18,17 @@ public class Sheet:Form {
     protected int H{get{return ClientSize.Height;}}
     public static Font FontOf(string name,int size,bool bold=false){return new Font(name,size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel);}
     public static Color C(string code){return ColorTranslator.FromHtml("#"+code);}
+    [DllImport("dwmapi.dll")]
+    static extern int DwmSetWindowAttribute(IntPtr handle,int attribute,ref int value,int size);
+    void FrameTheme(){
+        int value=Person.Theme==2?1:0;
+        if(IsHandleCreated)DwmSetWindowAttribute(Handle,20,ref value,sizeof(int));
+    }
+    protected void SwitchTheme(){
+        if(Person.Theme==2)Person.Theme=Person.DayTheme==1?1:0;
+        else {Person.DayTheme=Person.Theme;Person.Theme=2;}
+        lib.Save();
+    }
     protected void Theme(){
         bool night=Person.Theme==2,warm=Person.Theme==1;
         Paper=C(night?"242525":warm?"F5E9CE":"FAF8F2");
@@ -28,12 +39,13 @@ public class Sheet:Form {
         Accent=C(night?"E1A3A6":"762D3B");
         White=C(night?"323432":warm?"FAF0D8":"FFFDF8");
         BackColor=Paper;ForeColor=Ink;
+        FrameTheme();
     }
     public Sheet(Library library,string title,int w,int h){
         lib=library;Text=title;Font=FontOf("Segoe UI",15);StartPosition=FormStartPosition.CenterParent;
         AutoScaleMode=AutoScaleMode.None;DoubleBuffered=true;KeyPreview=true;
         Icon=Icon.ExtractAssociatedIcon(Application.ExecutablePath);
-        ClientSize=new Size(w,h);Theme();
+        ClientSize=new Size(w,h);Theme();HandleCreated+=(s,e)=>FrameTheme();
     }
     protected T Place<T>(T c,int x,int y,int w,int h) where T:Control{
         c.Bounds=new Rectangle(x,y,w,h);Controls.Add(c);return c;
@@ -54,6 +66,14 @@ public class Sheet:Form {
     }
     protected ComboBox SelectAt(string[] items,int selected,int x,int y,int w){
         var box=new ComboBox{DropDownStyle=ComboBoxStyle.DropDownList,FlatStyle=FlatStyle.Flat,BackColor=White,ForeColor=Ink,Font=FontOf("Segoe UI",15)};
+        box.DrawMode=DrawMode.OwnerDrawFixed;box.ItemHeight=22;
+        box.DrawItem+=(s,e)=>{
+            if(e.Index<0)return;
+            bool highlight=(e.State&DrawItemState.Selected)!=0 && (e.State&DrawItemState.ComboBoxEdit)==0;
+            using(var bg=new SolidBrush(highlight?Ink:White))e.Graphics.FillRectangle(bg,e.Bounds);
+            TextRenderer.DrawText(e.Graphics,box.Items[e.Index].ToString(),box.Font,e.Bounds,highlight?Paper:Ink,
+                TextFormatFlags.VerticalCenter|TextFormatFlags.EndEllipsis|TextFormatFlags.NoPrefix|TextFormatFlags.SingleLine);
+        };
         box.Items.AddRange(items);if(selected>=0&&selected<items.Length)box.SelectedIndex=selected;
         return Place(box,x,y,w,30);
     }
@@ -103,17 +123,18 @@ public sealed class Prefs:Sheet {
         var b=Field(Settings.People[1].Name,219,134,256);
         LabelAt("Вид для профиля «"+Person.Name+"»",30,192,450,37,19,true);
         LabelAt("Бумага",32,244,185,28);
-        var theme=SelectAt(new[]{"Молочная","Сепия","Ночь"},Person.Theme,219,246,256);
+        var theme=SelectAt(new[]{"Молочная","Сепия","Тёмная"},Person.Theme,219,246,256);
         LabelAt("Шрифт книги",32,290,185,28);
         var fonts=new[]{"Georgia","Palatino Linotype","Cambria","Times New Roman","Segoe UI","Verdana"};
         var font=SelectAt(fonts,Array.IndexOf(fonts,Person.Face),219,292,256);
         LabelAt("Размер",32,336,185,28);
-        var size=Place(new NumericUpDown{Minimum=15,Maximum=40,Value=Person.Size},219,338,95,34);
+        var size=Place(new NumericUpDown{Minimum=15,Maximum=40,BackColor=White,ForeColor=Ink,Value=Person.Size},219,338,95,34);
         LabelAt("У каждого свой прогресс, закладки и заметки. Профили на этом ПК переключаются без пароля.",32,372,440,54,14,false,Muted);
         ButtonAt("Отмена",32,454,115,Close);
         ButtonAt("Сохранить",317,454,157,()=>{
             if(String.IsNullOrWhiteSpace(a.Text)||String.IsNullOrWhiteSpace(b.Text))return;
             Settings.People[0].Name=a.Text.Trim();Settings.People[1].Name=b.Text.Trim();
+            if(Person.Theme!=2)Person.DayTheme=Person.Theme;
             Person.Theme=theme.SelectedIndex;Person.Face=font.Text;Person.Size=(int)size.Value;lib.Save();DialogResult=DialogResult.OK;Close();
         },true);
     }
@@ -217,42 +238,106 @@ public sealed class ConvertDialog:Sheet {
     readonly CancellationTokenSource stop=new CancellationTokenSource();
     readonly Item original;
     TextBox body,title;
-    CheckBox headers,hyphens,columns,lines,notes;
+    CheckBox headers,hyphens,columns,lines,chapters,center,numbers;
+    ComboBox notes;
     Label state;
-    Button save;
-    CheckBox Check(string text,int x,int w,bool value){return Place(new CheckBox{Checked=value,Text=text,FlatStyle=FlatStyle.Flat,Font=FontOf("Segoe UI",14)},x,111,w,29);}
-    public ConvertDialog(Library library,Item item):base(library,"PDF → EPUB",865,Math.Min(796,Screen.PrimaryScreen.WorkingArea.Height-80)){
+    Button save,preview;
+    bool dirty,rendering;
+    string renderedOptions,diagnostics;
+    string FormatKey(){return string.Join("/",headers.Checked,hyphens.Checked,columns.Checked,lines.Checked,chapters.Checked,numbers.Checked,notes.SelectedIndex);}
+    CheckBox Check(string text,int x,int y,int w,bool value){
+        return Place(new CheckBox{Checked=value,Text=text,FlatStyle=FlatStyle.Flat,Font=FontOf("Segoe UI",14)},x,y,w,28);
+    }
+    public ConvertDialog(Library library,Item item):base(library,"PDF → EPUB",920,Math.Min(855,Screen.PrimaryScreen.WorkingArea.Height-76)){
         AsDialog();original=item;
-        LabelAt("Из PDF в электронную книгу",27,11,800,48,27,true);
-        title=Field(Settings.Title(item),31,71,798);
-        headers=Check("Убрать колонтитулы",31,178,true);hyphens=Check("Склеить переносы",220,178,true);
-        columns=Check("Две колонки",403,125,false);lines=Check("Все строки",540,117,false);
-        notes=Place(new CheckBox{Checked=true,Text="Сноски в конец книги",FlatStyle=FlatStyle.Flat,Font=FontOf("Segoe UI",14)},31,143,199,26);
-        LabelAt("Сохранить примечания отдельно от основного текста",236,143,589,26,13,false,Muted);
-        lines.CheckedChanged+=(s,e)=>{hyphens.Enabled=!lines.Checked;notes.Enabled=!lines.Checked;};
-        ButtonAt("Собрать заново",662,109,168,()=>{
-            if(source!=null&&(!body.Modified||MessageBox.Show(this,"Заменить ручные правки новым текстом?","Предпросмотр",MessageBoxButtons.YesNo)==DialogResult.Yes))Render();
-        },false,33);
-        body=Place(new TextBox{Multiline=true,MaxLength=10000000,AcceptsReturn=true,ScrollBars=ScrollBars.Vertical,BackColor=White,ForeColor=Ink,BorderStyle=BorderStyle.FixedSingle,Font=FontOf("Georgia",18),ReadOnly=true},31,178,799,H-331);
-        state=LabelAt("Читаю PDF…",31,H-145,798,51,14,false,Muted);
-        LabelAt("Можно исправить текст вручную. После смены настроек нажмите «Собрать заново». Иллюстрации и сложные таблицы остаются в PDF.",31,H-94,550,72,13,false,Muted);
-        save=ButtonAt("Сохранить EPUB",638,H-75,192,()=>{
-            if(source==null||String.IsNullOrWhiteSpace(title.Text))return;
-            string dest=Path.Combine(lib.Root,Guid.NewGuid().ToString("N")+".epub");
-            try{
-                Reflow.Write(dest,title.Text,body.Text);
-                string name=String.Join(" ",title.Text.Split(Path.GetInvalidFileNameChars(),StringSplitOptions.RemoveEmptyEntries)).Trim().Trim('.');
-                if(name.Length>78)name=name.Substring(0,78);
-                using(var input=File.OpenRead(dest))lib.Store(name+".epub",input.Length,null,input);
-                DialogResult=DialogResult.OK;Close();
-            }finally{if(File.Exists(dest))File.Delete(dest);}
-        },true,45);save.Enabled=false;
+        var opt=Settings.Conversion??new Reflow.Options();
+        LabelAt("Из PDF в электронную книгу",27,11,636,47,27,true);
+        title=Field(Settings.Title(item),31,66,858);
+        headers=Check("Убрать колонтитулы",31,105,182,true);
+        hyphens=Check("Склеить переносы",222,105,175,true);
+        columns=Check("Две колонки",404,105,145,false);
+        lines=Check("Все строки исходника",571,105,239,false);
+        chapters=Check("Главы и подглавы",31,138,182,opt.Chapters);
+        center=Check("По центру",222,138,151,opt.Center);
+        numbers=Check("Нумеровать заголовки без номера",404,138,445,opt.Number);
+        LabelAt("Сноски",31,177,74,31,15,true);
+        notes=SelectAt(new[]{"Открывать внизу по нажатию","Перенести в конец книги","Оставить как в PDF"},Math.Max(0,Math.Min(2,opt.NoteMode)),108,180,302);
+        ButtonAt("Собрать заново",715,174,174,()=>Ensure(true),false,36);
+        ButtonAt("Глава",31,222,92,()=>Mark("# "),false,32);
+        ButtonAt("Подглава",131,222,111,()=>Mark("## "),false,32);
+        ButtonAt("Абзац",250,222,89,()=>Mark(""),false,32);
+        LabelAt("Поставьте курсор в строку, чтобы изменить её тип.",355,220,532,36,14,false,Muted);
+        body=Place(new TextBox{Multiline=true,MaxLength=10000000,AcceptsReturn=true,ScrollBars=ScrollBars.Vertical,
+            BackColor=White,ForeColor=Ink,BorderStyle=BorderStyle.FixedSingle,Font=FontOf("Georgia",18),ReadOnly=true},31,264,858,H-404);
+        state=LabelAt("Читаю PDF…",31,H-136,858,53,14,false,Muted);
+        LabelAt("В редакторе [^3.1] означает сноску 1 со страницы 3. В книге у слова останется только цифра.",31,H-83,470,68,13,false,Muted);
+        preview=ButtonAt("Как в книге",524,H-68,159,()=>Export(true),false,44);
+        save=ButtonAt("Сохранить EPUB",695,H-68,194,()=>Export(false),true,44);
+        save.Enabled=preview.Enabled=false;
+        body.TextChanged+=(s,e)=>{if(!rendering)save.Enabled=preview.Enabled=source!=null&&body.TextLength>0;};
+        foreach(var c in new[]{headers,hyphens,columns,lines,chapters,numbers})c.CheckedChanged+=(s,e)=>Change();
+        notes.SelectedIndexChanged+=(s,e)=>Change();
+        Change();
         FormClosed+=(s,e)=>stop.Cancel();Shown+=LoadPreview;
     }
+    void Change(){
+        hyphens.Enabled=notes.Enabled=chapters.Enabled=!lines.Checked;
+        center.Enabled=numbers.Enabled=!lines.Checked&&chapters.Checked;
+        if(source==null)return;
+        dirty=renderedOptions!=FormatKey();
+        if(!dirty){state.Text=diagnostics;return;}
+        if(!body.Modified)Render();
+        else state.Text="Настройки изменились. «Собрать заново» заменит ручные правки. Отмените изменения настроек или сначала скопируйте исправленный текст.";
+    }
+    Reflow.Options Options(){
+        return new Reflow.Options{Chapters=chapters.Checked,Center=center.Checked,Number=numbers.Checked,NoteMode=notes.SelectedIndex};
+    }
+    bool Ensure(bool force){
+        if(source==null)return false;
+        if(!force&&!dirty)return true;
+        if(body.Modified&&MessageBox.Show(this,"Заменить ручные правки новым текстом из PDF?","Предпросмотр",MessageBoxButtons.YesNo,
+            MessageBoxIcon.Question,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return false;
+        Render();return true;
+    }
+    void Mark(string prefix){
+        if(source==null || body.ReadOnly || !Ensure(false))return;
+        string s=body.Text;
+        int from=s.LastIndexOf('\n',Math.Max(0,body.SelectionStart-1))+1;
+        int end=s.IndexOf('\r',from);if(end<0)end=s.Length;
+        string value=s.Substring(from,end-from).Trim();
+        if(value.Length==0||value.StartsWith("[^"))return;
+        if(value.StartsWith("## "))value=value.Substring(3);else if(value.StartsWith("# "))value=value.Substring(2);
+        body.Select(from,end-from);body.SelectedText=prefix+value;body.Modified=true;body.Focus();
+    }
+    void Export(bool sample){
+        if(!Ensure(false)||String.IsNullOrWhiteSpace(title.Text))return;
+        string dest=Path.Combine(lib.Root,Guid.NewGuid().ToString("N")+".epub");
+        try{
+            var options=Options();
+            Reflow.Write(dest,title.Text,body.Text,options);
+            string name=String.Join(" ",title.Text.Split(Path.GetInvalidFileNameChars(),StringSplitOptions.RemoveEmptyEntries)).Trim().Trim('.');
+            if(name.Length>78)name=name.Substring(0,78);
+            if(sample){
+                var item=new Item{name=name+".epub",hash=Guid.NewGuid().ToString("N")};
+                using(var dialog=new Reading(lib,item,dest))dialog.ShowDialog(this);
+                return;
+            }
+            using(var input=File.OpenRead(dest))lib.Store(name+".epub",input.Length,null,input);
+            Settings.Conversion=options;lib.Save();DialogResult=DialogResult.OK;Close();
+        }finally{if(File.Exists(dest))File.Delete(dest);}
+    }
     void Render(){
-        body.ReadOnly=false;body.Text=Reflow.Flow(source,headers.Checked,hyphens.Checked,columns.Checked,lines.Checked,notes.Checked);body.Modified=false;
-        state.Text="Страниц — "+source.Pages.Count+". Распознавание Windows — "+source.Scans+". Без текста — "+source.Empty+".\r\nУбрано колонтитулов и номеров — "+source.Removed+". Склеено переносов — "+source.Joined+". Вынесено сносок — "+source.Notes+".";
-        save.Enabled=body.TextLength>0;
+        rendering=true;
+        try{
+            body.ReadOnly=false;
+            body.Text=Reflow.Flow(source,headers.Checked,hyphens.Checked,columns.Checked,lines.Checked,true,Options());
+            body.Modified=false;body.ClearUndo();dirty=false;renderedOptions=FormatKey();
+            state.Text=diagnostics="Страниц — "+source.Pages.Count+"     Глав — "+source.Chapters+"     Подглав — "+source.Subchapters+
+                "     Сносок — "+source.Notes+"     По нажатию — "+source.Linked+
+                (notes.SelectedIndex==0&&source.Notes>source.Linked?"     В конце — "+(source.Notes-source.Linked):"")+
+                "\r\nРаспознано сканов — "+source.Scans+"     Без текста — "+source.Empty+"     Убрано колонтитулов и номеров — "+source.Removed+"     Склеено переносов — "+source.Joined;
+            save.Enabled=preview.Enabled=body.TextLength>0;
+        }finally{rendering=false;}
     }
     async void LoadPreview(object sender,EventArgs e){
         try{

@@ -13,6 +13,11 @@ public sealed class Reading:Sheet {
     readonly Place current;
     readonly string type;
     string text="";
+    readonly string preview;
+    readonly FlowBook flow=new FlowBook();
+    FlowLayout layout;
+    Panel footnote;
+    bool invertPdf=true;
     int index=0,total=1;
     readonly List<int> starts=new List<int>();
     PdfBook pdf;
@@ -28,30 +33,32 @@ public sealed class Reading:Sheet {
     double zoom=1;
     int serial=0;
     readonly StringFormat style=new StringFormat(StringFormat.GenericTypographic){FormatFlags=StringFormatFlags.LineLimit|StringFormatFlags.MeasureTrailingSpaces};
-    public Reading(Library library,Item item):base(library,library.Settings.Title(item)+"   ·   InkMind",1120,820){
-        book=item;type=Library.Format(item.name);current=Person.At(item);
+    public Reading(Library library,Item item,string previewFile=null):base(library,library.Settings.Title(item)+"   ·   InkMind",1120,820){
+        book=item;type=Library.Format(item.name);preview=previewFile;current=preview==null?Person.At(item):new Place();
         MinimumSize=new Size(942,602);Width=Math.Min(Width,Screen.PrimaryScreen.WorkingArea.Width-18);Height=Math.Min(Height,Screen.PrimaryScreen.WorkingArea.Height-20);
         LabelAt("Открываю книгу…",50,55,600,52,24,true);
         Shown+=OpenBook;
         SizeChanged+=(s,e)=>{if(ready&&!making&&WindowState!=FormWindowState.Minimized)LayoutPage();};
         FormClosing+=(s,e)=>{if(ready)try{Save();}catch(Exception ex){Error(ex);}};
+        Disposed+=(s,e)=>{if(layout!=null)layout.Dispose();};
         FormClosed+=(s,e)=>{serial++;if(pdf!=null)pdf.Dispose();if(image!=null)image.Dispose();if(readingFont!=null)readingFont.Dispose();style.Dispose();};
         KeyDown+=(s,e)=>{
-            if(e.KeyCode==Keys.Escape){if(quiet){quiet=false;LayoutPage();}else Close();return;}
+            if(e.KeyCode==Keys.Escape){if(footnote!=null){HideFootnote();return;}if(quiet){quiet=false;LayoutPage();}else Close();return;}
             if(e.Control&&e.KeyCode==Keys.F&&text.Length>0){FindText();e.SuppressKeyPress=true;return;}
             if(number!=null&&number.Focused)return;
             if(e.KeyCode==Keys.Right||e.KeyCode==Keys.PageDown||e.KeyCode==Keys.Space){Turn(index+1);e.SuppressKeyPress=true;}
             if(e.KeyCode==Keys.Left||e.KeyCode==Keys.PageUp){Turn(index-1);e.SuppressKeyPress=true;}
         };
-        MouseWheel+=(s,e)=>{if(!ready||zoom>1)return;Turn(index+(e.Delta<0?1:-1));};
+        MouseWheel+=(s,e)=>{if(footnote!=null||!ready||zoom>1)return;Turn(index+(e.Delta<0?1:-1));};
     }
     async void OpenBook(object sender,EventArgs e){
         try{
-            string path=lib.PathOf(book);
+            string path=preview??lib.PathOf(book);
             if(type=="pdf"){pdf=await PdfBook.Open(path);total=(int)pdf.Document.PageCount;}
             else if(BookIO.IsImage(type)){image=await BookIO.ImageFile(path);}
             else {
-                text=(type=="rtf"?BookIO.Read(path):await Task.Run(()=>BookIO.Read(path))).Replace("\r\n","\n").Replace('\r','\n').Trim();
+                text=(type=="rtf"?BookIO.Read(path):await Task.Run(()=>BookIO.Read(path,flow))).Replace("\r\n","\n").Replace('\r','\n').Trim();
+                if(flow.Blocks.Count>0 && (flow.Blocks[0].Start!=0 || flow.Blocks.Last().Start+flow.Blocks.Last().Length!=text.Length))flow.Blocks.Clear();
                 if(text.Length==0)throw new InvalidDataException("Нет читаемого текста.");
             }
             if(IsDisposed)return;
@@ -59,22 +66,29 @@ public sealed class Reading:Sheet {
         }catch(Exception ex){if(!IsDisposed){Error(ex);Close();}}
     }
     void LayoutPage(){
-        making=true;SuspendLayout();ClearPage();Theme();
+        making=true;SuspendLayout();HideFootnote();ClearPage();Theme();
         try{
             int h=quiet?12:75;
             page=Place(new PaperPanel{BackColor=Paper},0,h,W,H-h-77);
             page.Paint+=DrawPage;
+            page.MouseMove+=(s,e)=>page.Cursor=layout!=null&&layout.Hit(e.Location)!=null?Cursors.Hand:Cursors.Default;
             page.MouseClick+=(s,e)=>{
+                var note=layout==null?null:layout.Hit(e.Location);
+                if(note!=null){ShowFootnote(note);return;}
+                if(footnote!=null){HideFootnote();return;}
                 if(e.X<page.Width*0.25)Turn(index-1);
                 else if(e.X>page.Width*0.75)Turn(index+1);
                 else {quiet=!quiet;LayoutPage();}
             };
             if(!quiet){
-                ButtonAt("‹  Полка",19,16,94,Close);
-                LabelAt(Settings.Title(book),131,16,W-693,40,19,true);
+                ButtonAt(preview==null?"‹  Полка":"‹  Назад",19,16,94,Close);
+                LabelAt(Settings.Title(book),131,16,W-815,40,19,true);
+                ButtonAt(Person.Theme==2?"Светлая":"Тёмная",W-661,16,98,()=>{SwitchTheme();LayoutPage();});
                 int x=W-554;
                 flag=ButtonAt("Закладка",x,16,110,ToggleBookmark);
-                ButtonAt("Заметки",x+119,16,98,Notes);
+                flag.Visible=preview==null;
+                ButtonAt("Заметки",x+119,16,98,Notes).Visible=preview==null;
+                if(preview!=null && flow.Blocks.Any(b=>b.Level>0))ButtonAt("Оглавление",x,16,180,Contents);
                 ButtonAt("−",x+226,16,42,()=>ScaleBy(-1));
                 ButtonAt("+",x+272,16,42,()=>ScaleBy(1));
                 ButtonAt("Aa",x+323,16,57,()=>{using(var dialog=new Prefs(lib))if(dialog.ShowDialog(this)==DialogResult.OK)LayoutPage();});
@@ -82,11 +96,12 @@ public sealed class Reading:Sheet {
                 ButtonAt("Скрыть",x+450,16,85,()=>{quiet=true;LayoutPage();});
             }
             ButtonAt("‹",22,H-57,53,()=>Turn(index-1));
+            if(flow.Blocks.Any(b=>b.Level>0))ButtonAt("Главы",W-324,H-57,95,Contents);
             ButtonAt("›",W-75,H-57,53,()=>Turn(index+1));
             count=LabelAt("",W-209,H-57,126,40,14,false,Muted);
             number=Field("",95,H-51,74);
             number.KeyDown+=(s,e)=>{if(e.KeyCode==Keys.Return){int n;if(Int32.TryParse(number.Text,out n)){Turn(n-1);page.Focus();}e.SuppressKeyPress=true;}};
-            rail=Place(new TrackBar{Minimum=0,Maximum=0,TickStyle=TickStyle.None,AutoSize=false,BackColor=Paper,TabStop=false},188,H-50,W-420,35);
+            rail=Place(new TrackBar{Minimum=0,Maximum=0,TickStyle=TickStyle.None,AutoSize=false,BackColor=Paper,TabStop=false},188,H-50,W-(flow.Blocks.Any(b=>b.Level>0)?530:420),35);
             rail.Scroll+=(s,e)=>{if(rail.Value!=index)Turn(rail.Value);};
             if(text.Length>0)Paginate();
             rail.Maximum=Math.Max(0,total-1);
@@ -100,6 +115,12 @@ public sealed class Reading:Sheet {
         starts.Clear();
         int offset=0;
         using(var g=page.CreateGraphics()){
+            if(layout!=null){layout.Dispose();layout=null;}
+            if(flow.Blocks.Count>0){
+                layout=new FlowLayout(flow,text,area,readingFont,style);
+                layout.Measure(g,starts);
+                total=starts.Count;return;
+            }
             while(offset<text.Length){
                 starts.Add(offset);
                 int fit,lines;
@@ -118,9 +139,10 @@ public sealed class Reading:Sheet {
         return found>=0?found:Math.Max(0,~found-1);
     }
     int Position{get{return starts.Count==0?index:starts[index];}}
-    void Save(){current.Position=Position;current.Total=text.Length>0?text.Length:total;current.Last=DateTime.UtcNow;lib.Save();}
+    void Save(){current.Position=Position;current.Total=text.Length>0?text.Length:total;current.Last=DateTime.UtcNow;if(preview==null)lib.Save();}
     void Turn(int n){
         if(!ready||total<1)return;
+        HideFootnote();if(layout!=null)layout.Targets.Clear();
         index=Math.Max(0,Math.Min(total-1,n));number.Text=(index+1).ToString();rail.Value=index;
         count.Text="из "+total+"   ·   "+(int)Math.Round((index+1)*100.0/total)+" %";
         if(!quiet)flag.Text=IsFlagged()?"✓ Закладка":"Закладка";
@@ -142,7 +164,8 @@ public sealed class Reading:Sheet {
     }
     void DrawPage(object sender,PaintEventArgs e){
         var g=e.Graphics;
-        if(starts.Count>index){
+        if(layout!=null)layout.Paint(g,index,Ink,Accent);
+        else if(starts.Count>index){
             int n=(index==starts.Count-1?text.Length:starts[index+1])-Position;
             using(var b=new SolidBrush(Ink))g.DrawString(text.Substring(Position,n),readingFont,b,area,style);
         }else if(image!=null){
@@ -153,7 +176,52 @@ public sealed class Reading:Sheet {
             }else if(page.AutoScroll){page.AutoScrollMinSize=Size.Empty;page.AutoScroll=false;}
             int x=Math.Max(12,(page.ClientSize.Width-w)/2)+page.AutoScrollPosition.X;
             int y=Math.Max(7,(page.ClientSize.Height-h)/2)+page.AutoScrollPosition.Y;
-            g.InterpolationMode=InterpolationMode.HighQualityBicubic;g.DrawImage(image,x,y,w,h);
+            g.InterpolationMode=InterpolationMode.HighQualityBicubic;
+            if(Person.Theme==2&&pdf!=null&&invertPdf){
+                using(var attributes=new System.Drawing.Imaging.ImageAttributes()){
+                    var color=new System.Drawing.Imaging.ColorMatrix();
+                    color.Matrix00=color.Matrix11=color.Matrix22=-0.80f;
+                    color.Matrix40=color.Matrix41=color.Matrix42=0.94f;
+                    attributes.SetColorMatrix(color);
+                    g.DrawImage(image,new Rectangle(x,y,w,h),0,0,image.Width,image.Height,GraphicsUnit.Pixel,attributes);
+                }
+            }else g.DrawImage(image,x,y,w,h);
+        }
+    }
+    void HideFootnote(){
+        if(footnote!=null){footnote.Dispose();footnote=null;}
+    }
+    void ShowFootnote(string value){
+        HideFootnote();
+        int width=area.Width;
+        var font=FontOf(Person.Face,Math.Max(17,Math.Min(24,Person.Size-2)));
+        int lines=TextRenderer.MeasureText(value,font,new Size(width-66,Int32.MaxValue),TextFormatFlags.WordBreak|TextFormatFlags.NoPrefix).Height+9;
+        int height=Math.Min(Math.Min(245,page.Height/2),Math.Max(97,lines+65));
+        footnote=new Panel{BackColor=Side,Bounds=new Rectangle(area.Left,page.Height-height-5,width,height)};
+        page.Controls.Add(footnote);
+        var title=LabelAt("СНОСКА",19,8,width-130,34,13,false,Accent);
+        title.Parent=footnote;
+        var close=ButtonAt("Закрыть",width-106,7,93,HideFootnote,false,34);
+        close.Parent=footnote;
+        var scroll=new Panel{AutoScroll=true,BackColor=Side,Bounds=new Rectangle(19,49,width-34,height-57)};
+        var content=new Label{Text=value,Font=font,UseMnemonic=false,BackColor=Side,ForeColor=Ink,
+            Bounds=new Rectangle(0,0,width-62,lines)};
+        scroll.Controls.Add(content);footnote.Controls.Add(scroll);
+        footnote.Paint+=(s,e)=>Line(e.Graphics,Accent,0,0,width-1,0);
+        footnote.BringToFront();scroll.Focus();
+    }
+    void Contents(){
+        var headings=flow.Blocks.Where(b=>b.Level>0).ToArray();
+        if(headings.Length==0)return;
+        using(var form=new Form{Text="Оглавление",ClientSize=new Size(570,450),StartPosition=FormStartPosition.CenterParent,
+            BackColor=Paper,MinimizeBox=false,MaximizeBox=false,FormBorderStyle=FormBorderStyle.FixedDialog}){
+            var list=new ListBox{BackColor=Paper,ForeColor=Ink,BorderStyle=BorderStyle.None,HorizontalScrollbar=true,Font=FontOf("Georgia",18),Bounds=new Rectangle(20,22,530,350)};
+            foreach(var h in headings)list.Items.Add((h.Level==2?"      ":"")+text.Substring(h.Start,h.Length));
+            list.SelectedIndex=Math.Max(0,Array.FindLastIndex(headings,h=>h.Start<=Position));
+            var go=new Button{Text="Перейти",Bounds=new Rectangle(400,388,148,42),BackColor=Ink,ForeColor=Paper,FlatStyle=FlatStyle.Flat,DialogResult=DialogResult.OK};
+            list.DoubleClick+=(s,e)=>form.DialogResult=DialogResult.OK;
+            form.Controls.AddRange(new Control[]{list,go});form.AcceptButton=go;
+            if(form.ShowDialog(this)==DialogResult.OK&&list.SelectedIndex>=0)Turn(PageOf(headings[list.SelectedIndex].Start));
         }
     }
     void ScaleBy(int delta){
@@ -173,8 +241,9 @@ public sealed class Reading:Sheet {
         }
     }
     void More(){
-        var menu=new ContextMenuStrip();
+        var menu=new ContextMenuStrip{BackColor=Paper,ForeColor=Ink};
         if(text.Length>0)menu.Items.Add("Найти в книге    Ctrl+F",null,(s,e)=>FindText());
+        if(type=="pdf"&&Person.Theme==2)menu.Items.Add(invertPdf?"Показать PDF в исходных цветах":"Затемнить PDF",null,(s,e)=>{invertPdf=!invertPdf;page.Invalidate();});
         if(type=="pdf")menu.Items.Add("Преобразовать в EPUB…",null,(s,e)=>{using(var d=new ConvertDialog(lib,book))d.ShowDialog(this);});
         menu.Items.Add("Перейти в начало",null,(s,e)=>Turn(0));
         menu.Items.Add("К последней странице",null,(s,e)=>Turn(total-1));
@@ -185,8 +254,8 @@ public sealed class Reading:Sheet {
     void FindText(){
         if(text.Length==0)return;
         using(var form=new Form{Text="Найти в книге",ClientSize=new Size(480,104),StartPosition=FormStartPosition.CenterParent,FormBorderStyle=FormBorderStyle.FixedDialog,BackColor=Paper,MinimizeBox=false,MaximizeBox=false}){
-            var field=new TextBox{Left=24,Top=34,Width=301,Font=Font,Text=term};
-            var button=new Button{Text="Найти далее",Left=338,Top=29,Width=124,Height=37,DialogResult=DialogResult.OK};
+            var field=new TextBox{ForeColor=Ink,BackColor=White,Left=24,Top=34,Width=301,Font=Font,Text=term};
+            var button=new Button{ForeColor=Ink,BackColor=Side,Text="Найти далее",Left=338,Top=29,Width=124,Height=37,DialogResult=DialogResult.OK};
             form.Controls.AddRange(new Control[]{field,button});form.AcceptButton=button;
             if(form.ShowDialog(this)!=DialogResult.OK||String.IsNullOrWhiteSpace(field.Text))return;
             int offset=term==field.Text&&hit>=0?hit+1:Position;

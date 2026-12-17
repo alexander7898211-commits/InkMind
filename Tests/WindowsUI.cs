@@ -13,12 +13,26 @@ class WindowsUI {
     static object Invoke(object obj,string method,params object[] args){
         return obj.GetType().GetMethod(method,BindingFlags.Instance|BindingFlags.NonPublic).Invoke(obj,args);
     }
+    static T Field<T>(object instance,string name){
+        return (T)instance.GetType().GetField(name,BindingFlags.Instance|BindingFlags.NonPublic).GetValue(instance);
+    }
+    static void InitHandles(Control parent){
+        var handle=parent.Handle;
+        foreach(Control child in parent.Controls)InitHandles(child);
+    }
+    static void LoadOffscreen(Form f){
+        f.StartPosition=FormStartPosition.Manual;
+        f.ShowInTaskbar=false;
+        f.Location=new Point(-16000,-16000);
+        f.Show();
+        Application.DoEvents();
+    }
     static void Shot(Form f,string name){
         using(var b=new Bitmap(f.ClientSize.Width,f.ClientSize.Height)){
             f.FormBorderStyle=FormBorderStyle.None;
             f.ClientSize=b.Size;
             var h=f.Handle;
-            foreach(Control c in f.Controls){var handle=c.Handle;}
+            InitHandles(f);
             f.DrawToBitmap(b,new Rectangle(0,0,b.Width,b.Height));
             b.Save("build/"+name+".png",System.Drawing.Imaging.ImageFormat.Png);
         }
@@ -73,6 +87,52 @@ class WindowsUI {
                 if(!convert.Controls.OfType<TextBox>().Any(box=>box.Multiline && box.Text.Contains("астролябия")))throw new Exception("No text in preview");
                 Shot(convert,"preview");
             }
+            var structured=lib.Add(Path.GetFullPath("build/fixtures/Chapters.pdf"));
+            using(var editor=new ConvertDialog(lib,structured)){
+                LoadOffscreen(editor);
+                for(int i=0;i<500&&Field<Reflow.Preview>(editor,"source")==null;i++){Application.DoEvents();Thread.Sleep(10);}
+                var auto=Field<CheckBox>(editor,"numbers");auto.Checked=true;
+                var box=Field<TextBox>(editor,"body");
+                if(!box.Text.Contains("4.1 Острова"))throw new Exception("Converter editor stale");
+                Shot(editor,"structure");
+                Invoke(editor,"Export",false);
+            }
+            if(!new Library(dir).Settings.Conversion.Number)throw new Exception("Conversion settings not saved");
+            var converted=lib.List().First(b=>b.name.EndsWith(".epub"));
+            using(var reader=new Reading(lib,converted)){
+                LoadOffscreen(reader);
+                for(int i=0;i<200&&!Field<bool>(reader,"ready");i++){Application.DoEvents();Thread.Sleep(10);}
+                Shot(reader,"chapter-read");
+                var flow=Field<FlowLayout>(reader,"layout");
+                if(flow==null||flow.Targets.Count<1)throw new Exception("No note targets");
+                var panel=Field<PaperPanel>(reader,"page");
+                var rect=flow.Targets.First().Box;
+                var point=Point.Round(new PointF(rect.Left+rect.Width/2,rect.Top+rect.Height/2));
+                typeof(Control).GetMethod("OnMouseClick",BindingFlags.Instance|BindingFlags.NonPublic).Invoke(panel,new object[]{new MouseEventArgs(MouseButtons.Left,1,point.X,point.Y,0)});
+                var note=Field<Panel>(reader,"footnote");
+                if(note==null||!note.Controls.OfType<Panel>().Single().Controls.OfType<Label>().Single().Text.Contains("Старинный"))throw new Exception("Wrong note");
+                Shot(reader,"footnote");
+                if(!note.Visible || !note.IsHandleCreated || note.Parent!=panel)throw new Exception("Panel not visible");
+                Invoke(reader,"Turn",1);
+                if(Field<Panel>(reader,"footnote")!=null)throw new Exception("Note should be dismissed");
+                Shot(reader,"second-chapter");
+                if(!flow.Targets.Any(t=>t.Note.Contains("меди")))throw new Exception("New chapter did not select its own note");
+                Invoke(reader,"ScaleBy",4);
+                Shot(reader,"larger");
+            }
+            using(var home=new Shelf(lib)){
+                home.GetType().GetField("books",BindingFlags.Instance|BindingFlags.NonPublic).SetValue(home,lib.List());
+                Invoke(home,"SwitchTheme");Invoke(home,"ShowShelf");Shot(home,"night");
+                if(new Library(dir).Settings.People[0].Theme!=2||lib.Settings.People[1].Theme!=0)throw new Exception("Theme not isolated");
+            }
+            using(var reader=new Reading(lib,converted)){
+                LoadOffscreen(reader);
+                for(int i=0;i<200&&!Field<bool>(reader,"ready");i++){Application.DoEvents();Thread.Sleep(10);}
+                Invoke(reader,"Turn",0);
+                Shot(reader,"night-read");
+                Invoke(reader,"ShowFootnote","1. Старинный угломерный прибор.");Shot(reader,"night-note");
+            }
+            Console.WriteLine("OK click on note, dismissal, theme persistence and converter settings.");
             Console.WriteLine("OK Windows UI, reader switching, turn, bookmark, saved position and independent second reader, PDF preview.");
         }finally{if(Directory.Exists(dir))Directory.Delete(dir,true);}
     }
