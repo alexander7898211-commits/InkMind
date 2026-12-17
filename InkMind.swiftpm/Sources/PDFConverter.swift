@@ -5,9 +5,13 @@ import SwiftUI
     @Published var book:Book?
     @Published var settings=ReflowSettings()
     @Published var phase=Phase.options
-    @Published var count=0,total=0
+    @Published var count=0
+    @Published var total=0
     @Published var seconds:Int?
-    @Published var scans=0,images=0,empty=0,omitted=0
+    @Published var scans=0
+    @Published var images=0
+    @Published var empty=0
+    @Published var omitted=0
     @Published var status=""
     @Published var blocks=[ReflowBlock]()
     @Published var result:Book?
@@ -174,6 +178,7 @@ struct PDFConverter:View {
         let chunks=max(1,(job.blocks.count+15)/16)
         let start=min(section*16,job.blocks.count)
         let end=min(start+16,job.blocks.count)
+        let preview=Array(job.blocks[start..<end])
         return Group {
             Section{
                 Text("Глав · \(job.blocks.filter{$0.level==1}.count)   Сносок · \(job.blocks.reduce(0,{$0+$1.notes.count}))   Рисунков · \(job.images)")
@@ -195,8 +200,8 @@ struct PDFConverter:View {
                     Slider(value:Binding(get:{Double(section)},set:{section=Int($0)}),in:0...Double(chunks-1),step:1)
                         .accessibilityLabel("Фрагмент предварительного просмотра")
                 }
-                ForEach(start..<end,id:\.self){i in
-                    let block=job.blocks[i]
+                ForEach(preview.indices,id:\.self){i in
+                    let block=preview[i]
                     VStack(alignment:.leading,spacing:6){
                         Text(block.plain)
                             .font(.system(block.level==1 ? .title2:.body,design:.serif))
