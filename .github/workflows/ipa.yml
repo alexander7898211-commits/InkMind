@@ -26,7 +26,7 @@ jobs:
           python3 tools/fixtures.py
           mkdir -p build
           xcrun swiftc -Onone -g -j 4 -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/{Archive,TextImport,ReflowCore,EPubWriter,PDFExtraction,Selection,Cloud,InkMask,ReadingCore,HandwritingCore,Milestones,IdeasCore,OfficeFiles,StudioCore,InkBackup,FamilyFiles}.swift Tests/CoreTests.swift Tests/ReflowTests.swift -o build/core-tests
-          SWIFT_BACKTRACE=enable=yes /usr/bin/time -l build/core-tests
+          /usr/bin/time -l build/core-tests
       - name: Prepare ML Kit Digital Ink
         run: |
           set -euo pipefail

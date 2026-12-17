@@ -23,7 +23,7 @@ struct PrintLine {
         text.lowercased().filter{!$0.isNumber && !$0.isWhitespace}
     }
     var isSmallTitle:Bool {
-        !text.isEmpty && text.count<115 && !(text.last.map{",;.".contains($0)} ?? false)
+        !text.isEmpty && text.count<115 && !(text.last.map{",;.-‐\u{ad}".contains($0)} ?? false)
     }
 }
 
@@ -64,7 +64,8 @@ enum PaperFlow {
         let center=abs(line.box.midX-0.5)<0.06
         guard line.isSmallTitle else{return 0}
         if line.size>body*1.35 || (center && line.size>body*1.18) {return 1}
-        if line.size>body*1.13 || (center && line.runs.contains(where:{$0.bold})) {return 2}
+        let boldUnits=line.runs.reduce(0){$0+($1.bold ? $1.range.length:0)}
+        if line.size>body*1.13 || (center && boldUnits*4>=line.text.utf16.count*3) {return 2}
         if center && line.text.count<9 && match(numbered,line.text) != nil {return 1}
         return 0
     }
