@@ -86,12 +86,14 @@ struct WriteText: View {
     @ObservedObject private var models=PenModels.shared
     var image:UIImage?
     var page:PadPage?
+    var notebookMode:String?=nil
     var context=PenContext()
     var question:String?
     var insert:(String)->Void
     @Environment(\.dismiss) private var dismiss
     @AppStorage("paper") private var paper=Paper.paper
     @AppStorage("useDigitalInk") private var digital=true
+    @AppStorage("inkInterrupted") private var interrupted=false
     @AppStorage("writingLanguage") private var language="ru"
     @AppStorage("useInkContext") private var contextual=true
     @AppStorage("usePenWords") private var corrections=true
@@ -116,13 +118,19 @@ struct WriteText: View {
         if needsModel {return "Распознать через Apple"}
         return wantsInk ? "Распознать почерк":"Распознать на iPad"
     }
+    private var confirmTitle:String {
+        if question != nil {return "Спросить"}
+        if notebookMode=="typeInk" {return "Создать лист"}
+        if notebookMode=="ocr" {return "Сохранить для поиска"}
+        return "Вставить"
+    }
     private var heading:some View {
         HStack{
             Button("Отмена"){dismiss()}
             Spacer()
             Text(question==nil ? "Рукопись":"Вопрос к книге").font(.system(.headline,design:.serif))
             Spacer()
-            Button(question==nil ? "Вставить":"Спросить"){
+            Button(confirmTitle){
                 insert(text);dismiss()
             }.bold().disabled(busy || text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
         }
@@ -158,13 +166,21 @@ struct WriteText: View {
         VStack(spacing:10){
             heading
             if let question {Text("«\(question)»").lineLimit(2).font(.system(.title3,design:.serif))}
+            if notebookMode=="typeInk" {
+                Text("Проверьте текст. Печатная копия появится на следующем листе, рукопись сохранится.").font(.footnote)
+            } else if notebookMode=="write" {
+                Text("Напишите текст в поле, распознайте и проверьте его перед вставкой на этот лист.").font(.footnote)
+            }
             WritingLanguage().disabled(busy)
             engineBar.disabled(busy)
+            if interrupted && !digital {
+                Text("Распознавание прервалось. Включён Apple. Вернуть Digital Ink можно в меню выше.").font(.footnote)
+            }
             if let image {Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:200)}
             else {PaperPad(doc:doc).frame(minHeight:135).disabled(busy)}
             HStack{
                 Button(buttonTitle){recognize()}.buttonStyle(.bordered)
-                    .disabled(busy || (image==nil && doc.empty))
+                    .disabled(busy || models.reading || models.pending != nil || (image==nil && doc.empty))
                 if busy {ProgressView()}
                 else {WritingChoices(options:variants,text:$text)}
             }
@@ -186,10 +202,12 @@ struct WriteText: View {
         }.padding(20).printed(on:paper)
             .sheet(item:$correction){PenCorrectionEditor(entry:$0)}
             .onAppear{models.refresh();if image != nil && variants.isEmpty && !busy {recognize()}}
+            .onChange(of:digital){_,_ in interrupted=false}
             .onDisappear{job?.cancel()}
     }
 
     private func recognize(){
+        guard !busy,!models.reading else{return}
         let drawing:PKDrawing
         if let page {
             let layers=page.layers.filter(\.visible).compactMap{try? PKDrawing(data:$0.ink)}
@@ -204,7 +222,7 @@ struct WriteText: View {
             var found=[String]()
             if useInk {found=await models.read(drawing,code:locale,context:ctx,dictionary:dictionary)}
             guard !Task.isCancelled else{return}
-            if found.isEmpty,let sheet=image ?? SketchRenderer.image(drawing,limit:2100,paper:true) {
+            if found.isEmpty,let sheet=image ?? SketchRenderer.image(drawing,limit:1700,paper:true) {
                 let vision=await WrittenText.options(sheet)
                 found=ctx.ranked(vision,dictionary:dictionary)
                 status=useInk ? "Digital Ink не разобрал запись. Показан вариант Apple.":"Распознано через Apple."

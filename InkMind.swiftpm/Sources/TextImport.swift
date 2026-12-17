@@ -9,6 +9,7 @@ struct FlowSpan: Codable {
     var centered:Bool
     var note:String?
     var italic:Bool?
+    var bold:Bool?
     var range:NSRange {NSRange(location:start,length:length)}
     func fits(_ count:Int)->Bool {start>=0 && start<count && length>0 && length<=count-start}
 }
@@ -64,7 +65,7 @@ struct BookText {
                         active.append(layout[nextMark]);nextMark+=1
                     }
                     for var span in active {
-                        if span.italic==true {
+                        if span.italic==true || span.bold==true {
                             let end=span.start+span.length
                             if end>offset+count {continued.append(span)}
                             span.start=max(0,span.start-offset)
@@ -180,6 +181,7 @@ private final class BookXML: NSObject, XMLParserDelegate {
     private var asideText="", linkStart=0
     private var spans=[FlowSpan]()
     private var italicStart:Int?,italicDepth=0
+    private var boldStart:Int?,boldDepth=0
     private var definitions=[String:String]()
     var flow:[FlowSpan]? {
         guard converted || !spans.isEmpty else{return nil}
@@ -273,6 +275,10 @@ private final class BookXML: NSObject, XMLParserDelegate {
             }
             if tag=="h1" || tag=="h2" {center=a["class"]=="center"}
         }
+        if isContent && ["strong","b"].contains(tag) {
+            if boldDepth==0 {boldStart=text.utf16.count}
+            boldDepth+=1
+        }
         if isContent && ["em","i","emphasis"].contains(tag) {
             if italicDepth==0 {italicStart=text.utf16.count}
             italicDepth+=1
@@ -329,6 +335,14 @@ private final class BookXML: NSObject, XMLParserDelegate {
             if tag=="aside" {definitions[id]=asideText.trimmingCharacters(in:.whitespacesAndNewlines);asideID=nil;asideText=""}
             tags.removeLast()
             return
+        }
+        if ["strong","b"].contains(tag),boldDepth>0 {
+            boldDepth-=1
+            if boldDepth==0,let start=boldStart {
+                let length=text.utf16.count-start
+                if length>0 {spans.append(FlowSpan(start:start,length:length,level:0,centered:false,bold:true))}
+                boldStart=nil
+            }
         }
         if ["em","i","emphasis"].contains(tag),italicDepth>0 {
             italicDepth-=1

@@ -134,7 +134,7 @@ enum Typesetter {
         }
         let source = text as NSString
         if let flow {
-            for span in flow where span.italic != true && span.fits(source.length) {
+            for span in flow where span.italic != true && span.bold != true && span.fits(source.length) {
                 if let note=span.note {
                     let accent=referenceColor(style)
                     result.addAttributes([.font:style.typeface.font(max(11,style.size*0.72)),
@@ -162,13 +162,13 @@ enum Typesetter {
                                  range: NSRange(location: 0, length: length + 1))
         }
         // Apply emphasis after heading fonts and links, preserving their sizes and weights.
-        for span in flow ?? [] where span.italic==true && span.fits(source.length) {
+        for span in flow ?? [] where (span.italic==true || span.bold==true) && span.fits(source.length) {
             result.enumerateAttribute(.font,in:span.range) { value,range,_ in
                 guard let base=value as? UIFont else{return}
-                let traits=base.fontDescriptor.symbolicTraits.union(.traitItalic)
+                let traits=base.fontDescriptor.symbolicTraits.union(span.bold==true ? .traitBold:.traitItalic)
                 if let desc=base.fontDescriptor.withSymbolicTraits(traits) {
                     result.addAttribute(.font,value:UIFont(descriptor:desc,size:base.pointSize),range:range)
-                } else {
+                } else if span.italic==true {
                     result.addAttribute(.obliqueness,value:0.20,range:range)
                 }
             }

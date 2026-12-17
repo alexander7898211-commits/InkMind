@@ -59,6 +59,8 @@ struct Shelf: View {
     @State private var tag = ""
     @State private var starred = false
     @State private var converting: Book?
+    @StateObject private var pdfJob=PDFJob()
+    @State private var showPDFJob=false
     @AppStorage("showColor") private var showColor = true
     @State private var deleting: Book?
     @State private var details: Book?
@@ -81,6 +83,19 @@ struct Shelf: View {
         NavigationStack {
             ScrollView {
                 VStack(alignment: .leading, spacing: 26) {
+                    if pdfJob.phase != .options,let source=pdfJob.book {
+                        Button{showPDFJob=true}label:{
+                            HStack(spacing:14){
+                                InkGlyph("doc.richtext")
+                                VStack(alignment:.leading,spacing:4){
+                                    Text(pdfJob.headline).font(.headline)
+                                    Text(source.title).font(.caption).lineLimit(1)
+                                }
+                                Spacer()
+                                InkGlyph("chevron.forward")
+                            }.padding(14).background(paper.print.opacity(0.06),in:RoundedRectangle(cornerRadius:12))
+                        }.buttonStyle(.plain)
+                    }
                     folderBar
                     if records {
                         PadCatalog(search:query,templates:false)
@@ -136,6 +151,9 @@ struct Shelf: View {
         .quickLookPreview($quick)
         .fullScreenCover(item:$family){target in FamilyShelf(library:library,selected:target.book,start:target.start)}
         .sheet(item:$converting) { book in ConvertPad(book:book) }
+        .sheet(isPresented:$showPDFJob,onDismiss:{
+            if pdfJob.phase == .done {pdfJob.reset();pdfJob.book=nil}
+        }){PDFConverter(job:pdfJob,library:library)}
         .sheet(item:$details) { book in BookDetails(book:book,save:library.updateDetails) }
         .sheet(isPresented: $settings) { AISettings() }
         .fullScreenCover(item: $reader, onDismiss: { revision = UUID() }) { book in
@@ -285,6 +303,17 @@ struct Shelf: View {
     }
 
     @ViewBuilder private func bookActions(_ book: Book) -> some View {
+        if book.format=="PDF" {
+            Button{
+                if pdfJob.phase == .options || pdfJob.phase == .done || pdfJob.phase == .failed {
+                    pdfJob.reset();pdfJob.select(book)
+                }
+                showPDFJob=true
+            }label:{
+                Label(pdfJob.phase == .options || pdfJob.phase == .done || pdfJob.phase == .failed
+                      ? "Преобразовать в EPUB":"Открыть текущее преобразование",systemImage:"doc.richtext")
+            }
+        }
         Button("Изменить обложку"){coverBook=book}
         Menu("Переместить в папку") {
             ForEach(folders,id:\.self) { name in

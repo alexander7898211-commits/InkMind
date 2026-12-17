@@ -1,0 +1,231 @@
+import Foundation
+
+struct ReflowSettings:Equatable {
+    var headings=true,center=true,number=false
+    var clean=true,hyphens=true,emphasis=true,notes=true,pictures=true
+    var ocr=0 // automatic, all pages, embedded text only
+}
+
+struct PrintRun {
+    let range:NSRange
+    var italic=false,bold=false,raised=false
+}
+
+struct PrintLine {
+    var text:String
+    var box:CGRect // unit coordinates, top left origin
+    var size:CGFloat
+    var runs=[PrintRun]()
+    var picture:String?
+    var outline=0
+    var edge:Bool {box.maxY<0.14 || box.minY>0.86}
+    var key:String {
+        text.lowercased().filter{!$0.isNumber && !$0.isWhitespace}
+    }
+    var isSmallTitle:Bool {
+        !text.isEmpty && text.count<115 && !(text.last.map{",;.".contains($0)} ?? false)
+    }
+}
+
+struct ReflowBlock {
+    var plain:String
+    var markup:String
+    var level=0
+    var notes=[String:String]()
+    var illustration:String?
+}
+
+enum PaperFlow {
+    private static let chapter=try! NSRegularExpression(pattern:#"^(?:глава|часть|раздел|книга|пролог|эпилог|введение|заключение|chapter|part|предисловие)(?:\s|[.:]|$)"#,options:.caseInsensitive)
+    private static let sub=try! NSRegularExpression(pattern:#"^(?:подглава\b|подраздел\b|§|section\b|\d{1,3}(?:\.\d{1,3})+\.?(?:\s|$))"#,options:.caseInsensitive)
+    private static let numbered=try! NSRegularExpression(pattern:#"^(?:(?:глава|часть|раздел|книга|chapter|part|подглава|подраздел|§)\s*)?(?:\d+|[IVXLCDM]+)(?:\s|[.)—:]|$)"#,options:.caseInsensitive)
+    private static let pageNumber=try! NSRegularExpression(pattern:#"^(?:стр\.?\s*)?[-–—]?\s*(\d{1,4})\s*[-–—]?$"#,options:.caseInsensitive)
+    private static let noteLabel=try! NSRegularExpression(pattern:#"^\[?([0-9¹²³⁰⁴⁵⁶⁷⁸⁹]{1,3})[\].)]?\s+(.+)$"#)
+    private static let marker=try! NSRegularExpression(pattern:#"(?<!\d)(?:\[\d{1,3}\]|[¹²³⁰⁴⁵⁶⁷⁸⁹]{1,3}|\d{1,3})(?!\d)"#)
+    private static func match(_ re:NSRegularExpression,_ s:String)->NSTextCheckingResult? {
+        re.firstMatch(in:s,range:NSRange(location:0,length:s.utf16.count))
+    }
+    private static func digits(_ s:String)->String {
+        s.compactMap{$0.wholeNumberValue}.map(String.init).joined()
+    }
+    static func xml(_ s:String)->String {
+        var clean=""
+        for u in s.unicodeScalars where u.value==9 || u.value==10 || u.value==13 ||
+            (u.value>=32 && u.value != 65534 && u.value != 65535) {clean.unicodeScalars.append(u)}
+        return clean.replacingOccurrences(of:"&",with:"&amp;").replacingOccurrences(of:"<",with:"&lt;")
+            .replacingOccurrences(of:">",with:"&gt;").replacingOccurrences(of:"\"",with:"&quot;")
+    }
+    private static func title(_ line:PrintLine,_ body:CGFloat)->Int {
+        guard line.text.count<150 else{return 0}
+        if match(sub,line.text) != nil {return 2}
+        if match(chapter,line.text) != nil && line.text.count<100 {return 1}
+        if line.outline>0 {return line.outline}
+        let center=abs(line.box.midX-0.5)<0.06
+        guard line.isSmallTitle else{return 0}
+        if line.size>body*1.35 || (center && line.size>body*1.18) {return 1}
+        if line.size>body*1.13 || (center && line.runs.contains(where:{$0.bold})) {return 2}
+        if center && line.text.count<9 && match(numbered,line.text) != nil {return 1}
+        return 0
+    }
+    private struct Note {
+        var text:String
+        var rows:Set<Int>
+    }
+    private static func definitions(_ lines:[PrintLine],body:CGFloat)->[String:Note] {
+        var found=[String:Note](),active:String?
+        for (i,line) in lines.enumerated() where line.box.minY>0.57 && line.picture==nil {
+            if let m=match(noteLabel,line.text),line.size<body*0.94 || line.text.hasPrefix("[") || line.box.minY>0.82 {
+                let key=digits((line.text as NSString).substring(with:m.range(at:1)))
+                active=key
+                found[key]=Note(text:(line.text as NSString).substring(with:m.range(at:2)),rows:[i])
+            } else if let id=active,line.size<body*0.95,i>0,
+                      line.box.minY-lines[i-1].box.maxY<line.box.height*1.7 {
+                found[id]?.text+=" "+line.text
+                found[id]?.rows.insert(i)
+            } else {active=nil}
+        }
+        return found
+    }
+    private static func references(_ line:PrintLine,_ notes:[String:Note],_ body:CGFloat)->[(NSRange,String)] {
+        guard !notes.isEmpty else{return []}
+        let s=line.text as NSString
+        return marker.matches(in:line.text,range:NSRange(location:0,length:s.length)).compactMap{hit in
+            let part=s.substring(with:hit.range),id=digits(part)
+            guard notes[id] != nil else{return nil}
+            let raised=line.runs.contains{$0.raised && NSIntersectionRange($0.range,hit.range).length>0}
+            let attached=hit.range.location>0 && s.substring(to:hit.range.location).last?.isLetter==true
+            guard raised || part != id || (attached && line.size>=body*0.9) else{return nil}
+            return (hit.range,id)
+        }
+    }
+
+    private static func render(_ line:PrintLine,_ links:[(NSRange,String)],_ page:Int,
+                               _ notes:[String:Note],_ emphasis:Bool)->ReflowBlock {
+        let s=line.text as NSString
+        var block=ReflowBlock(plain:line.text,markup:"")
+        let runs=emphasis ? line.runs:[]
+        if links.isEmpty && runs.isEmpty {block.markup=xml(line.text);return block}
+        var cuts=Set([0,s.length])
+        for r in runs {cuts.insert(r.range.location);cuts.insert(NSMaxRange(r.range))}
+        for (r,_) in links {cuts.insert(r.location);cuts.insert(NSMaxRange(r))}
+        var at=0
+        for end in cuts.sorted() where end>at && end<=s.length {
+            if let (range,key)=links.first(where:{$0.0.location==at}),let n=notes[key] {
+                let id="fn-\(page)-\(key)"
+                block.notes[id]=key+". "+n.text
+                block.markup+="<a epub:type=\"noteref\" href=\"#\(id)\"><sup>\(key)</sup></a>"
+                at=NSMaxRange(range)
+                continue
+            }
+            var part=xml(s.substring(with:NSRange(location:at,length:end-at)))
+            if let run=runs.first(where:{NSLocationInRange(at,$0.range)}) {
+                if run.italic {part="<em>"+part+"</em>"}
+                if run.bold {part="<strong>"+part+"</strong>"}
+            }
+            block.markup+=part;at=end
+        }
+        return block
+    }
+    private static func joinHyphen(_ last:String,_ next:String)->Bool {
+        guard let c=last.last,"-‐\u{ad}".contains(c),next.first?.isLowercase==true else{return false}
+        let left=String(last.dropLast().reversed().prefix(while:{$0.isLetter}).reversed()).lowercased()
+        let right=next.prefix(while:{$0.isLetter}).lowercased()
+        return !left.isEmpty && !["кто","что","кое","из","по","всё","все","во","северо","юго"].contains(left)
+            && !["то","либо","нибудь","таки","ка"].contains(right)
+    }
+
+    static func convert(_ pages:[[PrintLine]],_ settings:ReflowSettings) throws -> [ReflowBlock] {
+        let sizes=pages.flatMap{$0.filter{$0.picture==nil && $0.size>0}.map(\.size)}.sorted()
+        let body=sizes.isEmpty ? 12:sizes[sizes.count/2]
+        var repeats=[String:Int](),folios=[Int:Int]()
+        if settings.clean {
+            for (p,lines) in pages.enumerated() {
+                let edge=lines.filter{$0.edge && $0.picture==nil}
+                for key in Set(edge.map(\.key)) where key.count>=3 {repeats[key,default:0]+=1}
+                for line in edge {
+                    if let m=match(pageNumber,line.text),let n=Int((line.text as NSString).substring(with:m.range(at:1))){
+                        folios[n-p,default:0]+=1
+                    }
+                }
+            }
+        }
+        var output=[ReflowBlock](),last:PrintLine?,chapterNo=0,subNo=0
+        for (page,original) in pages.enumerated(){
+            try Task.checkCancellation()
+            let lines=original.filter{row in
+                guard settings.clean,row.edge,row.picture==nil,row.outline==0 else{return true}
+                if let m=match(pageNumber,row.text),let n=Int((row.text as NSString).substring(with:m.range(at:1))){
+                    let sequence=folios[n-page,default:0]>=2 || abs(n-page-1)<=1
+                    if sequence && row.size<=body*1.1 && original.count>1 {return false}
+                }
+                return repeats[row.key,default:0]<3 || row.text.count>100 || row.size>body*1.1
+            }
+            let notes=settings.notes ? definitions(lines,body:body):[:]
+            let anchors=lines.map{references($0,notes,body)}
+            var excluded=Set<Int>()
+            for (i,refs) in anchors.enumerated(){
+                for (_,id) in refs {
+                    if let note=notes[id],i<(note.rows.min() ?? 0){excluded.formUnion(note.rows)}
+                }
+            }
+            let normal=lines.filter{$0.picture==nil && $0.text.count>23}
+            let left=normal.map(\.box.minX).min() ?? 0
+            let right=normal.map(\.box.maxX).max() ?? 1
+            var start=true
+            for (i,row) in lines.enumerated() where !excluded.contains(i){
+                if let name=row.picture {
+                    output.append(ReflowBlock(plain:"⟦Иллюстрация⟧",markup:"<p><img alt=\"Иллюстрация\" src=\"\(name)\" style=\"max-width:100%;height:auto\"/></p>",illustration:name))
+                    last=nil;continue
+                }
+                guard !row.text.isEmpty else{continue}
+                let links=anchors[i].filter{pair in
+                    guard let def=notes[pair.1] else{return false}
+                    return def.rows.isSubset(of:excluded) && i<(def.rows.min() ?? 0)
+                }
+                var part=render(row,links,page+1,notes,settings.emphasis)
+                let level=settings.headings ? title(row,body):0
+                if level>0 {
+                    part.level=level
+                    if level==1 {chapterNo+=1;subNo=0} else {subNo+=1}
+                    if settings.number {
+                        if let m=match(numbered,row.text) {
+                            let digits=(row.text as NSString).substring(with:m.range).filter{$0.isNumber}
+                            if let n=Int(digits),level==1,n<100000 {chapterNo=n}
+                        } else {
+                            let prefix=level==1 ? "\(chapterNo). " : "\(max(1,chapterNo)).\(subNo). "
+                            part.plain=prefix+part.plain;part.markup=prefix+part.markup
+                        }
+                    }
+                    output.append(part);last=nil;start=false;continue
+                }
+                if let previous=last,!output.isEmpty {
+                    let join=settings.hyphens && joinHyphen(previous.text,row.text)
+                    let indent=row.box.minX-left>0.019 && normal.count>1
+                    let gap=row.box.minY-previous.box.maxY
+                    let short=previous.box.maxX<right-0.085 && normal.count>1
+                    let end=previous.text.last.map{".!?:…»".contains($0)} ?? false
+                    let dialogue=row.text.hasPrefix("—") || row.text.hasPrefix("– ")
+                    let newPara=dialogue || indent || (start ? end && row.text.first?.isUppercase==true :
+                        (gap>max(row.box.height,previous.box.height)*0.68 || (short && end)))
+                    let compound=previous.text.last=="-" && row.text.first?.isLowercase==true
+                    if join || compound || (!newPara && (output.last?.plain.utf16.count ?? 0)<6500) {
+                        let j=output.count-1
+                        if join {
+                            output[j].plain.removeLast()
+                            if let k=output[j].markup.lastIndex(where:{"-‐\u{ad}".contains($0)}) {
+                                output[j].markup.remove(at:k)
+                            }
+                        } else if !compound {
+                            output[j].plain+=" ";output[j].markup+=" "
+                        }
+                        output[j].plain+=part.plain;output[j].markup+=part.markup
+                        output[j].notes.merge(part.notes,uniquingKeysWith:{a,_ in a})
+                    } else {output.append(part)}
+                }else{output.append(part)}
+                last=row;start=false
+            }
+        }
+        guard !output.isEmpty else{throw BookError.noText}
+        return output
+    }
+}

@@ -44,8 +44,9 @@ assert target["name"] == "InkMind"
 assert objects[target["fileSystemSynchronizedGroups"][0]]["path"] == "InkMind.swiftpm/Sources"
 references = set(re.findall(r"\b[0-9A-F]{24}\b", files))
 declarations = re.findall(r"^\s*([0-9A-F]{24}) = \{", files, re.MULTILINE)
-assert references == set(declarations) and len(declarations) == len(references) == 15
+assert references == set(declarations) and len(declarations) == len(references) == 17
 assert "InkMind.swiftpm/Sources" in files
+assert "InkRecognition.m" in files and "InkRecognition.h" in files
 for variant in ("Regular","Italic","Bold","BoldItalic"):
     font_data = (resources / f"OpenDyslexic-{variant}.otf").read_bytes()
     assert font_data.startswith(b"OTTO") and len(font_data) > 100000

@@ -369,6 +369,11 @@ struct CoreTests {
     }
 
     static func testHandwriting() throws {
+        let emptyNote=PenContext(nearby:"фраза из книги")
+        precondition(PenContext.sdkPrefix(emptyNote.prefix)==" ")
+        precondition(PenContext.sdkPrefix(PenContext(preceding:"слово",useLines:false).prefix)==" ")
+        precondition(PenContext.sdkPrefix(PenContext(preceding:"слово").prefix)=="слово ")
+        precondition(PenContext.sdkPrefix("\u{0}")==" ")
         let changes=[PenCorrection(from:"гсссе",to:"Гессе"),PenCorrection(from:"карта",to:"план"),
                      PenCorrection(from:"план",to:"замысел"),PenCorrection(from:"карта мира",to:"атлас")]
         let data=try JSONEncoder().encode(changes)
@@ -408,6 +413,7 @@ struct CoreTests {
 
     @MainActor static func main() async throws {
         try testHandwriting()
+        try testReflow()
         try testStudio()
         try testFamily()
         try testActivity()

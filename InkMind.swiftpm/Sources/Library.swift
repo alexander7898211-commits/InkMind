@@ -214,6 +214,22 @@ final class Library: ObservableObject {
         books = list
     }
 
+    // A converted edition gets a fresh ID. Its source, reading history and annotations stay intact.
+    func addConverted(_ url:URL,original:Book) async throws ->Book {
+        guard canWrite,original.format=="PDF",url.pathExtension=="epub" else{throw BookError.invalid}
+        var book=try await Task.detached(priority:.utility){try ShelfFiles.ingest(url)}.value
+        do {
+            let source=books.first{$0.id==original.id} ?? original
+            book.collection=source.collection;book.tags=source.tags;book.genre=source.genre
+            book.favorite=source.favorite
+            try replace([book]+books)
+            return book
+        } catch {
+            try? FileManager.default.removeItem(at:book.folder)
+            throw error
+        }
+    }
+
     func add(_ urls: [URL],collection:String="") async {
         guard canWrite else { return }
         queue.append(contentsOf: urls.filter(\.isFileURL).map{($0,collection)})

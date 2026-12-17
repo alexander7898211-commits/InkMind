@@ -187,6 +187,23 @@ private struct PadDetails:View {
     }
 }
 
+private extension Brush {
+    var usage:String {
+        switch self {
+        case .ink: return "Ровная линия для записей и подписей."
+        case .pencil: return "Лёгкие фактурные штрихи для набросков."
+        case .fountain: return "Выразительная линия для рукописного текста."
+        case .liner: return "Одинаковая толщина для схем и контуров."
+        case .marker: return "Полупрозрачная полоса для выделения слов."
+        case .wide: return "Выделяет строку или большую область."
+        case .watercolor: return "Накладывайте мазки для смешивания оттенков."
+        case .crayon: return "Плотный зернистый штрих для закрашивания."
+        case .lasso: return "Обведите штрихи, затем перетащите их."
+        case .erase: return "Коснитесь штриха, чтобы стереть его целиком."
+        }
+    }
+}
+
 struct PadEditor: View {
     @State private var pad:PadFile
     @State private var index:Int
@@ -236,6 +253,34 @@ struct PadEditor: View {
         index=i;layer=l;doc.load(current.layers[l].ink);pop="";status=""
     }
     @State private var changingPage = false
+    @State private var toolHint:Brush?
+    @State private var hintJob:Task<Void,Never>?
+    private func pick(_ tool:Brush){
+        if tool == brush {pop="pen"}
+        pad.tool=tool.rawValue
+        hintJob?.cancel()
+        toolHint=tool
+        hintJob=Task{@MainActor in
+            do {try await Task.sleep(for:.milliseconds(2100))} catch {return}
+            toolHint=nil
+        }
+        later()
+    }
+    private func handwritten(_ action:String){
+        guard persist() else{return}
+        if action=="write" {preview=nil}
+        else {
+            var page=current
+            if action=="typeInk" {
+                page.showPicture=false
+                guard page.layers.contains(where:{layer in
+                    layer.visible && ((try? PKDrawing(data:layer.ink))?.strokes.isEmpty == false)
+                }) else {status="Сначала напишите текст на видимом слое";return}
+            }
+            preview=PagePrint.image(page,onlyContent:true)
+        }
+        mode=action
+    }
     private func flip(_ step:Int){
         if InkMode.active {
             guard !changingPage else{return}; changingPage=true
@@ -269,6 +314,17 @@ struct PadEditor: View {
                     let zoom=min(geo.size.width/704,geo.size.height/960)
                     sheet.frame(width:704,height:960).scaleEffect(zoom)
                         .frame(width:geo.size.width,height:geo.size.height)
+                        .overlay(alignment:leftHand ? .topTrailing:.topLeading){
+                            if let toolHint {
+                                VStack(alignment:.leading,spacing:4){
+                                    Text(toolHint.rawValue).font(.headline)
+                                    Text(toolHint.usage).font(.subheadline)
+                                }.padding(12).frame(maxWidth:262,alignment:.leading)
+                                    .background(.white,in:RoundedRectangle(cornerRadius:12))
+                                    .overlay(RoundedRectangle(cornerRadius:12).stroke(.black.opacity(0.23)))
+                                    .padding(10).allowsHitTesting(false)
+                            }
+                        }
                 }
                 if leftHand {rail}
             }
@@ -285,7 +341,7 @@ struct PadEditor: View {
             .tint(Color(white:0.2)).preferredColorScheme(.light).modifier(InkScreen())
             .onChange(of:doc.version){_,_ in later()}
             .onChange(of:phase){_,v in if v != .active {persist()} }
-            .onDisappear{persist()}
+            .onDisappear{hintJob?.cancel();persist()}
             .sheet(isPresented:Binding(get:{!mode.isEmpty},set:{if !$0 {mode=""}})){modal.grayscale(InkMode.active ? 1:0)}
             .sheet(item:$share){SystemShare(item:$0.item)}
             .sheet(item:$source){material in BookAnalysis(source:material,keep:{text in add(PadPage(text:text));source=nil})}
@@ -299,9 +355,18 @@ struct PadEditor: View {
             icon("arrow.uturn.forward","Вернуть"){doc.redo()}.disabled(!doc.canRedo)
             icon("square.3.layers.3d","Слои"){pop="layers"}.popover(isPresented:shown("layers")){layers}
             icon("textformat","Печатный текст"){mode="text"}
-            icon("pencil.and.scribble","Написать от руки"){preview=nil;mode="write"}
             Menu {
-                Button("Распознать написанное на листе"){capture();preview=PagePrint.image(current,onlyContent:true);mode="ocr"}
+                Button("Написать и вставить"){handwritten("write")}
+                Button("Текст с этого листа"){handwritten("typeInk")}
+                Button("Распознать для поиска"){handwritten("ocr")}
+            } label:{
+                ViewThatFits(in:.horizontal) {
+                    Label("Рукопись → текст",systemImage:"pencil.and.scribble").fixedSize()
+                    InkGlyph("pencil.and.scribble").frame(width:38,height:40)
+                }
+            }.accessibilityLabel("Рукопись в печатный текст")
+            Menu {
+                Button("Распознать написанное на листе"){handwritten("typeInk")}
                 Button("ИИ · лист"){analyze([current.text,current.recognition].joined(separator:"\n"))}
                 Button("ИИ · весь блокнот"){analyze(pad.bodyText)}
                 Button("На стену"){capture();if WallStore.shared.put(WallObject(caption:pad.title,kind:"Лист"),image:PagePrint.image(current)){status="В кабинете"}}
@@ -334,7 +399,7 @@ struct PadEditor: View {
         ScrollView(.vertical,showsIndicators:false){
             VStack(spacing:6){
                 ForEach(Brush.studio,id:\.self){tool in
-                    icon(tool.symbol,tool.rawValue){if brush==tool {pop="pen"};pad.tool=tool.rawValue;later()}
+                    icon(tool.symbol,tool.rawValue){pick(tool)}.accessibilityHint(tool.usage).help(tool.rawValue+" · "+tool.usage)
                         .foregroundStyle(InkMode.active && tool==brush ? Color.white : Color.black)
                         .background(tool==brush ? Color.black.opacity(InkMode.active ? 1:0.11):.clear,in:RoundedRectangle(cornerRadius:InkMode.active ? 0:17))
                 }
@@ -347,6 +412,7 @@ struct PadEditor: View {
     private var penSettings:some View {
         VStack(alignment:.leading,spacing:15){
             Text(brush.rawValue).font(.title2)
+            Text(brush.usage).font(.subheadline)
             Text("Толщина · \(pad.thickness.formatted())")
             Slider(value:$pad.thickness,in:1...12,step:0.5)
             Text("Насыщенность · \(Int(pad.opacity*100)) %")
@@ -422,11 +488,15 @@ struct PadEditor: View {
         activate(index,i-1);persist()
     }
     @ViewBuilder private var modal:some View {
-        if mode=="write" || mode=="ocr" {
-            WriteText(image:preview,page:mode=="ocr" ? current:nil,
+        if ["write","ocr","typeInk"].contains(mode) {
+            WriteText(image:preview,page:mode=="write" ? nil:current,notebookMode:mode,
                       context:PenContext(preceding:current.text,nearby:pad.title+" "+pad.tags)){v in
-                if mode=="ocr" {pad.pages[index].recognition=v}
-                else {append(v)}
+                if mode=="ocr" {pad.pages[index].recognition=v;status="Текст сохранён для поиска"}
+                else if mode=="typeInk" {
+                    // Preserve the handwritten original, including hidden layers.
+                    add(PadPage(style:current.style,text:v))
+                    status="Печатный лист добавлен. Рукопись на предыдущем листе"
+                } else {append(v);status="Текст вставлен"}
                 persist()
             }
         } else if mode=="send" {TeamSend(text:pad.bodyText)}

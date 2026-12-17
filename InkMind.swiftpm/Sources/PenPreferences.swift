@@ -90,6 +90,7 @@ struct PenSettings:View {
     @ObservedObject private var models=PenModels.shared
     @ObservedObject private var words=PenWords.shared
     @AppStorage("useDigitalInk") private var digital=true
+    @AppStorage("inkInterrupted") private var interrupted=false
     @AppStorage("useInkContext") private var contextual=true
     @AppStorage("usePenWords") private var corrections=true
     @State private var removing:String?
@@ -100,7 +101,8 @@ struct PenSettings:View {
                 Picker("Распознавание",selection:$digital){
                     Text("Digital Ink").tag(true)
                     Text("Apple").tag(false)
-                }.pickerStyle(.segmented)
+                }.pickerStyle(.segmented).onChange(of:digital){_,_ in interrupted=false}
+                if interrupted && !digital {Text("После прерванного распознавания включён Apple.").font(.footnote)}
                 if digital {
                     ForEach(["ru","en"],id:\.self){code in
                         HStack{

@@ -63,6 +63,11 @@ struct PenContext {
         let clean=preceding.trimmingCharacters(in:.whitespacesAndNewlines)
         return clean.isEmpty ? "":String((clean+" ").suffix(20))
     }
+    // A word boundary supplies no vocabulary, but keeps ML Kit's native string non-null.
+    static func sdkPrefix(_ value:String)->String {
+        let cleaned=value.replacingOccurrences(of:"\u{0}",with:" ")
+        return cleaned.isEmpty ? " ":String(cleaned.suffix(20))
+    }
     func continuing(_ previous:String,with line:String)->String {
         useLines ? String((previous+line+" ").suffix(20)):""
     }

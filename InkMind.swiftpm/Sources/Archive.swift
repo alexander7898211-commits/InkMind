@@ -79,10 +79,14 @@ struct EPUBArchive {
             result = output
         default: throw BookError.unsupported
         }
-        var crc = UInt32.max
-        for byte in result { crc = (crc >> 8) ^ Self.table[Int((crc ^ UInt32(byte)) & 255)] }
-        guard Int(~crc) == entry.crc else { throw BookError.invalid }
+        guard Int(Self.checksum(result)) == entry.crc else { throw BookError.invalid }
         return result
+    }
+
+    static func checksum(_ data:Data)->UInt32 {
+        var crc = UInt32.max
+        for byte in data { crc = (crc >> 8) ^ Self.table[Int((crc ^ UInt32(byte)) & 255)] }
+        return ~crc
     }
 
     private static let table: [UInt32] = (0..<256).map { value in

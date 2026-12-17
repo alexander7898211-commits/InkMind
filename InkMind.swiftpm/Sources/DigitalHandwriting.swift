@@ -18,12 +18,18 @@ import MLKitCommon
     #if canImport(MLKitDigitalInkRecognition)
     static let supported=true
     private var models=[String:DigitalInkRecognitionModel]()
-    private var engine:DigitalInkRecognizer?
+    private var engine:Any?
     private var language=""
     private var observers=[NSObjectProtocol]()
     private var transfer:Progress?
     private var timeout:Task<Void,Never>?
     private init(){
+        let defaults=UserDefaults.standard
+        if defaults.bool(forKey:"digitalInkInFlight"){
+            defaults.removeObject(forKey:"digitalInkInFlight")
+            defaults.set(false,forKey:"useDigitalInk")
+            defaults.set(true,forKey:"inkInterrupted")
+        }
         for code in ["ru","en"] {
             if let id=try? DigitalInkRecognitionModelIdentifier.from(languageTag:code) {
                 models[code]=DigitalInkRecognitionModel(modelIdentifier:id)
@@ -87,13 +93,12 @@ import MLKitCommon
                            dictionary:PenDictionary) async -> [String] {
         guard let model=models[code],ready.contains(code) else{return []}
         if language != code || engine==nil {
-            let options=DigitalInkRecognizerOptions(model:model)
-            options.maxResultCount=5
-            engine=DigitalInkRecognizer.digitalInkRecognizer(options:options)
+            engine=IMCreateReader(model)
             language=code
         }
         guard let engine else{return []}
         let groups=PenLines.groups(lines.map(\.renderBounds))
+        guard groups.count<=120 else{return []}
         var variants=[[String]]()
         var prefix=context.prefix
         for group in groups {
@@ -101,6 +106,7 @@ import MLKitCommon
             let strokes=group.map{lines[$0]}
             let rect=strokes.reduce(CGRect.null){$0.union($1.renderBounds)}
             guard let start=strokes.first?.path.creationDate,rect.width.isFinite,rect.height.isFinite else{return []}
+            guard rect.width<100000,rect.height<100000,rect.minX.isFinite,rect.minY.isFinite else{return []}
             let pad=max(3,rect.height*0.15)
             var clock=0,ink=[MLKitDigitalInkRecognition.Stroke]()
             for stroke in strokes {
@@ -110,20 +116,21 @@ import MLKitCommon
                     let p=point.location.applying(stroke.transform)
                     let time=(elapsed+point.timeOffset)*1000
                     guard p.x.isFinite,p.y.isFinite,time.isFinite else{continue}
-                    clock=max(clock+1,Int(max(0,min(time,1e12))))
-                    points.append(StrokePoint(x:Float(p.x-rect.minX+pad),y:Float(p.y-rect.minY+pad),t:clock))
+                    let x=p.x-rect.minX+pad,y=p.y-rect.minY+pad
+                    guard x>=0,x<=rect.width+2*pad,y>=0,y<=rect.height+2*pad else{continue}
+                    clock=max(clock+1,Int(max(0,min(time,3_600_000))))
+                    points.append(StrokePoint(x:Float(x),y:Float(y),t:clock))
                 }
                 if !points.isEmpty {ink.append(MLKitDigitalInkRecognition.Stroke(points:points))}
             }
             guard !ink.isEmpty else{return []}
-            let area=WritingArea(width:Float(rect.width+2*pad),height:Float(rect.height+2*pad))
-            let hints=DigitalInkRecognitionContext(preContext:prefix.isEmpty ? nil:prefix,writingArea:area)
             let input=MLKitDigitalInkRecognition.Ink(strokes:ink)
             let raw:[String]=await withCheckedContinuation{continuation in
-                engine.recognize(ink:input,context:hints){ result,_ in
-                    continuation.resume(returning:result?.candidates.map{$0.text} ?? [])
+                IMTranscribe(engine,input,PenContext.sdkPrefix(prefix),Float(rect.width+2*pad),Float(rect.height+2*pad)){words in
+                    continuation.resume(returning:words)
                 }
             }
+            guard !raw.isEmpty else {self.engine=nil;return []}
             let ranked=context.ranked(raw,dictionary:dictionary)
             // Do not return incomplete transcriptions if a line was missed.
             guard let best=ranked.first else{return []}
@@ -133,12 +140,15 @@ import MLKitCommon
         return PenTranscripts.combine(variants)
     }
     func read(_ drawing:PKDrawing,code:String,context:PenContext,dictionary:PenDictionary) async -> [String] {
+        refresh()
         guard !reading,ready.contains(code) else{return []}
         let strokes=drawing.strokes.filter{!$0.path.isEmpty && !$0.renderBounds.isNull}
             .sorted{$0.path.creationDate<$1.path.creationDate}
-        guard !strokes.isEmpty,strokes.count<=3000 else{return []}
+        guard !strokes.isEmpty,strokes.count<=3000,strokes.reduce(0,{$0+$1.path.count})<=120000 else{return []}
         reading=true
-        defer{reading=false}
+        let defaults=UserDefaults.standard
+        defaults.set(true,forKey:"digitalInkInFlight")
+        defer{reading=false;defaults.removeObject(forKey:"digitalInkInFlight")}
         return await recognize(strokes,code:code,context:context,dictionary:dictionary)
     }
     #else
