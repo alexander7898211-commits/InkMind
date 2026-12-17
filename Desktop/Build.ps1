@@ -1,5 +1,5 @@
 param([switch]$Tests,[switch]$Versioned,[switch]$DiscoveryTest)
-$output=if ($Versioned) {'dist/0.5.3/InkMind-Windows'} else {'dist/InkMind-Windows'}
+$output=if ($Versioned) {'dist/0.5.4/InkMind-Windows'} else {'dist/InkMind-Windows'}
 $ErrorActionPreference = 'Stop'
 Set-Location (Split-Path -Parent $PSScriptRoot)
 $deps = @(
@@ -36,6 +36,10 @@ $refs+=@($libs | ForEach-Object { "/r:"+$_.FullName })
 $refs+="/r:System.Numerics.dll"
 
 $libs | ForEach-Object {Copy-Item -LiteralPath $_.FullName -Destination "$output/lib"}
+$fontFiles = @('Regular.otf','Italic.otf','Bold.otf','BoldItalic.otf','OFL.txt') | ForEach-Object {
+    "InkMind.swiftpm/Sources/Resources/OpenDyslexic-$_"
+}
+Copy-Item -LiteralPath $fontFiles -Destination "$output/lib"
 # Use the existing InkMind application artwork as the Windows shell icon.
 Add-Type -AssemblyName System.Drawing
 $png=Join-Path $PWD 'Assets.xcassets/AppIcon.appiconset/InkMind.png'
@@ -50,6 +54,8 @@ if ($LASTEXITCODE -ne 0) { throw "Compile failed" }
 Copy-Item -LiteralPath Desktop/App.config -Destination "$output/InkMind.exe.config"
 Copy-Item -LiteralPath Desktop/ThirdParty.txt, Desktop/Guide.txt -Destination $output
 if ($Tests) {
+    New-Item -ItemType Directory -Force -Path build/desktop/lib | Out-Null
+    Copy-Item -LiteralPath $fontFiles -Destination build/desktop/lib
     $libs | ForEach-Object {Copy-Item -LiteralPath $_.FullName -Destination build/desktop}
     foreach ($case in @('Home','Books','WindowsUI')) {
         $main=if ($case -eq 'Home') {'HomeTest'} elseif ($case -eq 'Books') {'BookTests'} else {'WindowsUI'}

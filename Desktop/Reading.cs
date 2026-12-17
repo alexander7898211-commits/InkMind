@@ -30,6 +30,8 @@ public sealed class Reading:Sheet {
     TextBox number;
     TrackBar rail;
     bool ready,quiet,making;
+    readonly Timer focusHint=new Timer{Interval=1800};
+    Label hint;
     double zoom=1;
     int serial=0;
     readonly StringFormat style=new StringFormat(StringFormat.GenericTypographic){FormatFlags=StringFormatFlags.LineLimit|StringFormatFlags.MeasureTrailingSpaces};
@@ -37,13 +39,15 @@ public sealed class Reading:Sheet {
         book=item;type=Library.Format(item.name);preview=previewFile;current=preview==null?Person.At(item):new Place();
         MinimumSize=new Size(942,602);Width=Math.Min(Width,Screen.PrimaryScreen.WorkingArea.Width-18);Height=Math.Min(Height,Screen.PrimaryScreen.WorkingArea.Height-20);
         LabelAt("Открываю книгу…",50,55,600,52,24,true);
+        focusHint.Tick+=(s,e)=>{focusHint.Stop();if(hint!=null&&!hint.IsDisposed)hint.Visible=false;};
+        Disposed+=(s,e)=>focusHint.Dispose();
         Shown+=OpenBook;
         SizeChanged+=(s,e)=>{if(ready&&!making&&WindowState!=FormWindowState.Minimized)LayoutPage();};
         FormClosing+=(s,e)=>{if(ready)try{Save();}catch(Exception ex){Error(ex);}};
         Disposed+=(s,e)=>{if(layout!=null)layout.Dispose();};
         FormClosed+=(s,e)=>{serial++;if(pdf!=null)pdf.Dispose();if(image!=null)image.Dispose();if(readingFont!=null)readingFont.Dispose();style.Dispose();};
         KeyDown+=(s,e)=>{
-            if(e.KeyCode==Keys.Escape){if(footnote!=null){HideFootnote();return;}if(quiet){quiet=false;LayoutPage();}else Close();return;}
+            if(e.KeyCode==Keys.Escape){if(footnote!=null){HideFootnote();return;}if(quiet)SetQuiet(false);else Close();return;}
             if(e.Control&&e.KeyCode==Keys.F&&text.Length>0){FindText();e.SuppressKeyPress=true;return;}
             if(EditingText || e.Modifiers!=Keys.None)return;
             if(e.KeyCode==Keys.PageDown||e.KeyCode==Keys.Space){Turn(index+1);e.SuppressKeyPress=true;}
@@ -75,10 +79,24 @@ public sealed class Reading:Sheet {
             ready=true;LayoutPage();
         }catch(Exception ex){if(!IsDisposed){Error(ex);Close();}}
     }
+    void SetQuiet(bool active){
+        focusHint.Stop();
+        quiet=active;
+        if(active)focusHint.Start();
+        LayoutPage();
+    }
     void LayoutPage(){
         making=true;SuspendLayout();HideFootnote();ClearPage();Theme();
         try{
-            int h=quiet?12:75;
+            int h=quiet?46:75;
+            if(quiet){
+                var exit=ButtonAt("\uE73F",18,6,40,()=>SetQuiet(false),false,36);
+                exit.Font=FontOf("Segoe MDL2 Assets",17);
+                exit.AccessibleName="Выйти из режима чтения";
+                hint=LabelAt("Режим чтения включён",(W-340)/2,6,340,36,15,false,Muted);
+                hint.TextAlign=ContentAlignment.MiddleCenter;
+                hint.Visible=focusHint.Enabled;
+            }else hint=null;
             page=Place(new PaperPanel{BackColor=Paper},0,h,W,H-h-77);
             page.Paint+=DrawPage;
             page.MouseMove+=(s,e)=>page.Cursor=layout!=null&&layout.Hit(e.Location)!=null?Cursors.Hand:Cursors.Default;
@@ -89,7 +107,7 @@ public sealed class Reading:Sheet {
                 if(footnote!=null){HideFootnote();return;}
                 if(e.X<page.Width*0.25)Turn(index-1);
                 else if(e.X>page.Width*0.75)Turn(index+1);
-                else {quiet=!quiet;LayoutPage();}
+                else SetQuiet(!quiet);
             };
             if(!quiet){
                 ButtonAt(preview==null?"‹  Полка":"‹  Назад",19,16,94,Close);
@@ -104,7 +122,7 @@ public sealed class Reading:Sheet {
                 ButtonAt("+",x+272,16,42,()=>ScaleBy(1));
                 ButtonAt("Aa",x+323,16,57,()=>{using(var dialog=new Prefs(lib))if(dialog.ShowDialog(this)==DialogResult.OK)LayoutPage();});
                 ButtonAt(type=="pdf"?"EPUB":"•••",x+389,16,52,More);
-                ButtonAt("Скрыть",x+450,16,85,()=>{quiet=true;LayoutPage();});
+                ButtonAt("Скрыть",x+450,16,85,()=>SetQuiet(true));
             }
             ButtonAt("‹",22,H-57,53,()=>Turn(index-1));
             if(flow.Blocks.Any(b=>b.Level>0))ButtonAt("Главы",W-324,H-57,95,Contents);
@@ -212,7 +230,8 @@ public sealed class Reading:Sheet {
         HideFootnote();
         int width=area.Width;
         var font=FontOf(Person.Face,Math.Max(17,Math.Min(24,Person.Size-2)));
-        int lines=TextRenderer.MeasureText(value,font,new Size(width-66,Int32.MaxValue),TextFormatFlags.WordBreak|TextFormatFlags.NoPrefix).Height+9;
+        int lines;
+        using(var g=page.CreateGraphics())lines=(int)Math.Ceiling(g.MeasureString(value,font,width-66).Height)+9;
         int height=Math.Min(Math.Min(245,page.Height/2),Math.Max(97,lines+65));
         footnote=new Panel{BackColor=Side,Bounds=new Rectangle(area.Left,page.Height-height-5,width,height)};
         page.Controls.Add(footnote);
@@ -221,7 +240,7 @@ public sealed class Reading:Sheet {
         var close=ButtonAt("Закрыть",width-106,7,93,HideFootnote,false,34);
         close.Parent=footnote;
         var scroll=new Panel{AutoScroll=true,BackColor=Side,Bounds=new Rectangle(19,49,width-34,height-57)};
-        var content=new Label{Text=value,Font=font,UseMnemonic=false,BackColor=Side,ForeColor=Ink,
+        var content=new Label{Text=value,Font=font,UseCompatibleTextRendering=true,UseMnemonic=false,BackColor=Side,ForeColor=Ink,
             Bounds=new Rectangle(0,0,width-62,lines)};
         scroll.Controls.Add(content);footnote.Controls.Add(scroll);
         footnote.Paint+=(s,e)=>Line(e.Graphics,Accent,0,0,width-1,0);

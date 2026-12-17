@@ -137,6 +137,15 @@ class WindowsUI {
                 var convertedText=Field<string>(reader,"text");
                 var italics=Field<FlowBook>(reader,"flow").Blocks.Where(b=>b.Italics!=null).SelectMany(b=>b.Italics).Select(r=>convertedText.Substring(r.First,r.Length)).ToArray();
                 if(!italics.Contains("запад")||!italics.Contains("астролябия"))throw new Exception("Saved italic ranges incorrect "+string.Join(" | ",italics));
+                reader.Controls.OfType<Button>().Single(b=>b.Text=="Скрыть").PerformClick();
+                var notice=Field<Label>(reader,"hint");
+                if(!Field<bool>(reader,"quiet")||notice==null||!notice.Visible)throw new Exception("Reading mode notice is missing");
+                Shot(reader,"reading-mode");
+                for(int n=0;n<115&&notice.Visible;n++){Application.DoEvents();Thread.Sleep(20);}
+                if(notice.Visible)throw new Exception("Reading mode notice did not disappear");
+                reader.Controls.OfType<Button>().Single(b=>b.AccessibleName=="Выйти из режима чтения").PerformClick();
+                if(Field<bool>(reader,"quiet"))throw new Exception("Cannot exit reading mode");
+                Application.DoEvents();
                 var back=reader.Controls.OfType<Button>().First(b=>b.Text=="‹");
                 CheckArrow(reader,back,Keys.Left,0);
                 CheckArrow(reader,back,Keys.Right,1);
@@ -176,8 +185,17 @@ class WindowsUI {
             using(var prefs=new Prefs(lib)){
                 LoadOffscreen(prefs);
                 var picker=Field<ComboBox>(prefs,"picker");
-                if(picker.Items.Count!=6)throw new Exception("Missing book presets");
-                for(int n=1;n<6;n++){picker.SelectedIndex=n;Application.DoEvents();}
+                if(picker.Items.Count!=7)throw new Exception("Missing book presets");
+                for(int n=1;n<picker.Items.Count;n++){picker.SelectedIndex=n;Application.DoEvents();}
+                if(Field<ComboBox>(prefs,"font").Text!="OpenDyslexic")throw new Exception("OpenDyslexic missing");
+                foreach(bool bold in new[]{false,true}){
+                    using(var f=Sheet.FontOf("OpenDyslexic",21,bold))
+                    using(var italic=new Font(f,f.Style|FontStyle.Italic)){
+                        if(f.Name!="OpenDyslexic"||italic.Name!=f.Name||!italic.Italic||italic.Bold!=bold)
+                            throw new Exception("Private font fallback: "+f.Name+" / "+italic.Name);
+                    }
+                }
+                Shot(prefs,"opendyslexic");
                 picker.SelectedIndex=3;
                 Field<NumericUpDown>(prefs,"gap").Value=5;
                 Field<TextBox>(prefs,"name").Text="Пример";
@@ -195,7 +213,21 @@ class WindowsUI {
                 if(pages.Count<2||pages.SelectMany(list=>list).Sum(row=>row.Count)!=Field<string>(reader,"text").Length)throw new Exception("Spacing dropped text");
                 Shot(reader,"styled-text");
             }
-            Console.WriteLine("OK 5 typography presets, per-reader save, adjustable leading, PDF italic text, manual italics and EPUB roundtrip.");
+            var person=lib.Settings.People[lib.Settings.Who];
+            person.Face="OpenDyslexic";person.Size=21;person.Gap=4;person.Margin=10;
+            using(var reader=new Reading(lib,converted)){
+                LoadOffscreen(reader);
+                for(int i=0;i<200&&!Field<bool>(reader,"ready");i++){Application.DoEvents();Thread.Sleep(10);}
+                Invoke(reader,"Turn",0);
+                if(Field<Font>(reader,"readingFont").Name!="OpenDyslexic")throw new Exception("Reader font fallback");
+                Shot(reader,"opendyslexic-book");
+                var flow=Field<FlowLayout>(reader,"layout");
+                if(flow.Targets.Count==0)throw new Exception("OpenDyslexic lost the note target");
+                Invoke(reader,"ShowFootnote","Астролябия — старинный угломерный прибор.");
+                Shot(reader,"opendyslexic-note");
+            }
+            Console.WriteLine("OK 6 typography presets, OpenDyslexic styles, per-reader save, adjustable leading, PDF italic text, manual italics and EPUB roundtrip.");
+            Console.WriteLine("OK reading mode toast and exit icon.");
             Console.WriteLine("OK keyboard arrows on buttons and slider, input cursor, day and night reference digits.");
             Console.WriteLine("OK click on note, dismissal, theme persistence and converter settings.");
             Console.WriteLine("OK Windows UI, reader switching, turn, bookmark, saved position and independent second reader, PDF preview.");

@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using System.Linq;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.Drawing.Text;
 using System.Windows.Forms;
 using System.Runtime.InteropServices;
 
@@ -16,7 +17,29 @@ public class Sheet:Form {
     protected Color Paper,Side,Ink,Muted,Accent,Rule,White;
     protected int W{get{return ClientSize.Width;}}
     protected int H{get{return ClientSize.Height;}}
-    public static Font FontOf(string name,int size,bool bold=false){return new Font(name,size,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel);}
+    // GDI+ needs the private collection to stay alive for all drawing and measurement.
+    static class OpenDyslexic {
+        static readonly PrivateFontCollection fonts=new PrivateFontCollection();
+        public static readonly FontFamily Family;
+        static OpenDyslexic(){
+            foreach(var style in new[]{"Regular","Bold","Italic","BoldItalic"}){
+                string path=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"lib","OpenDyslexic-"+style+".otf");
+                if(!File.Exists(path))return;
+                try {fonts.AddFontFile(path);}
+                catch(ArgumentException){return;}
+                catch(IOException){return;}
+            }
+            Family=fonts.Families.FirstOrDefault();
+        }
+    }
+    public static Font FontOf(string name,int size,bool bold=false){
+        var style=bold?FontStyle.Bold:FontStyle.Regular;
+        if(name=="OpenDyslexic"){
+            if(OpenDyslexic.Family!=null)return new Font(OpenDyslexic.Family,size,style,GraphicsUnit.Pixel);
+            name="Verdana";
+        }
+        return new Font(name,size,style,GraphicsUnit.Pixel);
+    }
     public static Color C(string code){return ColorTranslator.FromHtml("#"+code);}
     [DllImport("dwmapi.dll")]
     static extern int DwmSetWindowAttribute(IntPtr handle,int attribute,ref int value,int size);
@@ -138,7 +161,8 @@ public sealed class Prefs:Sheet {
             Edition("Классический роман","Georgia",22,14.0/11,11),
             Edition("Современная проза","Cambria",24,16.0/12,12),
             Edition("Научное издание","Times New Roman",20,1.20,13),
-            Edition("Крупная печать","Palatino Linotype",28,1.43,14)
+            Edition("Крупная печать","Palatino Linotype",28,1.43,14),
+            new PagePreset{Name="OpenDyslexic",Face="OpenDyslexic",Size=21,Margin=10,Gap=4}
         };
         custom=(Person.Presets??new System.Collections.Generic.List<PagePreset>()).ToList();
         LabelAt("Читатели и оформление",29,11,454,48,26,true);
@@ -150,7 +174,7 @@ public sealed class Prefs:Sheet {
         LabelAt("Бумага",31,216,118,28);
         theme=SelectAt(new[]{"Молочная","Сепия","Тёмная"},Person.Theme,164,217,220);
         LabelAt("Шрифт",31,259,118,28);
-        var fonts=new[]{"Georgia","Palatino Linotype","Cambria","Times New Roman","Segoe UI","Verdana"};
+        var fonts=new[]{"Georgia","Palatino Linotype","Cambria","Times New Roman","Segoe UI","Verdana","OpenDyslexic"};
         font=SelectAt(fonts,Math.Max(0,Array.IndexOf(fonts,Person.Face)),164,260,220);
         LabelAt("Размер",31,301,126,28);
         size=Step(Person.Size,15,40,164,302);

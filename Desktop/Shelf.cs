@@ -155,17 +155,17 @@ public sealed class Shelf:Sheet {
     void DrawWordmark(Graphics g){
         using(var pen=FontOf("Segoe Script",28))
         using(var mono=FontOf("Consolas",24,true))
-        using(var seal=new SolidBrush(Accent))
-        using(var text=new SolidBrush(Ink))
+        using(var text=new SolidBrush(Color.Black))
         using(var format=new StringFormat(StringFormat.GenericTypographic)){
-            const float x=69,baseline=61;
-            float width=g.MeasureString("Ink",pen,200,format).Width;
-            g.DrawString("Ink",pen,seal,x,baseline-Ascent(pen),format);
-            g.DrawString("Mind",mono,text,x+width-2,baseline-Ascent(mono),format);
+            const float x=73,baseline=61;
+            float width=g.MeasureString("ink",pen,200,format).Width;
+            if(Person.Theme==2)Box(g,C("F0EDE4"),67,32,(int)Math.Ceiling(width+g.MeasureString("Mind",mono,200,format).Width)+12,38);
+            g.DrawString("ink",pen,text,x,baseline-Ascent(pen),format);
+            g.DrawString("Mind",mono,text,x+width,baseline-Ascent(mono),format);
         }
     }
     protected override void OnPaintBackground(PaintEventArgs e){
-        var g=e.Graphics;g.Clear(Paper);Box(g,Side,0,0,211,H);Line(g,Rule,211,0,211,H);
+        var g=e.Graphics;g.Clear(Paper);Box(g,Side,0,0,211,H);Line(g,Person.Theme==2?C("A8A18F"):C("645C4F"),211,0,211,H);
         if(emblem!=null)g.DrawImage(emblem,21,31,40,40);
         DrawWordmark(g);
         Line(g,Rule,22,142,188,142);Line(g,Rule,242,87,W-29,87);
