@@ -4,19 +4,33 @@ import PencilKit
 struct PadLibrary:View {
     @AppStorage("paper") private var paper=Paper.paper
     @State private var search=""
+    @SceneStorage("padLibrarySketches") private var sketches=false
     var body:some View {
-        NavigationStack {
-            ScrollView {
-                PadCatalog(search:search,templates:true).padding(26)
-            }.background(PaperStock(paper:paper).ignoresSafeArea()).navigationTitle("Блокнот")
-                .searchable(text:$search,prompt:"Название, группа, метка или текст")
-        }.printed(on:paper)
+        VStack(spacing:0) {
+            Picker("Блокнот",selection:$sketches) {
+                Label("Блокноты",systemImage:"book.closed").tag(false)
+                Label("Скетчи",systemImage:"paintbrush.pointed").tag(true)
+            }.pickerStyle(.segmented).frame(maxWidth:390).padding(.vertical,12).padding(.horizontal)
+                .frame(maxWidth:.infinity).printed(on:paper)
+            if sketches { SketchGallery() }
+            else {
+                NavigationStack {
+                    ScrollView { PadCatalog(search:$search).padding(26) }
+                        .background(PaperStock(paper:paper).ignoresSafeArea())
+                        .navigationTitle("Блокнот").navigationBarTitleDisplayMode(.inline)
+                        .searchable(text:$search,prompt:"Название, группа, метка или текст")
+                }.printed(on:paper)
+            }
+        }
     }
 }
 
 struct PadCatalog:View {
-    let search:String
-    let templates:Bool
+    @Binding var search:String
+    var records=false
+    @State private var draft: PadFile?
+    @State private var newest: UUID?
+    private static let newCover=PadFile(title:"Новый\nблокнот",coverFinish:0,coverSeal:"plus.circle",elastic:false)
     @ObservedObject private var store=PadStore.shared
     @AppStorage("padOrder") private var order=PadOrder.recent
     @State private var open:PadFile?
@@ -34,41 +48,56 @@ struct PadCatalog:View {
                 || pad.bodyText.localizedCaseInsensitiveContains(search)
         })
     }
-    private func create(_ style:LeafStyle,quick:Bool=false,landscape:Bool=false){
-        let name=quick ? "Заметка · \(Date().formatted(date:.numeric,time:.shortened))" : (style == .plain ? "Новый блокнот":style.rawValue)
-        var pad=PadFile(title:name,pages:[PadPage(style:style,landscape:landscape)])
+    private func begin() {
+        let titles = Set(store.pads.map(\.title))
+        var n=1
+        while titles.contains("Блокнот \(n)") { n+=1 }
+        var pad=PadFile(title:"Блокнот \(n)")
+        pad.favorite=starred;pad.group=group;pad.priority=max(0,grade)
+        draft=pad
+    }
+    private func quickNote() {
+        var pad=PadFile(title:"Заметка · \(Date().formatted(date:.numeric,time:.shortened))")
         pad.favorite=starred;pad.group=group;pad.priority=max(0,grade)
         open=pad
     }
     var body:some View {
         let list=matches
+        let fresh=list.first{$0.id==newest}
         VStack(alignment:.leading,spacing:18) {
             HStack(spacing:16) {
-                Text(templates ? "Мои блокноты":"Записи").font(.system(.title2,design:.serif))
+                Text(records ? "Записи":"Мои блокноты").font(.system(.title2,design:.serif))
                 Text("\(list.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 Spacer()
-                Button{create(.plain,quick:true)}label:{Label("Быстрая запись",systemImage:"square.and.pencil")}
-                Menu {
-                    Menu("Альбомный блокнот") {
-                        ForEach(LeafStyle.allCases,id:\.self){ style in Button(style.rawValue){create(style,landscape:true)} }
-                    }
-                    ForEach(LeafStyle.allCases,id:\.self){ style in Button(style.rawValue){create(style)} }
-                } label:{Label("Новый блокнот",systemImage:"plus")}
+                Button{quickNote()}label:{Label("Быстрая запись",systemImage:"square.and.pencil")}
             }
-            if templates { gallery }
             Hairline()
             filters
             if let issue=store.issue {Text(issue).foregroundStyle(.secondary)}
             LazyVGrid(columns:[GridItem(.adaptive(minimum:154,maximum:220),spacing:26,alignment:.top)],spacing:24) {
-                ForEach(list) { card($0) }
+                if !records {
+                    Button(action:begin) {
+                        PadCover(pad:Self.newCover).padding(.bottom,9).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityLabel("Новый блокнот")
+                        .accessibilityHint("Выбрать бумагу, ориентацию и обложку")
+                }
+                if let fresh {card(fresh)}
+                ForEach(list.filter{$0.id != newest}) { card($0) }
             }
-            if list.isEmpty {
-                Text(store.pads.isEmpty ? "Создайте первый блокнот или быструю запись." : "Ничего не найдено. Проверьте текст поиска и фильтры.").foregroundStyle(.secondary)
+            if list.isEmpty && (records || !store.pads.isEmpty) {
+                Text(store.pads.isEmpty ? (records ? "Создайте блокнот в разделе «Блокнот» или сделайте быструю запись." : "Создайте первый блокнот или быструю запись.") : "Ничего не найдено. Проверьте текст поиска и фильтры.").foregroundStyle(.secondary)
             }
         }
         .onChange(of:groups){_,names in if let group,!group.isEmpty,!names.contains(group){self.group=nil}}
         .fullScreenCover(item:$open){pad in
-            PadEditor(pad:pad,initial:search.isEmpty ? 0 : (pad.pages.firstIndex{($0.text+" "+$0.recognition).localizedCaseInsensitiveContains(search)} ?? 0))
+            PadEditor(pad:pad,initial:search.isEmpty ? 0 : (pad.pages.firstIndex{$0.searchableText.localizedCaseInsensitiveContains(search)} ?? 0))
+        }
+        .onChange(of:order){_,_ in newest=nil}
+        .sheet(item:$draft) { value in
+            PadDetails(pad:value,created:{ saved in
+                search="";starred=false;grade = -1;group=nil
+                newest=saved.id
+            })
         }
         .sheet(item:$editing){pad in PadDetails(pad:pad)}
         .alert("Удалить блокнот вместе со всеми листами?",isPresented:Binding(get:{deletion != nil},set:{if !$0 {deletion=nil}})){
@@ -77,19 +106,6 @@ struct PadCatalog:View {
         }
     }
 
-    private var gallery:some View {
-        ScrollView(.horizontal,showsIndicators:false){
-            HStack(spacing:16) {
-                ForEach(LeafStyle.allCases,id:\.self){ style in
-                    Button {create(style)} label:{
-                        VStack {Image(uiImage:PagePrint.paper(style)).resizable().frame(width:90,height:122)
-                            .overlay(Rectangle().stroke(.secondary.opacity(0.35))).shadow(color:.black.opacity(0.1),radius:3,y:3)
-                            Text(style.rawValue).font(.footnote)}
-                    }
-                }
-            }.padding(6)
-        }
-    }
     private var filters:some View {
         ScrollView(.horizontal,showsIndicators:false){
             HStack(spacing:19){
@@ -169,6 +185,7 @@ private struct PadMetadata:View {
 
 private struct PadDetails:View {
     @State var pad:PadFile
+    var created: ((PadFile) -> Void)? = nil
     @Environment(\.dismiss) private var dismiss
     @ObservedObject private var store=PadStore.shared
     @AppStorage("paper") private var paper=Paper.paper
@@ -176,13 +193,49 @@ private struct PadDetails:View {
         NavigationStack {
             Form{
                 PadMetadata(pad:$pad)
+                if created != nil {
+                    Section("Листы") {
+                        HStack(spacing:18) {
+                            Image(uiImage:PagePrint.paper(pad.pages[0].style,bounds:pad.pages[0].sheetBounds))
+                                .resizable().scaledToFit().frame(width:100,height:110)
+                                .shadow(color:.black.opacity(0.14),radius:3,y:2)
+                            VStack(spacing:12) {
+                                Picker("Бумага",selection:$pad.pages[0].style) {
+                                    ForEach(LeafStyle.allCases,id:\.self){ style in Text(style.rawValue).tag(style) }
+                                }
+                                Picker("Ориентация",selection:Binding(get:{pad.pages[0].landscape ?? false},set:{pad.pages[0].landscape=$0})) {
+                                    Text("Книжная").tag(false)
+                                    Text("Альбомная").tag(true)
+                                }.pickerStyle(.segmented)
+                            }
+                        }
+                    }
+                }
+                if created != nil {
+                    Section("Поля") {
+                        HStack {
+                            Slider(value:Binding(get:{pad.pages[0].layout?.margin ?? 36},set:{ value in
+                                var settings=pad.pages[0].layout ?? PageLayout()
+                                settings.margin=value;pad.pages[0].layout=settings
+                            }),in:18...95,step:1)
+                            Text("\(Int(pad.pages[0].layout?.margin ?? 36)) пт").monospacedDigit()
+                        }
+                        Toggle("Линия на левом поле",isOn:Binding(get:{pad.pages[0].layout?.ruled ?? false},set:{ flag in
+                            var settings=pad.pages[0].layout ?? PageLayout()
+                            settings.ruled=flag;pad.pages[0].layout=settings
+                        }))
+                    }
+                }
                 PadCoverOptions(pad:$pad)
                 if let issue=store.issue {Text(issue)}
-            }.navigationTitle("Оформление блокнота").navigationBarTitleDisplayMode(.inline)
+            }.navigationTitle(created == nil ? "Оформление блокнота":"Новый блокнот").navigationBarTitleDisplayMode(.inline)
                 .toolbar{
                     ToolbarItem(placement:.cancellationAction){Button("Отмена"){dismiss()}}
                     ToolbarItem(placement:.confirmationAction){
-                        Button("Сохранить"){if store.save(pad){dismiss()}}
+                        Button(created == nil ? "Сохранить":"Создать") {
+                            pad.title=pad.title.trimmingCharacters(in:.whitespacesAndNewlines)
+                            if store.save(pad) { created?(pad);dismiss() }
+                        }
                             .disabled(pad.title.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
                     }
                 }
@@ -302,6 +355,7 @@ struct PadEditor: View {
     private func add(_ page:PadPage){
         capture()
         var newPage = page
+        if newPage.layout == nil { newPage.layout=current.layout?.emptyCopy }
         if newPage.landscape == nil { newPage.landscape = current.landscape ?? false }
         pad.pages.insert(newPage,at:index+1);activate(index+1);persist()
     }
@@ -398,7 +452,15 @@ struct PadEditor: View {
             icon("arrow.uturn.backward","Отменить"){doc.undo()}.disabled(!doc.canUndo)
             icon("arrow.uturn.forward","Вернуть"){doc.redo()}.disabled(!doc.canRedo)
             icon("square.3.layers.3d","Слои"){pop="layers"}.popover(isPresented:shown("layers")){layers}
-            icon("textformat","Печатный текст"){mode="text"}
+            icon("textformat","Текст и вставки"){compose()}
+            Menu {
+                Button {compose()} label:{Label("Текст и поля листа",systemImage:"textformat")}
+                ForEach(PageElementKind.allCases,id:\.self) { kind in
+                    Button {compose(kind)} label:{Label(kind.rawValue,systemImage:kind.symbol)}
+                        .disabled((current.layout?.elements.count ?? 0)>=100)
+                }
+            } label:{ InkGlyph("plus.square").frame(width:36,height:39) }
+            .accessibilityLabel("Вставить таблицу, список или поле")
             Menu {
                 Button("Написать и вставить"){handwritten("write")}
                 Button("Текст с этого листа"){handwritten("typeInk")}
@@ -412,7 +474,7 @@ struct PadEditor: View {
             Menu {
                 Button("Распознать написанное на листе"){handwritten("typeInk")}
                 if InferenceMode.enabled {
-                    Button("ИИ · лист"){analyze([current.text,current.recognition].joined(separator:"\n"))}
+                    Button("ИИ · лист"){analyze(current.searchableText)}
                     Button("ИИ · весь блокнот"){analyze(pad.bodyText)}
                 }
                 Button("На стену"){capture();if WallStore.shared.put(WallObject(caption:pad.title,kind:"Лист"),image:PagePrint.image(current)){status="В кабинете"}}
@@ -492,7 +554,23 @@ struct PadEditor: View {
             }
         }.clipped().background(Color.white.shadow(color:.black.opacity(0.09),radius:5,y:2))
     }
-    private var backgroundPage:PadPage {var p=current;p.layers=[];return p}
+    @State private var frozen:PadPage?
+    private var backgroundPage:PadPage {
+        if let frozen,mode=="text" {return frozen}
+        var p=current;p.layers=[];return p
+    }
+    private func compose(_ kind:PageElementKind?=nil) {
+        capture()
+        frozen=backgroundPage
+        if let kind {
+            var layout=current.layout ?? PageLayout()
+            layout.elements.append(PageElement(kind))
+            pad.pages[index].layout=layout
+            pad.pages[index].showText=true
+            later()
+        }
+        mode="text"
+    }
     private var pagesMenu:some View {
         List {
             ForEach(pad.pages.indices,id:\.self){i in
@@ -552,18 +630,17 @@ struct PadEditor: View {
                 persist()
             }
         } else if mode=="send" {TeamSend(text:pad.bodyText)}
-        else {
+        else if mode=="text" {
+            PageComposer(page:$pad.pages[index],layout:Binding(
+                get:{current.layout ?? PageLayout()},
+                set:{pad.pages[index].layout=$0;pad.pages[index].showText=true;later()}
+            ),finish:{if persist(){mode=""}})
+            .onChange(of:current.text){_,_ in pad.pages[index].showText=true;later()}
+            .onDisappear{frozen=nil;persist()}
+        } else {
             NavigationStack {
                 Form {
-                    if mode=="text" {
-                        TextEditor(text:$pad.pages[index].text).frame(minHeight:310)
-                        if !current.recognition.isEmpty {
-                            Section("Поисковый текст рукописи"){
-                                TextEditor(text:$pad.pages[index].recognition).frame(minHeight:100)
-                                Button("Вставить в печатный текст"){append(current.recognition);pad.pages[index].recognition=""}
-                            }
-                        }
-                    } else if mode=="info" {
+                    if mode=="info" {
                         PadMetadata(pad:$pad)
                         PadCoverOptions(pad:$pad)
                     } else {
@@ -576,7 +653,7 @@ struct PadEditor: View {
                             persist();mode=""
                         }
                     }
-                }.navigationTitle(mode=="text" ? "Текст листа":"Блокнот")
+                }.navigationTitle("Блокнот")
                     .toolbar{Button("Готово"){if persist(){mode=""}}}
             }.onDisappear{persist()}
         }
@@ -591,7 +668,7 @@ private struct PadBackground:View,Equatable {
     let page:PadPage
     static func ==(a:Self,b:Self)->Bool {
         let x=a.page,y=b.page
-        return x.landscape==y.landscape && x.style==y.style && x.text==y.text && x.picture==y.picture && x.showText==y.showText && x.showPicture==y.showPicture
+        return x.layout==y.layout && x.landscape==y.landscape && x.style==y.style && x.text==y.text && x.picture==y.picture && x.showText==y.showText && x.showPicture==y.showPicture
     }
     var body:some View {Image(uiImage:PagePrint.image(page)).resizable()}
 }

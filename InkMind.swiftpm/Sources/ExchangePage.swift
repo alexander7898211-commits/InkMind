@@ -19,8 +19,7 @@ struct ExchangePage:View {
     @State private var folder=UserDefaults.standard.data(forKey:"pad.folder")
     private func pick(_ type:String){operation=type;show=true}
     var body:some View {
-        NavigationStack {
-            Form {
+        Form {
                 if !status.isEmpty {Section {Text(status).textSelection(.enabled)}}
                 Section("Семейная полка"){
                     Button{family=true}label:{Label("Общая библиотека на ПК",systemImage:"person.2")}
@@ -86,10 +85,10 @@ struct ExchangePage:View {
                             pad.id=UUID();pad.source=nil;pad.anchor=nil;pad.section=nil
                             status=PadStore.shared.save(pad) ? "Блокнот добавлен отдельной копией.":"Не удалось сохранить блокнот."
                         }
-                        else {Task{await library.add(list);status=library.error ?? "Импорт завершён. Откройте «Книги»."}}
+                        else {Task{await library.add(list);status=library.error ?? "Импорт завершён. Откройте «Библиотеку»."}}
                     }catch{status=error.localizedDescription}
                 }
-        }.printed(on:paper)
+        .scrollContentBackground(.hidden).background(PaperStock(paper:paper).ignoresSafeArea())
     }
     private func sync(_ parent:URL,remember:Bool){
         busy=true

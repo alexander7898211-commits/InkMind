@@ -63,7 +63,10 @@ enum PagePrint {
                 let size=CGSize(width:image.size.width*ratio,height:image.size.height*ratio)
                 image.draw(in:CGRect(x:box.midX-size.width/2,y:36+(imageHeight-size.height)/2,width:size.width,height:size.height))
             }
-            if !onlyContent && page.showText {
+            if !onlyContent && page.showText, let layout=page.layout {
+                let below:CGFloat=page.showPicture && page.picture != nil ? imageHeight + 50:0
+                typeset(page,layout,below:below,in:g.cgContext)
+            } else if !onlyContent && page.showText {
                 let y:CGFloat = page.showPicture && page.picture != nil ? imageHeight + 50:36
                 let region=CGRect(x:36,y:y,width:box.width - 72,height:box.height - 36 - y)
                 var font=UIFont.systemFont(ofSize:21)

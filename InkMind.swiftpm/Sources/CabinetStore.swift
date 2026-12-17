@@ -103,7 +103,7 @@ extension WallObject {
             for url in urls where url.pathExtension == "json" {
                 guard let pad = try? StudioDisk.load(PadFile.self,from:url),
                       pad.id.uuidString == url.deletingPathExtension().lastPathComponent,
-                      !pad.pages.isEmpty, pad.pages.allSatisfy({ !$0.layers.isEmpty }) else {
+                      !pad.pages.isEmpty, pad.pages.allSatisfy({ !$0.layers.isEmpty && ($0.layout?.valid ?? true) }) else {
                     issue = "Один из блокнотов повреждён. Файл сохранён отдельно."; continue
                 }
                 list.append(pad)

@@ -7,6 +7,7 @@ private struct CastButton:UIViewRepresentable {
     func updateUIView(_ view:RPSystemBroadcastPickerView,context:Context){}
 }
 struct PreferencesPage:View {
+    @ObservedObject var library:Library
     @AppStorage("paper") private var paper=Paper.paper
     @AppStorage("lockInk") private var protect=false
     @AppStorage("lockTime") private var timeout=5
@@ -18,6 +19,11 @@ struct PreferencesPage:View {
         NavigationStack {
             Form {
                 DisplayControls()
+                Section {
+                    NavigationLink { ExchangePage(library:library) } label: {
+                        Label("Обмен",systemImage:"arrow.triangle.2.circlepath")
+                    }
+                } footer: { Text("Семейная полка, синхронизация по Wi-Fi, импорт и резервные копии.") }
                 Section("Текст и свет"){
                     ReadingAppearance().padding(.vertical,8)
                         .listRowBackground(paper.color)

@@ -121,7 +121,7 @@ struct Shelf: View {
                     }
                     folderBar
                     if records {
-                        PadCatalog(search:query,templates:false)
+                        PadCatalog(search:$query,records:true)
                     } else { bookShelf }
                 }
                 .frame(maxWidth: 1050, alignment: .leading)

@@ -1,7 +1,14 @@
 import SwiftUI
 
 enum InkMode {
-    static var active:Bool { UserDefaults.standard.bool(forKey:"eInk") }
+    @Observable private final class Display {
+        var enabled = UserDefaults.standard.bool(forKey: "eInk") {
+            didSet { UserDefaults.standard.set(enabled, forKey: "eInk") }
+        }
+    }
+    private static let display = Display()
+    static var active: Bool { display.enabled }
+    @MainActor static func change() { display.enabled.toggle() }
     static let toggle = Notification.Name("InkMind.changeDisplay")
 }
 
@@ -24,47 +31,58 @@ struct InkScreen:ViewModifier {
     }
 }
 
-// Precomputed paths let the outgoing and incoming prints share the same tiny
-// grains. Only their coverage changes, with a solid frame at the mode switch.
+// Keep the previous frame until its pixels reveal the new mode. The mask only
+// subtracts opacity, so there is no intermediate wash of white or black.
+struct ModeAnchor: UIViewRepresentable {
+    let view: UIView
+    func makeUIView(context: Context) -> UIView { view }
+    func updateUIView(_ uiView: UIView, context: Context) {}
+
+    @MainActor static func capture(_ view: UIView) -> UIImage? {
+        guard let window = view.window, !window.bounds.isEmpty else { return nil }
+        let bounds = window.bounds
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = min(window.screen.scale, 1900 / max(bounds.width, bounds.height))
+        format.opaque = true
+        var valid = false
+        let result = UIGraphicsImageRenderer(bounds: bounds, format: format).image { _ in
+            valid = window.drawHierarchy(in: bounds, afterScreenUpdates: false)
+        }
+        return valid ? result : nil
+    }
+}
+
 struct PixelCurtain: View {
+    let image: UIImage
     let start: Date
-    var reverse = false
+    // A stationary, deterministic dither. Neighbouring groups overlap in time.
     private static let tiles: [Path] = {
         var seed: UInt64 = 4267
-        func noise() -> Double {
-            seed = seed &* 6364136223846793005 &+ 1
-            return Double(seed >> 40) / 16777216
-        }
-        var paths = Array(repeating: Path(), count: 48)
-        for y in 0..<192 {
-            for x in 0..<160 {
-                let u = (Double(x) - 6) / 160
-                let v = (Double(y) - 22) / 192
-                let radius = hypot(u, v)
-                let contour = 0.035 * sin(13*u + 7*v) + 0.023 * cos(15*v - 8*u)
-                let time = 0.5 * radius + contour + 0.19 * noise() + 0.13 * noise()
-                let n = min(47, max(0, Int(time * 48)))
-                paths[n].addRect(CGRect(x: CGFloat(x), y: CGFloat(y), width: 1.08, height: 1.08))
+        var paths = Array(repeating: Path(), count: 32)
+        for y in 0..<208 {
+            for x in 0..<208 {
+                seed = seed &* 6364136223846793005 &+ 1
+                paths[Int(seed >> 59)].addRect(CGRect(x:x, y:y, width:1, height:1))
             }
         }
         return paths
     }()
     var body: some View {
         TimelineView(.animation(minimumInterval: 1.0 / 30)) { tick in
-            let time = max(0,tick.date.timeIntervalSince(start))
-            let closing = time < 0.43
-            let progress = min(1.0, max(0.0, closing ? time / 0.36 : (time - 0.43) / 0.43))
-            let edge = Int(48 * progress)
-            Canvas { graphics, size in
-                graphics.scaleBy(x: size.width / 160, y: size.height / 192)
-                for i in Self.tiles.indices {
-                    let distance = closing ? edge - i - 1 : i - edge
-                    if distance < 0 { continue }
-                    let front = min(1.0, Double(distance) / 7.0)
-                    let fade = min(1.0, min(progress,1-progress) * 9)
-                    let imprint = (1 - front) * fade * (closing ? 0.64 : 0.40)
-                    let shade = (reverse ? 0.92 : 0.96) - imprint - (i % 3 == 0 ? 0.018 : 0)
-                    graphics.fill(Self.tiles[i], with: .color(Color(white:shade)))
+            let time = max(0, tick.date.timeIntervalSince(start) - 0.075)
+            let progress = min(1.0, time / 0.83)
+            Image(uiImage: image).resizable().mask {
+                Canvas { context, size in
+                    let step = max(size.width, size.height) / 208
+                    guard step > 0 else { return }
+                    context.scaleBy(x: step, y: step)
+                    for i in Self.tiles.indices {
+                        let t = min(1.0, max(0.0, (progress - 0.51 * Double(i) / 31.0) / 0.49))
+                        if t >= 1 { continue }
+                        let opacity = 1 - t*t*(3 - 2*t)
+                        context.fill(Self.tiles[i], with: .color(.black.opacity(opacity)),
+                                     style: FillStyle(antialiased: false))
+                    }
                 }
             }
         }.ignoresSafeArea().allowsHitTesting(false).accessibilityHidden(true)

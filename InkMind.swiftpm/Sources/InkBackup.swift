@@ -91,7 +91,7 @@ enum PadSync {
         return Data(SHA256.hash(data:try encoder.encode(pad))).base64EncodedString()
     }
     static func valid(_ pad:PadFile)->Bool {
-        !pad.pages.isEmpty && pad.pages.count<=3000 && pad.pages.allSatisfy{!$0.layers.isEmpty && $0.layers.count<200} &&
+        !pad.pages.isEmpty && pad.pages.count<=3000 && pad.pages.allSatisfy{!$0.layers.isEmpty && $0.layers.count<200 && ($0.layout?.valid ?? true)} &&
         (1...12).contains(pad.thickness) && (0.1...1).contains(pad.opacity)
     }
     enum Choice {case upload,download,conflict,same}

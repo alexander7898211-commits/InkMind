@@ -283,6 +283,49 @@ struct CoreTests {
         print("Family shelf privacy and matching passed")
     }
 
+    static func testPageToolsAndLinks() throws {
+        var table=PageElement(.table)
+        table.cells[1]=["Ключ","Клетка","Значение"]
+        table.addColumn()
+        precondition(table.width==4 && table.cells[1][2]=="Значение")
+        table.removeColumn(1)
+        precondition(table.valid && table.cells[1][1]=="Значение")
+        var tasks=PageElement(.tasks)
+        tasks.cells=[["Купить"],["Найти"],["Прочитать"]]
+        tasks.done=[0,2]
+        tasks.removeRow(0)
+        precondition(tasks.done==[1] && tasks.text.contains("☑  Прочитать"))
+        var field=PageElement(.field)
+        field.cells=[["Тема","История"]]
+        let layout=PageLayout(margin:47,ruled:true,elements:[field,table,tasks])
+        precondition(layout.valid && layout.emptyCopy.elements.isEmpty && layout.emptyCopy.margin==47)
+        let pad=PadFile(title:"Тетрадь",pages:[PadPage(),PadPage(landscape:true,layout:layout)])
+        let copy=try JSONDecoder().decode(PadFile.self,from:JSONEncoder().encode(pad))
+        precondition(copy.pages[0].layout==nil && copy.pages[1].layout==layout && PadSync.valid(copy))
+        precondition(copy.bodyText.contains("Значение") && copy.bodyText.contains("Тема — История"))
+        table.cells.append([])
+        precondition(!table.valid)
+        let first=UUID(),second=UUID(),third=UUID()
+        let input=[(first,TopicMatch.keys("Выбор и свободная воля")),
+                   (first,TopicMatch.keys("Независимость и свобода")),
+                   (second,TopicMatch.keys("Выбрать свою судьбу"))]
+        var scope=IdeaScope(books:[first])
+        precondition(scope.includes(first,.note) && !scope.includes(first,.reply) && !scope.includes(second,.excerpt))
+        let within=IdeaPair.suggestions(Array(input.prefix(2)),scope:scope)
+        precondition(within.count==1 && within[0].caption.contains("Свобода"))
+        scope.books.insert(second)
+        precondition(!scope.includes(third,.note))
+        let across=IdeaPair.suggestions(input,scope:scope)
+        precondition(across.count==1 && across[0].a==0 && across[0].b==2)
+        scope.crossOnly=false
+        precondition(IdeaPair.suggestions(input,scope:scope).count==2)
+        let entry=DefinitionText(word:"Умный",meaning:"Умный — (прил.) способный рассуждать")
+        precondition(entry.label=="прил." && entry.body=="способный рассуждать")
+        let plain=DefinitionText(word:"Маяк",meaning:"Башня у моря",custom:"сущ.")
+        precondition(plain.label=="сущ." && plain.body=="Башня у моря")
+        print("Notebook layout round trip, cell edits, checks, one-book and multi-book matches, dictionary labels passed")
+    }
+
     static func testStudio() throws {
         for (ext,word) in [("docx","Чернила"),("xlsx","Книга"),("pptx","Слайд")] {
             let bytes=try Data(contentsOf:URL(fileURLWithPath:"build/fixtures/Test."+ext))
@@ -425,6 +468,7 @@ struct CoreTests {
         try testStudio()
         try testFamily()
         try testActivity()
+        try testPageToolsAndLinks()
         try testReading()
         benchmark()
         testInk()

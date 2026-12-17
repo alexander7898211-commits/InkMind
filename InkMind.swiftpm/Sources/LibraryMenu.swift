@@ -4,70 +4,90 @@ struct LibraryMenu: View {
     @ObservedObject var library: Library
     @AppStorage("paper") private var paper = Paper.paper
     @Environment(\.scenePhase) private var phase
-    @AppStorage("eInk") private var eink=false
+    private var eink:Bool { InkMode.active }
     @Environment(\.accessibilityReduceMotion) private var reduced
-    @State private var curtain:Date?
-    @State private var returningToColor = false
-    @State private var refresh=false
+    @State private var anchor = UIView()
+    @State private var curtain: UIImage?
+    @State private var started = Date()
     @State private var switching=false
     @State private var selected = 0
     @State private var records = [UUID: ReadingRecord]()
     @AppStorage("shade") private var shade = 0.0
     private let tabs = [("Библиотека","books.vertical"), ("Календарь","calendar"),
                         ("Блокнот","book.closed"), ("Словарь","text.book.closed"),
-                        ("Скетчи","paintbrush.pointed"), ("Связи","link"), ("Кабинет","pin"),
-                        ("Статистика","chart.bar"), ("Обмен","arrow.triangle.2.circlepath"), ("Параметры","slider.horizontal.3")]
+                        ("Связи","link"), ("Кабинет","pin"), ("Статистика","chart.bar"),
+                        ("Параметры","slider.horizontal.3")]
+
+    private func tab(_ i:Int) -> some View {
+        Button {
+            guard !switching, selected != i else {return}
+            if !eink || reduced {selected=i}
+            else {
+                switching=true
+                Task { @MainActor in
+                    try? await Task.sleep(for:.milliseconds(110))
+                    selected=i
+                    switching=false
+                }
+            }
+        } label: {
+            VStack(spacing:6) {
+                InkGlyph(tabs[i].1).font(.system(size:21,weight:.medium))
+                    .symbolVariant(i == selected ? .fill : .none)
+                Text(tabs[i].0).font(.system(size:11,weight:.medium))
+                    .lineLimit(1).minimumScaleFactor(0.73)
+            }.frame(width:74, height:60)
+                .foregroundStyle(i == selected ? paper.color : paper.print)
+                .background(i == selected ? paper.print : .clear,in:RoundedRectangle(cornerRadius:eink ? 0 : 12))
+        }.buttonStyle(.plain)
+            .accessibilityAddTraits(i == selected ? .isSelected : [])
+    }
+
+    private var sidebar: some View {
+        VStack(spacing: 0) {
+            ScrollView(.vertical,showsIndicators:false) {
+                VStack(spacing: 6) {
+                    ForEach(tabs.indices, id:\.self) { i in tab(i) }
+                }.padding(.vertical,12).frame(width:88)
+            }
+            Hairline().frame(width:50)
+            Button { changeMode() } label: {
+                VStack(spacing:5) {
+                    Image(systemName:"circle.lefthalf.filled").font(.system(size:21))
+                    Text("E-ink").font(.system(size:11,weight:.semibold))
+                }.frame(width:74,height:54)
+                    .foregroundStyle(eink ? paper.color : paper.print)
+                    .background(eink ? paper.print : paper.print.opacity(0.06),
+                                in:RoundedRectangle(cornerRadius:eink ? 0:12))
+            }.buttonStyle(.plain)
+                .accessibilityLabel(eink ? "Выключить E-ink":"Включить E-ink")
+                .accessibilityAddTraits(eink ? .isSelected : [])
+                .padding(.top,10).padding(.bottom,10)
+        }.frame(width:88).printed(on:paper,shade:shade)
+    }
+
+    private func changeMode() {
+        guard !switching, phase == .active else { return }
+        let oldFrame = reduced ? nil : ModeAnchor.capture(anchor)
+        var transaction = Transaction(animation:nil)
+        transaction.disablesAnimations = true
+        withTransaction(transaction) {
+            if let oldFrame {
+                curtain = oldFrame
+                started = Date()
+                switching = true
+            }
+            InkMode.change()
+        }
+    }
+
     var body: some View {
         HStack(spacing: 0) {
-            ScrollView(.vertical, showsIndicators:false) {
-                VStack(spacing: 9) {
-                    ForEach(tabs.indices, id:\.self) { i in
-                        if i == 1 {
-                            Button {
-                                NotificationCenter.default.post(name: InkMode.toggle, object: nil)
-                            } label: {
-                                VStack(spacing: 5) {
-                                    Image(systemName: "circle.lefthalf.filled").font(.system(size: 21))
-                                    Text("E-ink").font(.system(size: 11, weight: .semibold))
-                                }.frame(width: 74, height: 54)
-                                    .foregroundStyle(eink ? paper.color : paper.print)
-                                    .background(eink ? paper.print : paper.print.opacity(0.06),
-                                                in: RoundedRectangle(cornerRadius: eink ? 0 : 12))
-                            }.buttonStyle(.plain)
-                                .accessibilityLabel(eink ? "Выключить E-ink" : "Включить E-ink")
-                                .accessibilityAddTraits(eink ? .isSelected : [])
-                            Hairline().frame(width: 38).padding(.vertical, 5)
-                        }
-                        Button {
-                            guard !switching,selected != i else {return}
-                            if !eink {selected=i}
-                            else {
-                                switching=true
-                                Task { @MainActor in
-                                    try? await Task.sleep(for:.milliseconds(110))
-                                    selected=i;refresh = !reduced
-                                    try? await Task.sleep(for:.milliseconds(100))
-                                    refresh=false; switching=false
-                                }
-                            }
-                        } label: {
-                            VStack(spacing:6) {
-                                InkGlyph(tabs[i].1).font(.system(size:21,weight:.medium))
-                                    .symbolVariant(i == selected ? .fill : .none)
-                                Text(tabs[i].0).font(.system(size:11,weight:.medium))
-                                    .lineLimit(1).minimumScaleFactor(0.73)
-                            }.frame(width:74, height:61)
-                                .foregroundStyle(i == selected ? paper.color : paper.print)
-                                .background(i == selected ? paper.print : .clear,in:RoundedRectangle(cornerRadius:eink ? 0 : 12))
-                        }.buttonStyle(.plain)
-                            .accessibilityAddTraits(i == selected ? .isSelected : [])
-                    }
-                }.padding(.vertical,16).frame(width:88)
-            }.frame(width:88).printed(on:paper,shade:shade)
+            sidebar
             Rectangle()
                 .fill(eink ? Color.black : (paper == .night ? Color(red:0.66,green:0.63,blue:0.56)
                                                            : Color(red:0.39,green:0.36,blue:0.31)))
-                .frame(width:1).ignoresSafeArea(edges:.vertical)
+                .frame(width:1).padding(.vertical,12)
                 .allowsHitTesting(false).accessibilityHidden(true).zIndex(1)
             ZStack {
                 // Keep the shelf and its file-open handler alive on every tab.
@@ -77,37 +97,30 @@ struct LibraryMenu: View {
                 case 1: CalendarPage(books:library.books, records:records)
                 case 2: PadLibrary()
                 case 3: DictionaryView(embedded:true)
-                case 4: SketchGallery()
-                case 5: ConnectionsPage(library:library)
-                case 6: Cabinet(library:library)
-                case 7: StatisticsPage(books:library.books, records:records)
-                case 8: ExchangePage(library:library)
-                case 9: PreferencesPage()
+                case 4: ConnectionsPage(library:library)
+                case 5: Cabinet(library:library).id(eink)
+                case 6: StatisticsPage(books:library.books, records:records)
+                case 7: PreferencesPage(library:library)
                 default: EmptyView()
                 }
             }.frame(maxWidth:.infinity,maxHeight:.infinity)
         }
-        .id(eink)
         .background(LockInstaller())
+        .background(ModeAnchor(view:anchor).allowsHitTesting(false))
         .disabled(switching)
+        .onReceive(NotificationCenter.default.publisher(for:InkMode.toggle)) { _ in changeMode() }
         .overlay {
-            if let curtain { PixelCurtain(start:curtain, reverse:returningToColor) }
-            if refresh {Color(white:0.84).opacity(0.35).ignoresSafeArea().allowsHitTesting(false)}
+            if let curtain { PixelCurtain(image:curtain,start:started) }
         }
-        .onReceive(NotificationCenter.default.publisher(for:InkMode.toggle)) { _ in
-            guard !switching else{return}
-            if reduced {eink.toggle();return}
-            switching=true;returningToColor=eink;curtain=Date()
-            Task { @MainActor in
-                try? await Task.sleep(for:.milliseconds(390))
-                eink.toggle()
-                try? await Task.sleep(for:.milliseconds(480))
-                curtain=nil;switching=false
-            }
+        .task(id:started) {
+            guard switching else { return }
+            do { try await Task.sleep(for:.milliseconds(940)) } catch { return }
+            curtain=nil
+            switching=false
         }
         .overlay(alignment:.top) { BadgeToast(paper:paper) }
         .onChange(of:phase,initial:true) { _, state in
-            if state == .active { ReadingActivity.shared.visit() } else { ReadingActivity.shared.flush() }
+            if state == .active { ReadingActivity.shared.visit() } else { curtain=nil;switching=false;ReadingActivity.shared.flush() }
         }
         .onReceive(NotificationCenter.default.publisher(for:.NSCalendarDayChanged)) { _ in
             if phase == .active { ReadingActivity.shared.visit() }
@@ -116,7 +129,7 @@ struct LibraryMenu: View {
         .tint(paper.print).preferredColorScheme(paper.scheme)
         .task { await Vocabulary.shared.importHistory(library.books) }
         .task(id:selected) {
-            guard selected == 1 || selected == 7 else { return }
+            guard selected == 1 || selected == 6 else { return }
             let books = library.books
             let snapshot = await Task.detached(priority:.utility) { () -> [UUID:ReadingRecord] in
                 var entries = [UUID:ReadingRecord]()

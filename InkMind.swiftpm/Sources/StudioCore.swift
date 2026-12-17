@@ -71,6 +71,89 @@ struct InkLayer: Codable, Identifiable {
     var visible = true
     var ink = Data()
 }
+enum PageElementKind:String, Codable, CaseIterable {
+    case title="Заголовок", body="Текст", field="Поле", table="Таблица"
+    case tasks="Чек-лист", bullets="Список", numbered="Нумерация", quote="Цитата", line="Разделитель"
+    var symbol:String {
+        switch self {
+        case .title:return "textformat.size"
+        case .body:return "text.alignleft"
+        case .field:return "rectangle.and.pencil.and.ellipsis"
+        case .table:return "tablecells"
+        case .tasks:return "checklist"
+        case .bullets:return "list.bullet"
+        case .numbered:return "list.number"
+        case .quote:return "text.quote"
+        case .line:return "minus"
+        }
+    }
+    var list:Bool { self == .tasks || self == .bullets || self == .numbered }
+}
+
+struct PageElement:Identifiable, Codable, Equatable {
+    var id=UUID()
+    let kind:PageElementKind
+    var cells:[[String]]
+    var done=Set<Int>()
+    var heading=true
+    init(_ kind:PageElementKind) {
+        self.kind=kind
+        switch kind {
+        case .table: cells=Array(repeating:Array(repeating:"",count:3),count:3)
+        case .field: cells=[["",""]]
+        default: cells=[[""]]
+        }
+    }
+    var width:Int {cells.first?.count ?? 0}
+    var valid:Bool {
+        guard (1...40).contains(cells.count),(1...8).contains(width),
+              cells.allSatisfy({$0.count==width}) else{return false}
+        switch kind {
+        case .table:return true
+        case .field:return width==2 && cells.count==1
+        default:return width==1 && (kind.list || cells.count==1)
+        }
+    }
+    mutating func removeRow(_ i:Int) {
+        guard cells.count>1,cells.indices.contains(i) else{return}
+        cells.remove(at:i)
+        done=Set(done.filter{$0 != i}.map{$0>i ? $0-1:$0})
+    }
+    mutating func addColumn() {
+        guard kind == .table,width<8 else{return}
+        for n in cells.indices {cells[n].append("")}
+    }
+    mutating func removeColumn(_ index:Int) {
+        guard kind == .table,width>1,(0..<width).contains(index) else{return}
+        for n in cells.indices where cells[n].indices.contains(index) {cells[n].remove(at:index)}
+    }
+    func prefix(_ row:Int)->String {
+        switch kind {
+        case .tasks:return done.contains(row) ? "☑  ":"☐  "
+        case .bullets:return "•  "
+        case .numbered:return "\(row+1).  "
+        default:return ""
+        }
+    }
+    var text:String {
+        if kind == .line {return "────────"}
+        return cells.enumerated().map { n,row in
+            prefix(n)+row.joined(separator:kind == .field ? " — ":"\t")
+        }.joined(separator:"\n")
+    }
+}
+
+struct PageLayout:Codable,Equatable {
+    var margin=36.0
+    var ruled=false
+    var elements=[PageElement]()
+    var valid:Bool {
+        (18...95).contains(margin) && elements.count<=100 && elements.allSatisfy(\.valid) &&
+        Set(elements.map(\.id)).count == elements.count
+    }
+    var emptyCopy:PageLayout {PageLayout(margin:margin,ruled:ruled)}
+}
+
 struct PadPage: Codable, Identifiable {
     var id = UUID()
     var style: LeafStyle = .plain
@@ -82,6 +165,11 @@ struct PadPage: Codable, Identifiable {
     var showText = true
     var showPicture = true
     var landscape: Bool?
+    var layout:PageLayout?
+    var searchableText:String {
+        let extra=layout?.elements.map(\.text) ?? []
+        return ([text]+extra+[recognition]).filter{!$0.isEmpty}.joined(separator:"\n")
+    }
     var sheetBounds: CGRect {
         landscape == true ? CGRect(x: 0, y: 0, width: 960, height: 704) : CGRect(x: 0, y: 0, width: 704, height: 960)
     }
@@ -108,7 +196,7 @@ struct PadFile: Codable, Identifiable {
     var groupName:String { (group ?? "").trimmingCharacters(in:.whitespacesAndNewlines) }
     var grade:Int { min(2,max(0,priority ?? 0)) }
     var bodyText: String {
-        pages.map { [$0.text,$0.recognition].filter { !$0.isEmpty }.joined(separator:"\n") }.joined(separator:"\n\n")
+        pages.map(\.searchableText).joined(separator:"\n\n")
     }
     func follows(_ address: PageAddress, pdf: Bool) -> Bool {
         guard section == address.section, let anchor else { return false }
