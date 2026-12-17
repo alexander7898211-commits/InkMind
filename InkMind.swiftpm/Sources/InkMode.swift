@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum InkMode {
-    @Observable private final class Display {
+    @Observable fileprivate final class Display {
         var enabled = UserDefaults.standard.bool(forKey: "eInk") {
             didSet { UserDefaults.standard.set(enabled, forKey: "eInk") }
         }
