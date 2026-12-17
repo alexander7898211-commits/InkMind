@@ -502,7 +502,8 @@ final class ReadingSurface: UIView {
             repaint()
             reportSize(bounds.size, columns: 1)
         } else {
-            columns = config.spread && bounds.width >= 880 && bounds.width > bounds.height ? 2 : 1
+            let viewport=window?.bounds.size ?? bounds.size
+            columns = config.spread && viewport.width>viewport.height && bounds.width>=800 && bounds.width>bounds.height ? 2:1
             let width = floor(bounds.width / CGFloat(columns))
             let padding = margins(width, config.style)
             let size = CGSize(width: width - 2 * padding, height: max(1, bounds.height - 38))

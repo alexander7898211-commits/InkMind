@@ -22,11 +22,13 @@ struct InkWordmark:View {
     var size:CGFloat=23
     var body:some View {
         HStack(alignment:.firstTextBaseline,spacing:-1.6){
-            Text(verbatim:"Ink").font(Font(InkSheet.penFont(size*1.52)))
-                .foregroundStyle(InkMode.active ? paper.print : Color(uiColor:InkColor.seal.printed(on:paper)))
+            Text(verbatim:"ink").font(Font(InkSheet.penFont(size*1.52)))
             Text(verbatim:"Mind").font(.system(size:size,weight:.medium,design:.monospaced))
-                .tracking(-size*0.055).foregroundStyle(paper.print)
-        }.fixedSize().accessibilityElement(children:.ignore).accessibilityLabel("InkMind")
+                .tracking(-size*0.055)
+        }.fixedSize().foregroundStyle(Color.black)
+            .padding(.horizontal,7)
+            .background(paper == .night ? Color(white:0.93):Color.clear,in:RoundedRectangle(cornerRadius:7))
+            .accessibilityElement(children:.ignore).accessibilityLabel("InkMind")
     }
 }
 

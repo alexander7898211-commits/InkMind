@@ -30,11 +30,12 @@ struct Reader: View {
     @AppStorage("size") private var size = 23.0
     @AppStorage("spacing") private var spacing = 7.0
     @AppStorage("margin") private var margin = 52.0
-    @AppStorage("spread") private var spread = true
+    @AppStorage("spread") private var spread = false
     @AppStorage("inkAnimation") private var animation = true
     @AppStorage("pigment") private var pigment = Pigment.graphite
     @State private var index: Int
     @State private var offset: Double
+    @State private var twoVisible=false
     @State private var leaf = 1
     @State private var leafCount = 1
     @State private var visible = NSRange(location: 0, length: 1)
@@ -127,6 +128,7 @@ struct Reader: View {
                 offset = value
                 UserDefaults.standard.set(Double(index) + value, forKey: book.positionKey)
             }, onSize: { size, count in
+                twoVisible=count==2
                 meter.measure(size: size, columns: count, style: style)
             }, onStep: { step, sample in
                 footnote=nil
@@ -376,6 +378,12 @@ struct Reader: View {
                 }
                 Divider()
             }
+            if !book.isPDF {
+                Picker("Горизонтально",selection:$spread) {
+                    Label("Одна страница",systemImage:"doc").tag(false)
+                    Label("Разворот",systemImage:"book").tag(true)
+                }
+            }
             Button{newLeaf()}label:{Label("Чистый лист после страницы",systemImage:"doc.badge.plus")}
             Button{answer.close();selecting=false;pick(.capture)}label:{Label("Вырезать фрагмент",systemImage:"scissors")}
             layersMenu
@@ -456,7 +464,7 @@ struct Reader: View {
                     } else {
                         Button { navigation = .contents } label: {
                             if meter.map.count > 0 {
-                                Text("\(spread && !portrait && !book.isPDF ? "Разворот" : "Стр.") \(currentPage + 1) из \(meter.map.count)")
+                                Text("\(twoVisible && !book.isPDF ? "Разворот" : "Стр.") \(currentPage + 1) из \(meter.map.count)")
                                     .monospacedDigit()
                             } else { Text("Часть \(index + 1) из \(book.count)") }
                         }
@@ -631,7 +639,7 @@ struct ReadingAppearance:View {
     @AppStorage("size") private var size = 23.0
     @AppStorage("spacing") private var spacing = 7.0
     @AppStorage("margin") private var margin = 52.0
-    @AppStorage("spread") private var spread = true
+    @AppStorage("spread") private var spread = false
     @AppStorage("nibWidth") private var nib=2.4
     @AppStorage("highlightWidth") private var highWidth=31.0
 
@@ -669,7 +677,8 @@ struct ReadingAppearance:View {
     }
     private func apply(_ value:PagePreset) {
         guard let font=Typeface(rawValue:value.face) else{return}
-        typeface=font;size=value.size;spacing=value.spacing;margin=value.margin;spread=value.spread
+        typeface=font;size=value.size;spacing=value.spacing;margin=value.margin
+        if value.paper != nil {spread=value.spread}
         if let n=value.shade {shade=n}
         if let n=value.warmth {warmth=n}
         if let p=value.paper,let stock=Paper(rawValue:p) {paper=stock}
@@ -734,7 +743,15 @@ struct ReadingAppearance:View {
 
     var body:some View {
         VStack(alignment: .leading, spacing: 16) {
-            if !isPDF { presets; sample }
+            if !isPDF {
+                Text("Горизонтально").font(.subheadline.weight(.medium))
+                Picker("Горизонтально",selection:$spread){
+                    Text("Одна страница").tag(false)
+                    Text("Разворот").tag(true)
+                }.pickerStyle(.segmented)
+                presets
+                sample
+            }
             if !InkMode.active {
             Picker("Тема", selection: $paper) {
                 ForEach(Paper.allCases, id: \.self) { Text($0.rawValue).tag($0) }
@@ -764,14 +781,13 @@ struct ReadingAppearance:View {
                 HStack { Text("Кегль \(Int(size))"); Slider(value: $size, in: 15...36, step: 1) }
                 HStack { Text("Интервал +\(spacing,format:.number.precision(.fractionLength(0...1)))"); Slider(value: $spacing, in: 0...16, step: 0.5) }
                 HStack { Text("Поля \(Int(margin))"); Slider(value: $margin, in: 14...104, step: 2) }
-                Toggle("Разворот в альбомном режиме", isOn: $spread).font(.subheadline)
             }
             InkLook()
             HStack {Text("Перо");Slider(value:$nib,in:0.6...10)}
             HStack {Text("Маркер");Slider(value:$highWidth,in:8...65)}
             if !InkMode.active { Button("Вернуть обычный вид") {
                 shade = 0; warmth = 0; paper = .paper; typeface = .georgia
-                printColor = .graphite; size = 23; spacing = 7; margin = 52; spread = true
+                printColor = .graphite; size = 23; spacing = 7; margin = 52; spread = false
             }.buttonStyle(.borderless) }
         }
     }

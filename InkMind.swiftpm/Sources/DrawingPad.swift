@@ -289,61 +289,9 @@ struct StickerEditor: View {
 }
 
 struct HandwrittenQuestion: View {
-    let passage: Passage
-    let send: (String) -> Void
-    @StateObject private var doc = DrawingDocument()
-    @State private var text = ""
-    @State private var status = ""
-    @State private var working = false
-    @State private var variants = [String]()
-    @Environment(\.dismiss) private var dismiss
-    @AppStorage("paper") private var paper = Paper.paper
-
-    var body: some View {
-        VStack(spacing: 12) {
-            HStack {
-                Button("Отмена") { dismiss() }
-                Spacer()
-                Button("Спросить") { send(text); dismiss() }.bold()
-                    .disabled(working || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-            Text("«\(passage.text)»").lineLimit(2).font(.system(.title3, design: .serif))
-            WritingLanguage().disabled(working)
-            PaperPad(doc: doc).frame(minHeight: 125)
-            HStack {
-                Button("Распознать почерк") { recognize() }.buttonStyle(.bordered)
-                    .disabled(doc.empty || working)
-                if working { ProgressView() } else { WritingChoices(options:variants,text:$text) }
-            }
-            if !status.isEmpty { Text(status).font(.footnote).foregroundStyle(.secondary) }
-            TextField("Напишите пальцем выше или введите вопрос здесь", text: $text, axis: .vertical)
-                .lineLimit(2...5).textFieldStyle(.roundedBorder)
-            Text("Проверьте текст перед отправкой. Сервис получит вопрос, отрывок, предшествующий текст и часть прошлого ответа. Рисунок останется на iPad.")
-                .font(.caption).foregroundStyle(.secondary)
-        }.padding(24).printed(on: paper)
-    }
-
-    private func recognize() {
-        let drawing = doc.canvas.drawing
-        guard !drawing.bounds.isEmpty else { return }
-        let area = drawing.bounds.insetBy(dx: -16, dy: -16)
-        let format = UIGraphicsImageRendererFormat()
-        format.scale = 2
-        let image = UIGraphicsImageRenderer(size: area.size, format: format).image { context in
-            UIColor.white.setFill()
-            context.fill(CGRect(origin: .zero, size: area.size))
-            UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
-                drawing.image(from: area, scale: 2).draw(at: .zero)
-            }
-        }
-        working = true
-        status = ""
-        Task {
-            variants = await WrittenText.options(image).map { String($0.prefix(600)) }
-            let result = variants.first ?? ""
-            working = false
-            if result.isEmpty { status = "Не удалось прочитать. Попробуйте раздельные печатные буквы или клавиатуру." }
-            else { text = String(result.prefix(600)); status = "Проверьте, правильно ли прочитаны слова." }
-        }
+    let passage:Passage
+    let send:(String)->Void
+    var body:some View {
+        WriteText(context:PenContext(nearby:passage.text+" "+passage.context),question:passage.text,insert:send)
     }
 }

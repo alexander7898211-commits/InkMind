@@ -12,3 +12,6 @@ xcuserdata/
 *.p12
 *.mobileprovision
 __pycache__/
+
+Pods/
+InkMind.xcworkspace/

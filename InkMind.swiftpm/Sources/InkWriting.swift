@@ -82,45 +82,138 @@ struct WritingChoices: View {
 }
 
 struct WriteText: View {
-    @StateObject private var doc = DrawingDocument()
-    @State var text = ""
-    var image: UIImage?
-    var insert: (String)->Void
+    @StateObject private var doc=DrawingDocument()
+    @ObservedObject private var models=PenModels.shared
+    var image:UIImage?
+    var page:PadPage?
+    var context=PenContext()
+    var question:String?
+    var insert:(String)->Void
     @Environment(\.dismiss) private var dismiss
-    @AppStorage("paper") private var paper = Paper.paper
-    @State private var busy = false
-    @State private var error = ""
-    @State private var variants = [String]()
-    var body: some View {
-        VStack(spacing:14) {
-            HStack {
-                Button("Отмена") { dismiss() }
-                Spacer()
-                Text("Рукопись").font(.system(.headline,design:.serif))
-                Spacer()
-                Button("Вставить") { insert(text); dismiss() }.bold().disabled(busy || text.isEmpty)
-            }
-            WritingLanguage().disabled(busy)
-            if let image { Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:200) }
-            else { PaperPad(doc:doc).frame(minHeight:142) }
-            HStack {
-                Button("Распознать на iPad") { recognize() }.buttonStyle(.bordered).disabled(busy || (image == nil && doc.empty))
-                if busy { ProgressView() } else { WritingChoices(options:variants,text:$text) }
-            }
-            Text(error.isEmpty ? "Проверьте распознанный текст перед вставкой." : error).font(.footnote)
-            TextEditor(text:$text).scrollContentBackground(.hidden).frame(minHeight:90,maxHeight:210)
-                .padding(8).background(paper.print.opacity(0.055),in:RoundedRectangle(cornerRadius:8))
-        }.padding(20).printed(on:paper).onAppear { if image != nil { recognize() } }
+    @AppStorage("paper") private var paper=Paper.paper
+    @AppStorage("useDigitalInk") private var digital=true
+    @AppStorage("writingLanguage") private var language="ru"
+    @AppStorage("useInkContext") private var contextual=true
+    @AppStorage("usePenWords") private var corrections=true
+    @State private var text=""
+    @State private var status=""
+    @State private var busy=false
+    @State private var variants=[String]()
+    @State private var correction:PenCorrection?
+    @State private var job:Task<Void,Never>?
+    private var hints:PenContext {contextual ? context:PenContext()}
+    private var code:String {
+        if language != "auto" {return language}
+        let first=hints.suggestedLanguage
+        return models.ready.contains(first) ? first:models.ready.sorted().first ?? first
     }
-    private func recognize() {
-        guard let sheet = image ?? SketchRenderer.image(doc.canvas.drawing,limit:2100,paper:true) else { return }
-        busy = true
-        Task {
-            variants = await WrittenText.options(sheet)
-            let result = variants.first ?? ""
-            if result.isEmpty { error = "Не удалось прочитать. Напишите крупнее печатными буквами или введите вручную." }
-            else { text = result; error = "" }
-            busy = false
+    private var canReadInk:Bool {
+        image==nil || page?.layers.contains(where:{$0.visible && !$0.ink.isEmpty})==true
+    }
+    private var wantsInk:Bool {PenModels.supported && digital && canReadInk}
+    private var needsModel:Bool {wantsInk && !models.ready.contains(code)}
+    private var buttonTitle:String {
+        if needsModel {return "Распознать через Apple"}
+        return wantsInk ? "Распознать почерк":"Распознать на iPad"
+    }
+    private var heading:some View {
+        HStack{
+            Button("Отмена"){dismiss()}
+            Spacer()
+            Text(question==nil ? "Рукопись":"Вопрос к книге").font(.system(.headline,design:.serif))
+            Spacer()
+            Button(question==nil ? "Вставить":"Спросить"){
+                insert(text);dismiss()
+            }.bold().disabled(busy || text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
+        }
+    }
+    private var engineBar:some View {
+        HStack(spacing:12){
+            if canReadInk && PenModels.supported {
+                Menu{
+                    Picker("Распознавание",selection:$digital){
+                        Text("Google Digital Ink").tag(true)
+                        Text("Apple").tag(false)
+                    }
+                    Toggle("Учитывать контекст",isOn:$contextual)
+                    Toggle("Мои исправления",isOn:$corrections)
+                }label:{Label(digital ? "Digital Ink":"Apple",systemImage:"slider.horizontal.3")}
+            }
+            Spacer()
+            if needsModel {
+                if models.pending != nil {
+                    ProgressView().controlSize(.small)
+                    Text("Загрузка модели…")
+                }else{
+                    Button("Загрузить \(PenModels.name(code).lowercased()) по Wi-Fi"){
+                        models.download(code)
+                    }.buttonStyle(.borderedProminent).tint(paper.print).foregroundStyle(paper.color)
+                }
+            }else if wantsInk{
+                Label(PenModels.name(code)+" · на iPad",systemImage:"checkmark.circle")
+            }
+        }.font(.subheadline)
+    }
+    var body:some View {
+        VStack(spacing:10){
+            heading
+            if let question {Text("«\(question)»").lineLimit(2).font(.system(.title3,design:.serif))}
+            WritingLanguage().disabled(busy)
+            engineBar.disabled(busy)
+            if let image {Image(uiImage:image).resizable().scaledToFit().frame(maxHeight:200)}
+            else {PaperPad(doc:doc).frame(minHeight:135).disabled(busy)}
+            HStack{
+                Button(buttonTitle){recognize()}.buttonStyle(.bordered)
+                    .disabled(busy || (image==nil && doc.empty))
+                if busy {ProgressView()}
+                else {WritingChoices(options:variants,text:$text)}
+            }
+            if needsModel && !models.message.isEmpty {Text(models.message).font(.footnote)}
+            if !status.isEmpty {Text(status).font(.footnote).foregroundStyle(.secondary)}
+            TextEditor(text:$text).scrollContentBackground(.hidden).frame(minHeight:78,maxHeight:question==nil ? 168:108)
+                .padding(8).background(paper.print.opacity(0.055),in:RoundedRectangle(cornerRadius:8))
+                .disabled(busy).autocorrectionDisabled().accessibilityLabel("Текст рукописи")
+            if let initial=variants.first,text != initial,!text.isEmpty {
+                Button{
+                    correction=PenCorrection.change(initial,text) ?? PenCorrection(from:"",to:"")
+                }label:{Label("Запомнить исправление",systemImage:"book.closed")}
+                .font(.subheadline)
+            }
+            if question != nil {
+                Text("Проверьте вопрос. После «Спросить» сервис получит вопрос, отрывок, предшествующий текст и часть прошлого ответа. Рисунок останется на iPad.").font(.caption).foregroundStyle(.secondary)
+            }
+        }.padding(20).printed(on:paper)
+            .sheet(item:$correction){PenCorrectionEditor(entry:$0)}
+            .onAppear{models.refresh();if image != nil && variants.isEmpty && !busy {recognize()}}
+            .onDisappear{job?.cancel()}
+    }
+
+    private func recognize(){
+        let drawing:PKDrawing
+        if let page {
+            let layers=page.layers.filter(\.visible).compactMap{try? PKDrawing(data:$0.ink)}
+            drawing=PKDrawing(strokes:layers.flatMap(\.strokes))
+        }else{drawing=doc.canvas.drawing}
+        let useInk=wantsInk && !needsModel && !drawing.strokes.isEmpty
+        let locale=code,ctx=hints
+        let dictionary=PenDictionary(corrections ? PenWords.shared.list:[])
+        busy=true;status=""
+        job=Task{@MainActor in
+            defer{busy=false}
+            var found=[String]()
+            if useInk {found=await models.read(drawing,code:locale,context:ctx,dictionary:dictionary)}
+            guard !Task.isCancelled else{return}
+            if found.isEmpty,let sheet=image ?? SketchRenderer.image(drawing,limit:2100,paper:true) {
+                let vision=await WrittenText.options(sheet)
+                found=ctx.ranked(vision,dictionary:dictionary)
+                status=useInk ? "Digital Ink не разобрал запись. Показан вариант Apple.":"Распознано через Apple."
+            }else if !found.isEmpty {
+                status="Digital Ink · "+PenModels.name(locale)+". Проверьте текст перед вставкой."
+            }
+            guard !Task.isCancelled else{return}
+            variants=question==nil ? found:found.map{String($0.prefix(600))}
+            if let best=variants.first {text=best}
+            else {status="Не удалось прочитать. Проверьте язык или введите текст вручную."}
         }
     }
 }

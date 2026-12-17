@@ -22,7 +22,7 @@ struct PreferencesPage:View {
                         .listRowBackground(paper.color)
                 }
                 if !InkMode.active {Section("Библиотека"){Toggle("Цветные обложки",isOn:$covers)}}
-                Section("Распознавание почерка") { WritingLanguage() }
+                PenSettings()
                 Section("Чтение"){
                     Button{ai=true}label:{HStack{QuillIcon();Text("Искусственный интеллект")}}
                     Text("В книге коснитесь пунктирного прямоугольника, чтобы оставить только страницу и темп. Касание центра вернёт меню.").font(.footnote)

@@ -423,7 +423,8 @@ struct PadEditor: View {
     }
     @ViewBuilder private var modal:some View {
         if mode=="write" || mode=="ocr" {
-            WriteText(image:preview){v in
+            WriteText(image:preview,page:mode=="ocr" ? current:nil,
+                      context:PenContext(preceding:current.text,nearby:pad.title+" "+pad.tags)){v in
                 if mode=="ocr" {pad.pages[index].recognition=v}
                 else {append(v)}
                 persist()

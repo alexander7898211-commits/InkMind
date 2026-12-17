@@ -368,7 +368,37 @@ struct CoreTests {
         print("Studio tests passed")
     }
 
+    static func testHandwriting() throws {
+        let changes=[PenCorrection(from:"гсссе",to:"Гессе"),PenCorrection(from:"карта",to:"план"),
+                     PenCorrection(from:"план",to:"замысел"),PenCorrection(from:"карта мира",to:"атлас")]
+        let data=try JSONEncoder().encode(changes)
+        let saved=try JSONDecoder().decode([PenCorrection].self,from:data)
+        precondition(changes==saved)
+        let table=PenDictionary(saved)
+        precondition(table.apply("Гсссе, карта мира! Карта.")=="Гессе, атлас! План.")
+        precondition(table.apply("КАРТА, карта-план, картами, карта2")=="ПЛАН, карта-план, картами, карта2")
+        precondition(PenDictionary([]).apply("карта")=="карта")
+        let proposed=PenCorrection.change("Это слово «гсссе»!","Это слово «Гессе»!")
+        precondition(proposed?.from=="гсссе" && proposed?.to=="Гессе")
+        precondition(PenCorrection.change("без правок","без правок")==nil)
+        let context=PenContext(preceding:"Утром мы вышли за ворота",nearby:"Ветер над морем")
+        precondition(context.prefix.count==20 && context.prefix.hasSuffix("ворота "))
+        precondition(context.suggestedLanguage=="ru" && PenContext(nearby:"At sea").suggestedLanguage=="en")
+        let result=context.ranked(["Вечер","Ветер","Ветер"],dictionary:table)
+        precondition(result==["Ветер","Вечер"])
+        precondition(context.ranked(["гсссе"],dictionary:table)==["Гессе","гсссе"])
+        let rows=PenLines.groups([CGRect(x:5,y:41,width:14,height:12),CGRect(x:5,y:2,width:11,height:12),
+                                  CGRect(x:7,y:0,width:1,height:1),CGRect(x:17,y:4,width:18,height:10)])
+        precondition(rows==[[1,2,3],[0]])
+        precondition(PenTranscripts.combine([["A","a"],["B","b"]])==["A\nB","a\nB","A\nb"])
+        let page=PagePreset(name:"Одна",face:"Georgia",size:22,spacing:4,margin:44,spread:false,paper:"Бумага")
+        var facing=page;facing.spread=true
+        precondition(!page.matches(facing))
+        print("Digital Ink line order, context, correction dictionary and page layout tests passed")
+    }
+
     @MainActor static func main() async throws {
+        try testHandwriting()
         try testStudio()
         try testFamily()
         try testActivity()

@@ -14,7 +14,7 @@ concurrency:
 jobs:
   build:
     runs-on: macos-26-intel
-    timeout-minutes: 10
+    timeout-minutes: 14
     steps:
       - uses: actions/checkout@v6
         with:
@@ -25,18 +25,25 @@ jobs:
           xcodebuild -version
           python3 tools/fixtures.py
           mkdir -p build
-          xcrun swiftc -O -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/{Archive,TextImport,Selection,Cloud,InkMask,ReadingCore,Milestones,IdeasCore,OfficeFiles,StudioCore,InkBackup,FamilyFiles}.swift Tests/CoreTests.swift -o build/core-tests
+          xcrun swiftc -O -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/{Archive,TextImport,Selection,Cloud,InkMask,ReadingCore,HandwritingCore,Milestones,IdeasCore,OfficeFiles,StudioCore,InkBackup,FamilyFiles}.swift Tests/CoreTests.swift -o build/core-tests
           /usr/bin/time -l build/core-tests
+      - name: Prepare ML Kit Digital Ink
+        run: |
+          set -euo pipefail
+          export COCOAPODS_DISABLE_STATS=true
+          pod --version
+          pod install
+          grep -F 'MLKitDigitalInkRecognition (' Podfile.lock
       - name: Compile native iPad application without signing keys
-        if: ${{ !cancelled() }}
         run: |
           set -euo pipefail
           plutil -lint InkMind.xcodeproj/project.pbxproj
-          xcodebuild -project InkMind.xcodeproj -target InkMind -configuration Release -sdk iphoneos \
+          xcodebuild -workspace InkMind.xcworkspace -scheme InkMind -configuration Release -sdk iphoneos \
             ARCHS=arm64 ONLY_ACTIVE_ARCH=NO CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
-            CONFIGURATION_BUILD_DIR="$PWD/build/device" build
-          app=build/device/InkMind.app
+            -derivedDataPath "$PWD/build/DerivedData" build
+          app=build/DerivedData/Build/Products/Release-iphoneos/InkMind.app
           test -x "$app/InkMind"
+          test -d "$app/MLKitDigitalInkRecognition_resource.bundle"
           test -s "$app/MarckScript-Regular.ttf"
           test -s "$app/OFL.txt"
           for face in ptserif ptsans literata merriweather roboto lora opensans; do
@@ -56,6 +63,12 @@ jobs:
           path: build/InkMind.ipa
           retention-days: 1
           if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always() && hashFiles('Podfile.lock') != ''
+        with:
+          name: InkMind-pod-lock
+          path: Podfile.lock
+          retention-days: 1
       - name: Check inline ink on simulator with a local sample
         if: inputs.simulator
         timeout-minutes: 5
@@ -63,12 +76,12 @@ jobs:
           set -euo pipefail
           device=$(xcrun simctl list -j devices available | python3 -c 'import json,sys; print(next(device["udid"] for os,items in json.load(sys.stdin)["devices"].items() if "iOS" in os for device in items if device["name"].startswith("iPad")))')
           cp Tests/SimulatorCheck.swift InkMind.swiftpm/Sources/
-          xcodebuild -project InkMind.xcodeproj -target InkMind -configuration Release -sdk iphonesimulator \
+          xcodebuild -workspace InkMind.xcworkspace -scheme InkMind -configuration Release -sdk iphonesimulator \
             ARCHS="$(uname -m)" ONLY_ACTIVE_ARCH=NO SWIFT_OPTIMIZATION_LEVEL=-Onone SWIFT_ACTIVE_COMPILATION_CONDITIONS=INK_CHECK \
-            CODE_SIGNING_ALLOWED=NO CONFIGURATION_BUILD_DIR="$PWD/build/sim" build
+            CODE_SIGNING_ALLOWED=NO -derivedDataPath "$PWD/build/DerivedData" build
           trap 'xcrun simctl shutdown "$device" || true' EXIT
           xcrun simctl bootstatus "$device" -b
-          xcrun simctl install "$device" build/sim/InkMind.app
+          xcrun simctl install "$device" build/DerivedData/Build/Products/Release-iphonesimulator/InkMind.app
           xcrun simctl launch "$device" app.inkmind.reader
           folder=$(xcrun simctl get_app_container "$device" app.inkmind.reader data)/Documents
           mkdir -p build/frames

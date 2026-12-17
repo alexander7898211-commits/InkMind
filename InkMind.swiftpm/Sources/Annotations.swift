@@ -135,7 +135,7 @@ struct MarkEditor: View {
             Text("«\(mark.quote)»").font(.system(.title3, design: .serif)).lineLimit(4)
             Hairline()
             Button{writing=false;handwriting=true}label:{Label("Написать от руки",systemImage:"pencil.and.scribble")}
-                .sheet(isPresented:$handwriting){WriteText{ text in mark.comment += (mark.comment.isEmpty ? "" : " ") + text }}
+                .sheet(isPresented:$handwriting){WriteText(context:PenContext(preceding:mark.comment,nearby:mark.quote)){ text in mark.comment += (mark.comment.isEmpty ? "" : " ") + text }}
             if mark.bookmark == true {
                 TextField("Название закладки",text:Binding(get:{mark.bookmarkTitle ?? ""},set:{mark.bookmarkTitle=$0}))
                     .textFieldStyle(.roundedBorder).focused($naming)

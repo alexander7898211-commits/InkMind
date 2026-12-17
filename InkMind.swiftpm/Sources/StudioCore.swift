@@ -197,7 +197,7 @@ struct PagePreset:Codable,Equatable,Identifiable {
     }
     func matches(_ current:PagePreset)->Bool {
         face==current.face && size==current.size && spacing==current.spacing &&
-        margin==current.margin && spread==current.spread &&
+        margin==current.margin && (paper==nil || spread==current.spread) &&
         (paper==nil || (paper==current.paper && ink==current.ink && shade==current.shade && warmth==current.warmth))
     }
     static func index(_ name:String,in list:[PagePreset])->Int? {

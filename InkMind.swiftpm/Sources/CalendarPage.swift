@@ -288,7 +288,7 @@ private struct EntryEditor: View {
                 Button("Сохранить") { save(item); dismiss() }.bold()
                     .disabled(item.text.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty)
             }
-            Button("Написать от руки"){writing=true}.sheet(isPresented:$writing){WriteText{ text in item.text += (item.text.isEmpty ? "":" ")+text}}
+            Button("Написать от руки"){writing=true}.sheet(isPresented:$writing){WriteText(context:PenContext(preceding:item.text)){ text in item.text += (item.text.isEmpty ? "":" ")+text}}
             Toggle("Задача с галочкой",isOn:$item.task)
             if !InkMode.active {Picker("Цвет",selection:$item.color) {
                 ForEach(Pigment.allCases,id:\.self) { Text($0.rawValue).tag($0) }
