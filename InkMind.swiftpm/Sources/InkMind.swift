@@ -294,7 +294,17 @@ struct Shelf: View {
             Cover(book:book).id(revision).aspectRatio(0.7,contentMode:.fit).frame(width:asList ? 73 : nil)
             VStack(alignment:.leading,spacing:5) {
                 Text(book.title).font(.system(.headline,design:.serif)).lineLimit(2).multilineTextAlignment(.leading)
-                if authors {Text(book.author.isEmpty ? book.format : book.author).font(.caption).foregroundStyle(.secondary).lineLimit(1)}
+                HStack(spacing:6){
+                    if book.format=="EPUB" || book.format=="PDF" {
+                        Text(book.format).font(.caption2.weight(.semibold))
+                            .padding(.horizontal,5).padding(.vertical,2)
+                            .background(paper.print.opacity(0.08),in:RoundedRectangle(cornerRadius:4))
+                            .fixedSize()
+                    }
+                    if authors && (!book.author.isEmpty || (book.format != "EPUB" && book.format != "PDF")) {
+                        Text(book.author.isEmpty ? book.format : book.author).font(.caption).lineLimit(1)
+                    }
+                }.foregroundStyle(.secondary)
                 if progress && book.lastRead != nil {
                     ProgressView(value:book.position / Double(max(1,book.count))).id(revision)
                 }
@@ -351,7 +361,7 @@ struct Shelf: View {
                 Cover(book: book).id(revision).aspectRatio(0.7, contentMode: .fit).frame(maxWidth: 188)
             }.buttonStyle(.plain).accessibilityLabel(book.title)
             VStack(alignment: .leading, spacing: 10) {
-                Text(book.lastRead == nil ? "НА ПОЛКЕ" : "СЕЙЧАС ЧИТАЮ")
+                Text((book.lastRead == nil ? "НА ПОЛКЕ" : "СЕЙЧАС ЧИТАЮ")+"   ·   "+book.format)
                     .font(.caption2.weight(.bold)).tracking(1.7).foregroundStyle(.secondary)
                 Text(book.title).font(.system(.title, design: .serif, weight: .semibold)).lineLimit(2)
                 if authors && !book.author.isEmpty {

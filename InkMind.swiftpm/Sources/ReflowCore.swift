@@ -40,6 +40,7 @@ enum PaperFlow {
     private static let sub=try! NSRegularExpression(pattern:#"^(?:подглава\b|подраздел\b|§|section\b|\d{1,3}(?:\.\d{1,3})+\.?(?:\s|$))"#,options:.caseInsensitive)
     private static let numbered=try! NSRegularExpression(pattern:#"^(?:(?:глава|часть|раздел|книга|chapter|part|подглава|подраздел|§)\s*)?(?:\d+|[IVXLCDM]+)(?:\s|[.)—:]|$)"#,options:.caseInsensitive)
     private static let pageNumber=try! NSRegularExpression(pattern:#"^(?:стр\.?\s*)?[-–—]?\s*(\d{1,4})\s*[-–—]?$"#,options:.caseInsensitive)
+    private static let prefixFolio=try! NSRegularExpression(pattern:#"^(\d{1,4})\s+(?=\p{Ll})"#)
     private static let noteLabel=try! NSRegularExpression(pattern:#"^\[?([0-9¹²³⁰⁴⁵⁶⁷⁸⁹]{1,3})[\].)]?\s+(.+)$"#)
     private static let marker=try! NSRegularExpression(pattern:#"(?<!\d)(?:\[\d{1,3}\]|[¹²³⁰⁴⁵⁶⁷⁸⁹]{1,3}|\d{1,3})(?!\d)"#)
     private static func match(_ re:NSRegularExpression,_ s:String)->NSTextCheckingResult? {
@@ -152,13 +153,29 @@ enum PaperFlow {
         var output=[ReflowBlock](),last:PrintLine?,chapterNo=0,subNo=0
         for (page,original) in pages.enumerated(){
             try Task.checkCancellation()
-            let lines=original.filter{row in
+            var lines=original.filter{row in
                 guard settings.clean,row.edge,row.picture==nil,row.outline==0 else{return true}
                 if let m=match(pageNumber,row.text),let n=Int((row.text as NSString).substring(with:m.range(at:1))){
                     let sequence=folios[n-page,default:0]>=2 || abs(n-page-1)<=1
                     if sequence && row.size<=body*1.1 && original.count>1 {return false}
                 }
                 return repeats[row.key,default:0]<3 || row.text.count>100 || row.size>body*1.1
+            }
+            // Some OCR engines attach the folio to the second half of a split word.
+            if settings.clean,settings.hyphens,let last,let ch=last.text.last,"-‐\u{ad}".contains(ch),
+               let first=lines.first,first.box.minY<0.24,first.picture==nil,
+               let m=match(prefixFolio,first.text),let n=Int((first.text as NSString).substring(with:m.range(at:1))),
+               (abs(n-page-1)<=1 || folios[n-page,default:0]>=2) {
+                let skip=m.range.length
+                lines[0].text=(first.text as NSString).substring(from:skip)
+                lines[0].runs=first.runs.compactMap{run in
+                    var item=run
+                    let end=NSMaxRange(run.range)-skip
+                    guard end>0 else{return nil}
+                    let start=max(0,run.range.location-skip)
+                    item.range=NSRange(location:start,length:end-start)
+                    return item
+                }
             }
             let notes=settings.notes ? definitions(lines,body:body):[:]
             let anchors=lines.map{references($0,notes,body)}

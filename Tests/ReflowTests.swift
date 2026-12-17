@@ -23,6 +23,7 @@ extension CoreTests {
         options.number=true
         let result=try PaperFlow.convert(pages,options)
         let text=result.map(\.plain).joined(separator:"\n")
+        print("Reflow preview",text)
         precondition(text.contains("нового жильца") && text.contains("1984") && text.contains("12 комнат"),text)
         precondition(!text.contains("Сборник") && !text.contains("поясняет"),text)
         precondition(text.contains("5. Путь домой") && text.contains("4.1 Остров"),text)
@@ -33,10 +34,14 @@ extension CoreTests {
         precondition(bytes.u8prefix && mime==Data("application/epub+zip".utf8))
         let book=try BookText.decode(bytes,type:"epub")
         let spans=book.media.flow?.values.flatMap{$0} ?? []
+        print("Round trip",book.title,book.author,spans)
         precondition(book.title=="А & Б <море>" && book.author=="Автор")
         precondition(spans.contains{$0.italic==true} && spans.contains{$0.bold==true})
         precondition(spans.contains{$0.level==2 && $0.centered} && spans.contains{$0.level==1 && $0.centered})
         precondition(spans.compactMap(\.note).count==2 && spans.contains{$0.note?.contains("Второе")==true})
+        let joined=try PaperFlow.convert([[line("лицо нового жиль-",0.62)],[line("1 ца, 12 комнат и 1984 год.",0.08)]],options)
+        precondition(joined.first?.plain=="лицо нового жильца, 12 комнат и 1984 год.")
+        precondition(text.contains("кто-то"))
         options.notes=false;options.emphasis=false;options.headings=false
         let simple=try PaperFlow.convert(pages,options)
         precondition(simple.allSatisfy{$0.level==0 && $0.notes.isEmpty && !$0.markup.contains("<em>")})
@@ -61,6 +66,7 @@ extension CoreTests {
         let extract=try PDFExtraction(url:source,folder:folder)
         let options=ReflowSettings()
         let rows=try extract.page(0,settings:options)
+        print("Extracted",rows.map(\.text),"images",extract.images)
         precondition(extract.scans==0 && rows.contains{$0.text.contains("1984")})
         precondition(extract.images>0)
         let blocks=try PaperFlow.convert([rows],options)
