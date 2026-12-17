@@ -3,6 +3,7 @@ import SwiftUI
 struct PageComposer:View {
     @Binding var page:PadPage
     @Binding var layout:PageLayout
+    let initialBlock:UUID?
     let finish:()->Void
     @AppStorage("paper") private var paper=Paper.paper
     @State private var preview=false
@@ -56,6 +57,7 @@ struct PageComposer:View {
                         }.buttonStyle(.borderless)
                     } header: { Text("На листе") } footer: { Text("В режиме правки перетаскивайте блоки за правый край. На заполненном листе текст уменьшается. Проверьте вид перед сохранением.") }
                 }
+                .onAppear { if target==nil {target=initialBlock} }
                 .onChange(of:target){_,id in
                     if let id {DispatchQueue.main.async{reader.scrollTo(id,anchor:.center)}}
                 }

@@ -208,7 +208,7 @@ struct ConnectionsPage: View {
                     else if let base, rows.indices.contains(base) { detail(base) }
                     else { board }
                 }.frame(maxWidth:980,alignment:.leading).padding(24)
-            }.id(base).background(PaperStock(paper:paper).ignoresSafeArea())
+            }.id([base,second]).background(PaperStock(paper:paper).ignoresSafeArea())
                 .navigationTitle("Связи").navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement:.primaryAction) {
@@ -450,9 +450,9 @@ struct ConnectionsPage: View {
         }
         let ok=wall.update{ board in
             var y=0.28
-            for n in 0..<22 {
-                let proposed=0.28+Double(n)*0.39
-                let pos=proposed<1 ? proposed : (n%2 == 0 ? proposed/2+0.65:-proposed/2+0.40)
+            for n in 0..<23 {
+                let offset = Double((n+1)/2)*0.4
+                let pos = 0.28 + (n.isMultiple(of:2) ? -offset:offset)
                 if !board.items.contains(where:{abs($0.y-pos)<0.23}) {y=pos;break}
             }
             let left=object(a,0.28,y), right=object(b,0.72,y)

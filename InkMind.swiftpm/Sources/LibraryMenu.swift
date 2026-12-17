@@ -107,7 +107,7 @@ struct LibraryMenu: View {
         }
         .background(LockInstaller())
         .background(ModeAnchor(view:anchor).allowsHitTesting(false))
-        .disabled(switching)
+        .allowsHitTesting(!switching)
         .onReceive(NotificationCenter.default.publisher(for:InkMode.toggle)) { _ in changeMode() }
         .overlay {
             if let curtain { PixelCurtain(image:curtain,start:started) }

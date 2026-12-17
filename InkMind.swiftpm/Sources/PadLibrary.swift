@@ -4,12 +4,12 @@ import PencilKit
 struct PadLibrary:View {
     @AppStorage("paper") private var paper=Paper.paper
     @State private var search=""
-    @SceneStorage("padLibrarySketches") private var sketches=false
+    @State private var sketches=false
     var body:some View {
         VStack(spacing:0) {
             Picker("Блокнот",selection:$sketches) {
-                Label("Блокноты",systemImage:"book.closed").tag(false)
-                Label("Скетчи",systemImage:"paintbrush.pointed").tag(true)
+                Text("Блокноты").tag(false)
+                Text("Скетчи").tag(true)
             }.pickerStyle(.segmented).frame(maxWidth:390).padding(.vertical,12).padding(.horizontal)
                 .frame(maxWidth:.infinity).printed(on:paper)
             if sketches { SketchGallery() }
@@ -555,6 +555,7 @@ struct PadEditor: View {
         }.clipped().background(Color.white.shadow(color:.black.opacity(0.09),radius:5,y:2))
     }
     @State private var frozen:PadPage?
+    @State private var insertedBlock:UUID?
     private var backgroundPage:PadPage {
         if let frozen,mode=="text" {return frozen}
         var p=current;p.layers=[];return p
@@ -562,9 +563,12 @@ struct PadEditor: View {
     private func compose(_ kind:PageElementKind?=nil) {
         capture()
         frozen=backgroundPage
+        insertedBlock=nil
         if let kind {
             var layout=current.layout ?? PageLayout()
-            layout.elements.append(PageElement(kind))
+            let element=PageElement(kind)
+            layout.elements.append(element)
+            insertedBlock=element.id
             pad.pages[index].layout=layout
             pad.pages[index].showText=true
             later()
@@ -634,7 +638,7 @@ struct PadEditor: View {
             PageComposer(page:$pad.pages[index],layout:Binding(
                 get:{current.layout ?? PageLayout()},
                 set:{pad.pages[index].layout=$0;pad.pages[index].showText=true;later()}
-            ),finish:{if persist(){mode=""}})
+            ),initialBlock:insertedBlock,finish:{if persist(){mode=""}})
             .onChange(of:current.text){_,_ in pad.pages[index].showText=true;later()}
             .onDisappear{frozen=nil;persist()}
         } else {
