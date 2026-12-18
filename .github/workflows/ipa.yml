@@ -11,13 +11,13 @@ on:
         type: boolean
         default: false
       simulator_only:
-        description: Run only the standalone UIKit reader layout test
+        description: Skip device IPA and run the menu or standalone reader check
         type: boolean
         default: false
 permissions:
   contents: read
 concurrency:
-  group: inkmind-device
+  group: ${{ inputs.simulator_only && 'inkmind-simulator' || 'inkmind-device' }}
   cancel-in-progress: false
 jobs:
   build:
@@ -130,8 +130,8 @@ jobs:
           cp InkMind.swiftpm/Sources/Resources/* "$app/"
           echo 'import Foundation; extension Bundle { static var module: Bundle { .main } }' > build/Resources.swift
           mode=""
-          if [[ '${{ inputs.simulator_only }}' == 'true' ]]; then mode="-DSTANDALONE_LAYOUT"; fi
-          xcrun --sdk iphonesimulator swiftc -Onone -enable-batch-mode -j 3 -gline-tables-only -swift-version 5 $mode \
+          if [[ '${{ inputs.simulator_only && !inputs.menu }}' == 'true' ]]; then mode="-DSTANDALONE_LAYOUT"; fi
+          xcrun --sdk iphonesimulator swiftc -Onone -j 3 -gline-tables-only -swift-version 5 $mode \
             -parse-as-library -module-name InkMind -DINK_CHECK -DSWIFT_PACKAGE \
             -target "$(uname -m)-apple-ios17.0-simulator" -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
             InkMind.swiftpm/Sources/*.swift Tests/SimulatorCheck.swift build/Resources.swift -o "$app/InkMind"
@@ -155,7 +155,7 @@ jobs:
           echo "device=$device" >> "$GITHUB_ENV"
           xcrun simctl boot "$device"
       - name: Verify the two illustrated layouts without launching the home screen
-        if: ${{ inputs.simulator_only }}
+        if: ${{ inputs.simulator_only && !inputs.menu }}
         timeout-minutes: 3
         run: |
           set -euo pipefail
@@ -163,14 +163,14 @@ jobs:
           xcrun simctl spawn "$device" "$PWD/build/InkMind.app/InkMind" "$PWD/build/frames/08-inline.png"
           test -s build/frames/08-inline.png
       - name: Install the reader on a fully booted iPad
-        if: ${{ !inputs.simulator_only }}
+        if: ${{ !inputs.simulator_only || inputs.menu }}
         timeout-minutes: 10
         run: |
           set -euo pipefail
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" build/InkMind.app
       - name: Capture the library toolbar and sidebar
-        if: ${{ inputs.menu && !inputs.simulator_only }}
+        if: ${{ inputs.menu }}
         timeout-minutes: 3
         run: |
           set -euo pipefail
