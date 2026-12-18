@@ -2,9 +2,25 @@ import SwiftUI
 
 struct SudokuPlay:View {
     let game:SudokuGame
+    let current:()->SudokuGame?
     let back:()->Void
     let update:(SudokuGame)->Void
+    let write:(SudokuGame)->Void
     let next:()->Void
+
+    private static let digits:SudokuDigits? = {
+        #if SWIFT_PACKAGE
+        let bundle = Bundle.module
+        #else
+        let bundle = Bundle.main
+        #endif
+        guard let url = bundle.url(forResource:"SudokuDigits",withExtension:"bin"),
+              let data = try? Data(contentsOf:url) else { return nil }
+        return try? SudokuDigits(data:data)
+    }()
+    @AppStorage("sudoku.handwriting") private var handwriting = true
+    @State private var choices:[Int]?
+    @State private var pendingCell:Int?
 
     @AppStorage("paper") private var paper = Paper.paper
     @AppStorage("sudoku.check") private var check = true
@@ -46,9 +62,14 @@ struct SudokuPlay:View {
             }
         }
         .onAppear { selected = game.cells.firstIndex(of:0) }
+        .onChange(of:selected) { _,cell in
+            if pendingCell != cell { dismissChoices() }
+        }
+        .onChange(of:handwriting) { _,_ in dismissChoices() }
         .confirmationDialog("Начать эту задачу заново?",isPresented:$restarting,titleVisibility:.visible) {
             Button("Начать заново",role:.destructive) {
-                var copy = game
+                dismissChoices()
+                guard var copy = latest else { return }
                 copy.restart()
                 pencil = false
                 selected = copy.cells.firstIndex(of:0)
@@ -77,6 +98,11 @@ struct SudokuPlay:View {
             }
             Spacer(minLength:0)
             Menu {
+                if Self.digits != nil {
+                    Toggle("Писать Apple Pencil",isOn:$handwriting)
+                } else {
+                    Text("Ввод пером недоступен. Используйте кнопки с цифрами.")
+                }
                 Toggle("Показывать ошибки",isOn:$check)
                 Button("Начать заново",systemImage:"arrow.counterclockwise",role:.destructive) { restarting = true }
             } label: {
@@ -88,6 +114,63 @@ struct SudokuPlay:View {
     private func board(_ side:CGFloat) -> some View {
         SudokuGrid(game:game,paper:paper,side:side,check:check,selected:$selected)
             .frame(width:side,height:side)
+            .overlay {
+                SudokuPencil(enabled:handwriting && Self.digits != nil && !game.solved && !restarting,
+                             ink:UIColor(paper.print),begin:{ cell in
+                    dismissChoices()
+                    selected = cell
+                },finished:recognize)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+    }
+
+    // Pencil's last stroke may finish on the next tap. Read the live board
+    // instead of an older view snapshot, and ignore events after navigation.
+    private var latest:SudokuGame? {
+        guard let now = current(), now.level == game.level, now.index == game.index else { return nil }
+        return now
+    }
+
+    private func dismissChoices() {
+        pendingCell = nil
+        choices = nil
+    }
+
+    private func recognize(_ cell:Int,_ strokes:[[CGPoint]]) {
+        guard handwriting, let now = latest, !now.solved, now.givens[cell] == 0,
+              !pencil || now.cells[cell] == 0, let model = Self.digits else { return }
+        let guesses = model.classify(strokes)
+        selected = cell
+        if let best = guesses.first, best.score >= 0.72 {
+            accept(best.digit,at:cell)
+        } else {
+            pendingCell = cell
+            choices = guesses.map { $0.digit }
+        }
+    }
+
+    private func accept(_ digit:Int,at cell:Int) {
+        dismissChoices()
+        guard var copy = latest, copy.enter(digit,at:cell,pencil:pencil) else { return }
+        write(copy)
+    }
+
+    private func suggestions(_ digits:[Int],at cell:Int) -> some View {
+        HStack(spacing:4) {
+            Text(digits.isEmpty ? "Напишите ещё раз":"Какая цифра?")
+                .font(.caption.weight(.medium)).minimumScaleFactor(0.75)
+            ForEach(digits,id:\.self) { digit in
+                Button { accept(digit,at:cell) } label:{
+                    Text(String(digit)).font(.title3.bold())
+                        .frame(maxWidth:44,minHeight:44)
+                        .background(paper.print.opacity(0.09),in:RoundedRectangle(cornerRadius:6))
+                }.accessibilityLabel("Вписать \(digit)")
+            }
+            Button { dismissChoices() } label:{
+                Image(systemName:"xmark").frame(width:34,height:44)
+            }.accessibilityLabel("Отменить ввод")
+        }
     }
 
     @ViewBuilder private func controls(wide:Bool,narrow:Bool=false) -> some View {
@@ -106,7 +189,9 @@ struct SudokuPlay:View {
             }
         } else {
             VStack(spacing:wide ? 18:12) {
-                counters
+                if let choices,let pendingCell {
+                    suggestions(choices,at:pendingCell)
+                } else { counters }
                 keypad(columns:wide || narrow ? 3:9)
                 actions(wide:wide || narrow)
             }
@@ -167,16 +252,18 @@ struct SudokuPlay:View {
     private func actions(wide:Bool) -> some View {
         let grid = Array(repeating:GridItem(.flexible(),spacing:6),count:wide ? 2:4)
         return LazyVGrid(columns:grid,spacing:8) {
-            action("Карандаш","pencil",chosen:pencil) { pencil.toggle() }
+            action("Карандаш","pencil",chosen:pencil) { dismissChoices(); pencil.toggle() }
             action("Стереть","eraser") { enter(0) }.disabled(!editable)
             action("Отменить","arrow.uturn.backward") {
-                var copy = game
+                dismissChoices()
+                guard var copy = latest else { return }
                 copy.undo()
                 selected = game.cells.indices.first { game.cells[$0] != copy.cells[$0] || game.notes[$0] != copy.notes[$0] } ?? selected
                 update(copy)
             }.disabled(!game.canUndo)
             action("Подсказка","lightbulb") {
-                var copy = game
+                dismissChoices()
+                guard var copy = latest else { return }
                 if let cell = copy.hint(at:selected) {
                     selected = cell
                     pencil = false
@@ -200,8 +287,8 @@ struct SudokuPlay:View {
     }
 
     private func enter(_ digit:Int) {
-        guard let selected, editable else { return }
-        var copy = game
+        dismissChoices()
+        guard let selected, editable, var copy = latest else { return }
         if copy.enter(digit,at:selected,pencil:pencil) { update(copy) }
     }
 }

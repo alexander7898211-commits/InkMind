@@ -34,6 +34,12 @@ jobs:
           /usr/bin/time -l build/core-tests
           xcrun swiftc -O -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/SudokuCore.swift Tests/SudokuTests.swift -o build/sudoku-tests
           /usr/bin/time -l build/sudoku-tests InkMind.swiftpm/Sources/Resources/Sudoku.txt
+          xcrun swiftc -O -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/SudokuDigits.swift Tests/DigitTests.swift -o build/digit-tests
+          build/digit-tests InkMind.swiftpm/Sources/Resources/SudokuDigits.bin
+          xcrun swiftc -O -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/MergeCore.swift Tests/MergeTests.swift -o build/merge-tests
+          build/merge-tests
+          xcrun swiftc -O -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/{SudokuCore,MergeCore,GameStats}.swift Tests/GameStatsTests.swift -o build/game-stats-tests
+          build/game-stats-tests InkMind.swiftpm/Sources/Resources/Sudoku.txt
       - name: Prepare verified llama.cpp runtime
         run: bash tools/llama.sh
       - name: Prepare ML Kit Digital Ink
@@ -54,6 +60,8 @@ jobs:
           test -x "$app/InkMind"
           test -s "$app/Classics.json"
           cmp InkMind.swiftpm/Sources/Resources/Sudoku.txt "$app/Sudoku.txt"
+          cmp InkMind.swiftpm/Sources/Resources/SudokuDigits.bin "$app/SudokuDigits.bin"
+          cmp InkMind.swiftpm/Sources/Resources/SudokuDigits-LICENSE.txt "$app/SudokuDigits-LICENSE.txt"
           test -s "$app/Frameworks/llama.framework/llama"
           test -s "$app/llama-LICENSE.txt"
           test -s "$app/Qwen-LICENSE.txt"

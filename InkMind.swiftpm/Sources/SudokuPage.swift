@@ -2,7 +2,7 @@ import SwiftUI
 
 // A small index for the library. Each board has its own independent save so
 // opening one puzzle never has to read all previously played games.
-private struct SudokuLog: Codable {
+struct SudokuLog: Codable {
     var solved = Set<Int>()
     var open = [Int]()
 
@@ -63,6 +63,8 @@ struct SudokuStars: View {
 }
 
 struct SudokuPage:View {
+    @ObservedObject var journal:GameJournal
+    let exit:()->Void
     @AppStorage("paper") private var paper = Paper.paper
     @State private var pack:SudokuPack?
     @State private var log = SudokuLog()
@@ -76,14 +78,18 @@ struct SudokuPage:View {
     var body:some View {
         ZStack {
             if let game {
-                SudokuPlay(game:game,back:{ self.game = nil },update:store,next:nextGame)
+                SudokuPlay(game:game,current:{ self.game },back:close,update:{ store($0) },
+                           write:{ store($0,written:true) },next:nextGame)
                     .id((game.level-1)*1000+game.index)
             } else if unavailable {
                 ContentUnavailableView {
                     Label("Судоку не открылись",systemImage:"square.grid.3x3")
                 } description: {
                     Text("Не удалось прочитать набор задач или статистику.")
-                } actions: { Button("Повторить") { Task { await load() } } }
+                } actions: {
+                    Button("Повторить") { Task { await load() } }
+                    Button("К играм",action:exit)
+                }
             } else if pack == nil {
                 ProgressView("Открываю судоку…")
             } else {
@@ -112,7 +118,11 @@ struct SudokuPage:View {
     private var library:some View {
         VStack(spacing:0) {
             HStack(spacing:16) {
+                Button(action:exit) {
+                    Image(systemName:"chevron.left").font(.title3).frame(width:44,height:44)
+                }.accessibilityLabel("К играм")
                 Text("Судоку").font(.system(size:33,weight:.bold,design:.serif))
+                    .lineLimit(1).minimumScaleFactor(0.65).layoutPriority(1)
                 Spacer()
                 Text("Решено \(log.solved.count) из 10 000")
                     .font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
@@ -182,6 +192,7 @@ struct SudokuPage:View {
                     Label("На 1–3 звёздах ищите клетки с одним вариантом. На 4–6 ищите также единственное место для цифры в строке, столбце или квадрате.",systemImage:"star")
                     Label("На 7–8 звёздах пригодятся блокировки и пары кандидатов. На 9–10 полезно разбирать несколько вариантов.",systemImage:"star.fill")
                     Label("Сначала выберите клетку, затем цифру. Исходные цифры менять нельзя.",systemImage:"hand.tap")
+                    Label("Пишите Apple Pencil прямо в клетке. Сделайте короткую паузу после цифры или переходите к следующей клетке. Если появятся варианты, выберите нужную цифру. Распознавание работает без сети.",systemImage:"pencil.tip")
                     Label("Карандаш ставит пометки. Нажмите на цифру ещё раз, чтобы снять её.",systemImage:"pencil")
                     Label("Подсказка впишет одну верную цифру. Счётчики ошибок и подсказок сохраняются при отмене хода.",systemImage:"lightbulb")
                     Label("Можно начать несколько задач и возвращаться к любой из них. Результаты сохраняются на этом iPad.",systemImage:"bookmark")
@@ -231,12 +242,20 @@ struct SudokuPage:View {
         } catch { errorText = "Задача не открылась. Попробуйте выбрать другой номер." }
     }
 
-    private func store(_ value:SudokuGame) {
+    private func close() {
+        journal.playing(nil)
+        game = nil
+    }
+
+    private func store(_ value:SudokuGame,written:Bool = false) {
+        let prior = game
         game = value
         let id = (value.level-1)*1000 + value.index
+        let edited = log.record(value)
+        journal.sudoku(prior,value,log:log,written:written)
         do {
             try StudioDisk.save(value,to:SudokuLog.board(id))
-            if log.record(value) || savingFailed { try StudioDisk.save(log,to:SudokuLog.file) }
+            if edited || savingFailed { try StudioDisk.save(log,to:SudokuLog.file) }
             savingFailed = false
         } catch {
             savingFailed = true
@@ -247,7 +266,7 @@ struct SudokuPage:View {
     private func nextGame() {
         guard let game else { return }
         if let id = log.next(in:game.level,after:game.index) { open(id) }
-        else { self.game = nil }
+        else { close() }
     }
 }
 

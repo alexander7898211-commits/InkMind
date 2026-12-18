@@ -1,0 +1,14 @@
+SudokuDigits.bin — offline digit recognition weights for InkMind.
+
+Trained using E. Alpaydin and F. Alimoglu (1996), Pen-Based Recognition of
+Handwritten Digits [Dataset], UCI Machine Learning Repository.
+https://doi.org/10.24432/C5MG6K
+https://archive.ics.uci.edu/dataset/81/pen+based+recognition+of+handwritten+digits
+
+The dataset is licensed under Creative Commons Attribution 4.0 International.
+https://creativecommons.org/licenses/by/4.0/
+
+Changes: normalized and rasterized the original pen trajectories, augmented
+them with affine transforms and additional stroke templates, and trained a
+small neural network. Only the resulting weights are included in the app.
+The weights are also available under CC BY 4.0. No endorsement is implied.

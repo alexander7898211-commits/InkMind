@@ -4,7 +4,7 @@ from zipfile import ZipFile, ZIP_DEFLATED
 
 root = Path("InkMind.swiftpm")
 paths = [root / "Package.swift", *sorted((root / "Sources").glob("*.swift"))]
-paths += [root / "Sources/Resources" / name for name in ("Classics.json","Sudoku.txt")]
+paths += [root / "Sources/Resources" / name for name in ("Classics.json","Sudoku.txt","SudokuDigits.bin","SudokuDigits-LICENSE.txt")]
 paths += [root / "Sources/Resources" / name for name in ("MarckScript-Regular.ttf", "OFL.txt", "IBMPlexMono-Bold.ttf", "IBMPlexMono-OFL.txt", "llama-LICENSE.txt", "Qwen-LICENSE.txt")]
 for face in ("ptserif","ptsans","literata","merriweather","roboto","lora","opensans"):
     paths += [root / "Sources/Resources" / (face+suffix) for suffix in (".ttf","-OFL.txt")]

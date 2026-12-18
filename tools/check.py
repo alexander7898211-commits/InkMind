@@ -32,6 +32,10 @@ puzzles = (resources / "Sudoku.txt").read_bytes().splitlines()
 assert len(puzzles) == len(set(puzzles)) == 10000
 assert all(re.fullmatch(rb"[0-9]{81}", line) for line in puzzles)
 print("Checked Sudoku pack layout and 10,000 distinct boards")
+digits = (resources / "SudokuDigits.bin").read_bytes()
+assert digits[:4] == b"IMD1" and len(digits) == 4 + 4*(257*96+97*10)
+assert "10.24432/C5MG6K" in (resources / "SudokuDigits-LICENSE.txt").read_text(encoding="utf-8")
+print("Checked offline digit recognition model layout and attribution")
 assert hashlib.sha256((resources / "IBMPlexMono-Bold.ttf").read_bytes()).hexdigest() == "ac27abd6450a64dd94467580a02fe6235156d5b92f2926ebbc8e7489df64e0be"
 assert "SIL Open Font License" in (resources / "IBMPlexMono-OFL.txt").read_text(encoding="utf-8")
 font = (resources / "MarckScript-Regular.ttf").read_bytes()

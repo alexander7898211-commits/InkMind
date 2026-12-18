@@ -154,7 +154,7 @@ struct ExchangePage:View {
                     }
                 }
                 var skipped=[String]()
-                for name in ["Cards","walls.json","Sketches","Sudoku","Calendar","words.json","activity.json"]{
+                for name in ["Cards","walls.json","Sketches","Sudoku","Games","Calendar","words.json","activity.json"]{
                     let src=stage.appendingPathComponent(name),dest=StudioDisk.root.appendingPathComponent(name)
                     guard fm.fileExists(atPath:src.path) else{continue}
                     if name=="activity.json",ReadingActivity.shared.life.total.seconds==0,ReadingActivity.shared.life.total.pages==0,
