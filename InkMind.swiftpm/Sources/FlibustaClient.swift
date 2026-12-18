@@ -379,7 +379,7 @@ enum FlibustaClient {
                 group.addTask { (index,try await page(endpoint,matching:words)) }
             }
             var empty: (Int,OPDSPage)?
-            var failure:Error = OPDSFailure.unavailable
+            var failure:Error?
             while let result = await group.nextResult() {
                 try Task.checkCancellation()
                 switch result {
@@ -394,8 +394,8 @@ enum FlibustaClient {
                 case .failure(let error): failure = error
                 }
             }
-            if let empty { return empty.1 }
-            throw failure
+            if let empty, empty.1.next != nil || failure == nil { return empty.1 }
+            throw failure ?? OPDSFailure.unavailable
         }
     }
 

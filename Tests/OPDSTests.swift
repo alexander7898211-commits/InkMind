@@ -21,6 +21,7 @@ private final class OPDSFixtureProtocol: URLProtocol, @unchecked Sendable {
             return
         }
         client?.urlProtocol(self,didLoad:Data([0,1,2]))
+        if scenario == "waiting" { return } // The test cancels after the first write.
         if scenario == "lost" {
             client?.urlProtocol(self,didFailWithError:URLError(.networkConnectionLost))
             return
@@ -108,6 +109,25 @@ extension CoreTests {
             _ = try await cancelled.value
             preconditionFailure("Cancelled OPDS request returned data")
         } catch is CancellationError {} catch let error as URLError where error.code == .cancelled {}
+        let stalled = request("waiting")
+        let partial = folder.appendingPathComponent("cancelled.part")
+        let (events, signal) = AsyncStream<Int64>.makeStream()
+        let active = Task {
+            defer { signal.finish() }
+            return try await channel.load(stalled,limit:8,to:partial) { update in
+                signal.yield(update.received)
+            }
+        }
+        for await received in events where received > 0 {
+            precondition(received == 3 && disk.fileExists(atPath:partial.path))
+            active.cancel()
+            break
+        }
+        do {
+            _ = try await active.value
+            preconditionFailure("An interrupted OPDS download returned a file")
+        } catch is CancellationError {} catch let error as URLError where error.code == .cancelled {}
+        precondition(active.isCancelled && !disk.fileExists(atPath:partial.path))
         let memory = try await channel.load(pending,limit:8)
         precondition(memory == expected)
         precondition(OPDSResponseError.canRetry(URLError(.networkConnectionLost)))
