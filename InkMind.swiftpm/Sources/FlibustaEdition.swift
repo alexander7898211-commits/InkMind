@@ -51,6 +51,7 @@ private struct EditionCover: View {
     let item: OPDSBook
     let paper: Paper
     let accent: Color
+    var canLoad = true
     @State private var displayed: (url:URL,image:UIImage)?
 
     private var artwork: UIImage? {
@@ -80,7 +81,8 @@ private struct EditionCover: View {
             .clipShape(RoundedRectangle(cornerRadius:3))
             .shadow(color:.black.opacity(InkMode.active ? 0 : 0.15),radius:3,x:1,y:3)
             .accessibilityHidden(true)
-            .task(id:item.cover) {
+            .task(id:canLoad ? item.cover : nil) {
+                guard canLoad else { return }
                 if displayed?.url != item.cover { displayed = nil }
                 guard let url = item.cover, displayed == nil,
                       let image = await OPDSArtwork.thumbnail(url), !Task.isCancelled else { return }
@@ -119,24 +121,32 @@ struct EditionTile: View {
     @ObservedObject var library: Library
     @ObservedObject var store: FlibustaStore
     @ObservedObject var discovery: FlibustaDiscovery
-    let show: () -> Void
+    let canLoad: Bool
+    let show: (OPDSBook) -> Void
     let read: (Book) -> Void
+    @State private var details: OPDSBook?
+
+    private var book: OPDSBook {
+        guard item.needsDetails, let details, details.id == item.id else { return item }
+        return details
+    }
 
     var body: some View {
+        let edition = book
         VStack(alignment:.leading,spacing:4) {
-            Button(action:show) {
+            Button { show(edition) } label: {
                 VStack(alignment:.leading,spacing:7) {
-                    EditionCover(item:item,paper:paper,accent:accent)
+                    EditionCover(item:edition,paper:paper,accent:accent,canLoad:canLoad)
                         .overlay(alignment:.bottomLeading) {
-                            IllustrationBadge(status:store.pictureStatus(item),paper:paper)
+                            IllustrationBadge(status:store.pictureStatus(edition),paper:paper)
                         }
-                    Text(item.title).font(.system(.subheadline,design:.serif).bold()).lineLimit(2,reservesSpace:true)
-                    Text(item.author.isEmpty ? item.genre : item.author)
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(edition.title).font(.system(.subheadline,design:.serif).bold()).lineLimit(2,reservesSpace:true)
+                    Text(edition.author.isEmpty ? edition.genre : edition.author)
+                        .font(.caption).foregroundStyle(.secondary).lineLimit(1,reservesSpace:true)
                 }.multilineTextAlignment(.leading).frame(maxWidth:.infinity,alignment:.leading)
                     .contentShape(Rectangle())
             }.overlay(alignment:.topTrailing) {
-                SaveEdition(item:item,paper:paper,accent:accent,discovery:discovery,compact:true)
+                SaveEdition(item:edition,paper:paper,accent:accent,discovery:discovery,compact:true)
             }
             HStack(spacing:5) {
                 if let local = library.books.first(where:{$0.catalogSource == item.sourceID}) {
@@ -144,17 +154,27 @@ struct EditionTile: View {
                 } else if store.active?.id == item.id {
                     EditionDownloadProgress(state:store.transferState,accent:accent)
                         .layoutPriority(1)
-                } else if let file = item.formats.first, !item.needsDetails {
+                } else if let file = edition.formats.first {
                     Button {
-                        store.download(item,format:file,into:library)
+                        store.download(edition,format:file,into:library)
                     } label: {
                         Label(file.external ? "В «Файлы»" : file.label,systemImage:"arrow.down.circle")
                     }.disabled(store.active != nil)
                 } else {
-                    Button("Подробнее",action:show)
+                    Button("Подробнее") { show(edition) }
                 }
                 Spacer(minLength:0)
             }.font(.caption.weight(.medium)).foregroundStyle(accent).frame(minHeight:38)
+        }
+        // Search results on the website contain titles before covers and formats.
+        // Only fetch details for tiles that stay onscreen after a scroll.
+        .task(id:canLoad && item.needsDetails ? item.id : nil,priority:.utility) {
+            guard canLoad, edition.needsDetails else { return }
+            try? await Task.sleep(for:.milliseconds(140))
+            guard !Task.isCancelled,
+                  let result = try? await FlibustaClient.tileDetails(item),
+                  !Task.isCancelled, result.id == item.id else { return }
+            details = result
         }
     }
 }
@@ -170,7 +190,7 @@ struct FlibustaEdition: View {
     let read: (Book) -> Void
     let series: (String, URL) -> Void
     @State private var details: OPDSBook?
-    @State private var failed = false
+    @State private var failure: String?
     @State private var attempt = UUID()
     @State private var checking = false
     @State private var previewFailed = false
@@ -210,12 +230,12 @@ struct FlibustaEdition: View {
         }
         .task(id:attempt) {
             guard item.needsDetails else { return }
-            failed = false
+            failure = nil
             do {
                 let more = try await FlibustaClient.details(item)
                 if !Task.isCancelled { details = more }
             } catch {
-                if !Task.isCancelled { failed = true }
+                if !Task.isCancelled { failure = FlibustaStore.message(error) }
             }
         }
         .task(id:PictureRequest(needsDetails:book.needsDetails, retry:previewAttempt)) {
@@ -271,15 +291,24 @@ struct FlibustaEdition: View {
                     }.foregroundStyle(accent)
                 } else { Text(book.series).font(.subheadline) }
             }
-            Text([book.genre,book.year,book.language.uppercased()].filter{!$0.isEmpty}.joined(separator:" · "))
-                .font(.subheadline).foregroundStyle(.secondary)
+            let metadata = [book.genre,book.year,book.language.uppercased()].filter{!$0.isEmpty}.joined(separator:" · ")
+            if !metadata.isEmpty { Text(metadata).font(.subheadline).foregroundStyle(.secondary) }
             if let day = book.addedDay ?? item.addedDay {
                 Label("В каталоге · \(DatedEditions.label(for:day))",systemImage:"calendar").font(.subheadline)
             }
-            if !book.needsDetails || failed || store.pictureStatus(book) != .unknown {
+            if !book.needsDetails || failure != nil || store.pictureStatus(book) != .unknown {
                 illustrationInfo
             }
             actions
+            if book.needsDetails {
+                if let failure {
+                    Text(failure).font(.subheadline).foregroundStyle(.secondary)
+                    Button("Повторить") { attempt = UUID() }.foregroundStyle(accent).frame(minHeight:44)
+                } else {
+                    ProgressView(book.formats.isEmpty ? "Получаю форматы" : "Загружаю описание")
+                        .font(.subheadline)
+                }
+            }
         }.frame(maxWidth:.infinity,alignment:.leading)
     }
 
@@ -297,11 +326,6 @@ struct FlibustaEdition: View {
             .padding(.horizontal,16).padding(.vertical,12)
             .frame(maxWidth:350,alignment:.leading)
             .background(accent.opacity(0.07),in:RoundedRectangle(cornerRadius:7))
-        } else if item.needsDetails && details == nil {
-            if failed {
-                Text("Не удалось загрузить данные издания.").font(.subheadline).foregroundStyle(.secondary)
-                Button("Повторить") { attempt = UUID() }.foregroundStyle(accent)
-            } else { ProgressView("Получаю форматы") }
         } else if let first = book.formats.first {
             VStack(alignment:.leading,spacing:12) {
                 Button { store.download(book,format:first,into:library) } label: {
@@ -323,6 +347,6 @@ struct FlibustaEdition: View {
                     }
                 }
             }.disabled(store.active != nil)
-        } else { Text("Нет доступного файла").font(.footnote).foregroundStyle(.secondary) }
+        } else if !book.needsDetails { Text("Нет доступного файла").font(.footnote).foregroundStyle(.secondary) }
     }
 }

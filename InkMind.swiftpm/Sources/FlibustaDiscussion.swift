@@ -20,6 +20,8 @@ private final class DiscussionConnection: NSObject, URLSessionTaskDelegate, @unc
 
     static func fetch(_ target: FlibustaCommunity.Target, page: Int) async throws -> FlibustaCommunity {
         guard let url = target.url(page:page) else { throw URLError(.badURL) }
+        if case .reviews(let id) = target, page == 0,
+           let saved = await FlibustaClient.cachedReviews(id) { return saved }
         var request = URLRequest(url:url,timeoutInterval:18)
         request.setValue("InkMind (iPad)",forHTTPHeaderField:"User-Agent")
         request.setValue("text/html",forHTTPHeaderField:"Accept")

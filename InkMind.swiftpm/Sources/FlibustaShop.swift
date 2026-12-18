@@ -249,7 +249,7 @@ struct FlibustaShop: View {
                     suggestion("Анна Каренина","Лев Толстой")
                 }
             }
-            Text("Флибуста · OPDS. Для поиска и загрузки нужен интернет. Ваши заметки остаются на iPad.")
+            Text("Для поиска и загрузки книг с сайта «Флибусты» нужен интернет. Ваши заметки остаются на iPad.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
     }
@@ -312,7 +312,8 @@ struct FlibustaShop: View {
 
     private func tile(_ item: OPDSBook) -> some View {
         EditionTile(item:item,paper:paper,accent:accent,library:library,store:store,discovery:discovery,
-                    show:{ focused = false; selected = item },read:read)
+                    canLoad:selected == nil && !forum && store.export == nil,
+                    show:{ edition in focused = false; selected = edition },read:read)
     }
 
     @ViewBuilder private var results: some View {
@@ -332,7 +333,9 @@ struct FlibustaShop: View {
                             Image(systemName:"person.crop.circle").font(.title2).foregroundStyle(accent)
                             VStack(alignment:.leading,spacing:5) {
                                 Text(author.name).font(.system(.headline,design:.serif))
-                                Text(author.count).font(.subheadline).foregroundStyle(.secondary)
+                                if !author.count.isEmpty {
+                                    Text(author.count).font(.subheadline).foregroundStyle(.secondary)
+                                }
                             }.multilineTextAlignment(.leading)
                             Spacer()
                             Image(systemName:"chevron.right").font(.footnote)

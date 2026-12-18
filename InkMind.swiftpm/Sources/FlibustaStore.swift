@@ -315,9 +315,7 @@ final class FlibustaStore: ObservableObject {
             do {
                 let more: OPDSPage
                 if let next {
-                    let words = selected == nil && mode == .authors ?
-                        Flibusta.normalized(term).components(separatedBy:" ") : []
-                    more = try await FlibustaClient.page(next,matching:words)
+                    more = try await FlibustaClient.page(next)
                 } else if let selected {
                     more = try await FlibustaClient.page(selected.books)
                 } else {
@@ -404,7 +402,7 @@ final class FlibustaStore: ObservableObject {
         }
     }
 
-    private static func message(_ error: Error) -> String {
+    static func message(_ error: Error) -> String {
         if let network = error as? URLError {
             if network.code == .notConnectedToInternet { return "Для «Флибусты» нужен интернет. Скачанные книги можно читать без сети." }
             if network.code == .timedOut { return "Сервер «Флибусты» долго не отвечает. Повторите попытку позже." }

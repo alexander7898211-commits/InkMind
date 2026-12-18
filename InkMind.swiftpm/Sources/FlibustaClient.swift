@@ -220,7 +220,7 @@ actor OPDSPageCache {
 
     func get(_ url:URL, now:TimeInterval = ProcessInfo.processInfo.systemUptime) -> OPDSPage? {
         guard let entry = entries[url] else { return nil }
-        let ttl:TimeInterval = url.path.hasPrefix("/opds/new") ? 45 : 240
+        let ttl:TimeInterval = url.path == "/new" ? 45 : 240
         guard now - entry.time < ttl else { entries[url] = nil; return nil }
         return entry.page
     }
@@ -231,6 +231,102 @@ actor OPDSPageCache {
         if entries[url] == nil, entries.count >= capacity,
            let oldest = entries.min(by:{ $0.value.time < $1.value.time }) { entries[oldest.key] = nil }
         entries[url] = (now,page)
+    }
+}
+
+// Coalesce repeated requests for a visible tile and its detail view. Reserve a
+// third network slot for a book the reader explicitly opens while scrolling.
+private actor EditionPages {
+    private struct Entry {
+        let bytes:Data
+        let date:TimeInterval
+    }
+    private final class Job {
+        let id = UUID()
+        let item:OPDSBook
+        var opened = false
+        var task:Task<Void,Never>?
+        var waiters = [UUID:CheckedContinuation<Data,Error>]()
+        init(_ item:OPDSBook) { self.item = item }
+    }
+    private var cache = [String:Entry]()
+    private var jobs = [String:Job]()
+    private var queue = [String]()
+    private var running = 0
+
+    func cached(_ id:String) -> Data? {
+        guard let entry = cache[id] else { return nil }
+        guard ProcessInfo.processInfo.systemUptime - entry.date < 240 else {
+            cache[id] = nil
+            return nil
+        }
+        return entry.bytes
+    }
+
+    func data(_ item:OPDSBook, opened:Bool) async throws -> Data {
+        guard Flibusta.validID(item.id) else { throw OPDSFailure.badFeed }
+        try Task.checkCancellation()
+        if let hit = cached(item.id) { return hit }
+        let ticket = UUID()
+        return try await withTaskCancellationHandler(operation:{
+            try await withCheckedThrowingContinuation { (reply:CheckedContinuation<Data,Error>) in
+                guard !Task.isCancelled else { reply.resume(throwing:CancellationError()); return }
+                let job = jobs[item.id] ?? Job(item)
+                if jobs[item.id] == nil { jobs[item.id] = job; queue.append(item.id) }
+                job.waiters[ticket] = reply
+                if opened {
+                    job.opened = true
+                    if job.task == nil {
+                        queue.removeAll { $0 == item.id }
+                        queue.insert(item.id,at:0)
+                    }
+                }
+                pump()
+            }
+        },onCancel:{
+            Task { await self.cancel(item.id,ticket:ticket) }
+        })
+    }
+
+    private func cancel(_ id:String,ticket:UUID) {
+        guard let job = jobs[id], let reply = job.waiters.removeValue(forKey:ticket) else { return }
+        reply.resume(throwing:CancellationError())
+        guard job.waiters.isEmpty else { return }
+        jobs[id] = nil
+        queue.removeAll { $0 == id }
+        job.task?.cancel()
+    }
+
+    private func pump() {
+        while let id = queue.first, let job = jobs[id], running < (job.opened ? 3 : 2) {
+            queue.removeFirst()
+            running += 1
+            let key = job.id
+            job.task = Task { [item = job.item] in
+                do {
+                    let bytes = try await FlibustaClient.readEditionPage(item)
+                    try Task.checkCancellation()
+                    finish(id,key,.success(bytes))
+                } catch { finish(id,key,.failure(error)) }
+            }
+        }
+    }
+
+    private func finish(_ id:String,_ key:UUID,_ result:Result<Data,Error>) {
+        running -= 1
+        defer { pump() }
+        guard let job = jobs[id], job.id == key else { return }
+        jobs[id] = nil
+        if case .success(let bytes) = result {
+            cache[id] = Entry(bytes:bytes,date:ProcessInfo.processInfo.systemUptime)
+            var size = cache.values.reduce(0) { $0 + $1.bytes.count }
+            while cache.count > 80 || size > 6 * 1024 * 1024 {
+                guard let oldest = cache.min(by:{ $0.value.date < $1.value.date }) else { break }
+                size -= oldest.value.bytes.count
+                cache[oldest.key] = nil
+            }
+        }
+        for reply in job.waiters.values { reply.resume(with:result) }
     }
 }
 
@@ -247,6 +343,8 @@ enum FlibustaClient {
     private static let covers = OPDSChannel(connections:4,timeout:18)
     private static let books = OPDSChannel(connections:1,timeout:600)
     private static let pages = OPDSPageCache()
+    private static let cards = OPDSChannel(connections:3,timeout:22)
+    private static let editions = EditionPages()
     private static let previews:URLSession = {
         let config = URLSessionConfiguration.ephemeral
         OPDSChannel.configure(config,connections:1,timeout:12)
@@ -254,7 +352,7 @@ enum FlibustaClient {
     }()
     private static let userAgent: String = {
         let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "iPad"
-        return "InkMind/\(version) (iPad; OPDS)"
+        return "InkMind/\(version) (iPad)"
     }()
     private static func request(_ url:URL, timeout:Double) -> URLRequest {
         var request = URLRequest(url:url,timeoutInterval:timeout)
@@ -266,22 +364,46 @@ enum FlibustaClient {
         try await covers.load(request(url,timeout:12),limit:4_000_000)
     }
 
-    static func fetch(_ url:URL, limit:Int, timeout:Double = 20) async throws -> Data {
-        let channel = url.path == "/opds/search" ? searchChannel : catalog
-        return try await channel.load(request(url,timeout:timeout),limit:limit)
-    }
-
-    private static func listHTML(_ url:URL, timeout:Double = 16) async throws -> String {
-        let data = try await fetch(url,limit:1_000_000,timeout:timeout)
+    private static func listHTML(_ url:URL, limit:Int = 1_000_000, timeout:Double = 16) async throws -> String {
+        let channel = url.path == "/booksearch" ? searchChannel : catalog
+        var page = request(url,timeout:timeout)
+        page.setValue("text/html",forHTTPHeaderField:"Accept")
+        let data = try await channel.load(page,limit:limit)
+        try Task.checkCancellation()
         guard let html = String(data:data,encoding:.utf8) else { throw OPDSFailure.badFeed }
         return html
     }
 
-    static func details(_ item:OPDSBook) async throws -> OPDSBook {
+    fileprivate static func readEditionPage(_ item:OPDSBook) async throws -> Data {
+        guard Flibusta.validID(item.id) else { throw OPDSFailure.badFeed }
+        let url = Flibusta.base.appendingPathComponent("b/\(item.id)")
+        var page = request(url,timeout:15)
+        page.setValue("text/html",forHTTPHeaderField:"Accept")
+        let data = try await cards.load(page,limit:FlibustaCommunity.maxBytes)
+        guard let html = String(data:data,encoding:.utf8),
+              CatalogDates.editionMarker(html,id:item.id) != nil else { throw OPDSFailure.badFeed }
+        return data
+    }
+
+    static func cachedReviews(_ id:String) async -> FlibustaCommunity? {
+        guard let data = await editions.cached(id) else { return nil }
+        return FlibustaCommunity.parse(data,target:.reviews(id))
+    }
+
+    private static func loadDetails(_ item:OPDSBook, opened:Bool) async throws -> OPDSBook {
         guard item.needsDetails else { return item }
-        guard let id = Int(item.id), id > 0 else { throw OPDSFailure.badFeed }
-        let html = try await listHTML(Flibusta.base.appendingPathComponent("b/\(id)"))
+        let data = try await editions.data(item,opened:opened)
+        try Task.checkCancellation()
+        guard let html = String(data:data,encoding:.utf8) else { throw OPDSFailure.badFeed }
         return try CatalogDates.details(html,for:item)
+    }
+
+    static func details(_ item:OPDSBook) async throws -> OPDSBook {
+        try await loadDetails(item,opened:true)
+    }
+
+    static func tileDetails(_ item:OPDSBook) async throws -> OPDSBook {
+        try await loadDetails(item,opened:false)
     }
 
     static func samplePictures(_ item:OPDSBook) async throws -> EditionIllustrations {
@@ -302,106 +424,53 @@ enum FlibustaClient {
         return .inconclusive
     }
 
-    private static func dates(_ number:Int) async -> [String:String] {
-        let path = number == 0 ? "/new" : "/new?page=\(number)"
-        guard let url = Flibusta.link(path,in:Flibusta.base),
-              let html = try? await listHTML(url,timeout:7) else { return [:] }
-        return CatalogDates.additions(html)
-    }
-
-    // The date index is supplementary. The shop displays the OPDS page before
-    // requesting this separate HTML index and only matches dates by edition ID.
-    static func additionDays(_ number:Int, count:Int) async -> [String:String] {
-        guard (0...10000).contains(number), count > 0 else { return [:] }
-        let offset = number * 20
-        async let days = dates(offset / 50)
-        if offset % 50 + count > 50 {
-            let extra = await dates(offset / 50 + 1)
-            return await days.merging(extra,uniquingKeysWith:{ current,_ in current })
-        }
-        return await days
-    }
-
     private static func readPage(_ url:URL) async throws -> OPDSPage {
         let path = url.pathComponents
-        if url == Flibusta.genres {
-            if let bytes = try? await fetch(url,limit:3_000_000),
-               let index = try? OPDSParser.parse(bytes,from:url), !index.sections.isEmpty {
-                return index
+        if url.path == "/g" {
+            let group = URLComponents(url:url,resolvingAgainstBaseURL:false)?
+                .queryItems?.first(where:{ $0.name == "group" })?.value
+            let html = try await listHTML(Flibusta.genres)
+            return try CatalogDates.genres(html,group:group)
+        }
+        if url.path == "/booksearch" {
+            // Retry a transient connection problem once without changing the route.
+            let html:String
+            do { html = try await listHTML(url,timeout:10) }
+            catch {
+                try Task.checkCancellation()
+                guard OPDSResponseError.canRetry(error) else { throw error }
+                html = try await listHTML(url,timeout:16)
             }
-            try Task.checkCancellation()
-            let html = try await listHTML(Flibusta.base.appendingPathComponent("g"))
-            return try CatalogDates.genres(html)
+            return try CatalogDates.webSearch(html,from:url)
         }
-        if path.count == 4, path[1] == "opds", path[2] == "genres" {
-            let html = try await listHTML(Flibusta.base.appendingPathComponent("g"))
-            return try CatalogDates.genres(html,group:path[3])
+        if path.count == 3 && path[1] == "g" {
+            return try CatalogDates.books(try await listHTML(url),from:url)
         }
-        if path.count == 3, path[1] == "g" {
-            let html = try await listHTML(url)
-            return try CatalogDates.books(html,from:url)
+        if url.path == "/new" || (path.count == 3 && ["a","s"].contains(path[1]) && Flibusta.validID(path[2])) {
+            let html = try await listHTML(url,limit:4_000_000,timeout:22)
+            return try CatalogDates.webList(html,from:url)
         }
-        let bytes = try await fetch(url,limit:3_000_000)
-        try Task.checkCancellation()
-        return try OPDSParser.parse(bytes,from:url)
+        throw OPDSFailure.badFeed
     }
 
-    static func page(_ url:URL, matching words:[String] = [], refresh:Bool = false) async throws -> OPDSPage {
+    static func page(_ url:URL, refresh:Bool = false) async throws -> OPDSPage {
         guard Flibusta.trusted(url) else { throw OPDSFailure.unavailable }
         try Task.checkCancellation()
-        var page:OPDSPage
-        if !refresh, let saved = await pages.get(url) { page = saved }
-        else {
-            page = try await readPage(url)
-            try Task.checkCancellation()
-            await pages.put(page,for:url)
-        }
-        if words.count > 1 {
-            page.authors.removeAll { author in
-                let name = Flibusta.normalized(author.name)
-                return !words.allSatisfy { name.contains($0) }
-            }
-        }
+        if !refresh, let saved = await pages.get(url) { return saved }
+        let page = try await readPage(url)
+        try Task.checkCancellation()
+        await pages.put(page,for:url)
         return page
     }
 
     static func search(_ query: String, scope: Flibusta.Scope) async throws -> OPDSPage {
         guard let url = Flibusta.search(query,scope:scope) else { throw OPDSFailure.badFeed }
-        let words = Flibusta.normalized(query).components(separatedBy:" ")
-        guard scope == .authors, words.count > 1 else { return try await page(url) }
-        // Search both possible surnames concurrently. The first complete match
-        // wins; a failed speculative query must not mask a successful one.
-        let candidates = [words.last!,words[0]].sorted { $0.count > $1.count }
-        return try await withThrowingTaskGroup(of:(Int,OPDSPage).self) { group in
-            for (index,word) in candidates.enumerated() {
-                if index > 0 && word == candidates[0] { continue }
-                guard let endpoint = Flibusta.search(word,scope:.authors) else { continue }
-                group.addTask { (index,try await page(endpoint,matching:words)) }
-            }
-            var empty: (Int,OPDSPage)?
-            var failure:Error?
-            while let result = await group.nextResult() {
-                try Task.checkCancellation()
-                switch result {
-                case .success(let (index,matches)):
-                    if !matches.authors.isEmpty {
-                        group.cancelAll()
-                        return matches
-                    }
-                    if empty == nil || (matches.next != nil && (empty?.1.next == nil || index == 0)) {
-                        empty = (index,matches)
-                    }
-                case .failure(let error): failure = error
-                }
-            }
-            if let empty, empty.1.next != nil || failure == nil { return empty.1 }
-            throw failure ?? OPDSFailure.unavailable
-        }
+        return try await page(url)
     }
 
     static func download(_ item:OPDSBook, format:OPDSFormat, folder:URL,
                          progress:@escaping @Sendable (OPDSProgress)->Void) async throws -> URL {
-        guard let url = item.links[format] else { throw OPDSFailure.wrongFile }
+        guard let url = item.directFile(format) else { throw OPDSFailure.wrongFile }
         let partial = folder.appendingPathComponent("payload.part")
         defer { try? FileManager.default.removeItem(at:partial) }
         var fileRequest = request(url,timeout:40)

@@ -148,16 +148,16 @@ extension CoreTests {
         let stale = await cache.get(Flibusta.newBooks,now:100)
         let expired = await cache.get(same,now:242)
         precondition(hit?.authors.first?.id == "23" && miss == nil && stale == nil && expired == nil)
-        print("Offline OPDS transfers, progress, size limits, HTTP errors, truncation and cancellation passed")
+        print("Offline file transfers, progress, size limits, HTTP errors, truncation and cancellation passed")
     }
 
     static func testOPDS() throws {
         guard let url = Flibusta.search("  Ёж   & +  ",scope:.books) else { preconditionFailure() }
         let params = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems
-        precondition(params?.last?.value == "еж & +" && params?.count == 2)
+        precondition(params?.first?.value == "еж & +" && params?.count == 2)
         precondition(!url.absoluteString.contains("+"))
         precondition(Flibusta.search(" ",scope:.authors) == nil)
-        precondition(Flibusta.search("Белова",scope:.authors)?.query?.contains("searchType=authors") == true)
+        precondition(Flibusta.search("Белова",scope:.authors)?.query?.contains("cha=on") == true)
         for link in ["http://flibusta.is/b/1/download","https://flibusta.is.evil.example/b/2/download",
                      "//other.example/opds/search","file:///tmp/x","https://user@flibusta.is/b/1",
                      "https://flibusta.is:123/b/5","/admin"] {
@@ -165,54 +165,30 @@ extension CoreTests {
         }
         precondition(Flibusta.link("https://static.flibusta.is:443/converter/get/convert?out=epub",in:url) != nil)
         precondition(Flibusta.link("https://static.flibusta.is/b.fb2/title.fb2.zip",in:url) != nil)
-        let feed = """
-        <feed xmlns="http://www.w3.org/2005/Atom" xmlns:dc="http://purl.org/dc/terms/">
-          <link rel="next" href="/opds/search?searchTerm=next&amp;pageNumber=1"/>
-          <entry><title>Звёздный порт</title>
-            <author><name>Белова Ирина</name></author><author><name>Иванов Никита</name></author>
-            <category label="Фантастика"/><dc:language>ru</dc:language><dc:issued>2025</dc:issued>
-            <content type="text/html">&lt;p&gt;О звёздах &amp;amp; море.&lt;/p&gt;&lt;br/&gt;Год издания: 2025&lt;br/&gt;Размер: 20 Kb</content>
-            <link rel="http://opds-spec.org/image" href="/i/42/cover.jpg"/>
-            <link rel="http://opds-spec.org/acquisition/open-access" type="application/fb2+zip" href="/b/42/fb2/opds"/>
-            <link rel="http://opds-spec.org/acquisition/open-access" type="application/epub+zip" href="/b/42/epub/opds"/>
-            <link rel="http://opds-spec.org/acquisition/sample" type="application/pdf" href="/b/42/download"/>
-            <link rel="alternate" href="/b/42"/>
-          </entry>
-          <entry><title>Скан</title><content>Формат: pdf</content>
-            <link rel="http://opds-spec.org/acquisition/open-access" type="application/pdf" href="/b/43/download"/>
-          </entry>
-          <entry><title>Рассказ</title><summary><![CDATA[<p>История.</p>]]></summary>
-            <link rel="http://opds-spec.org/acquisition" type="application/fb2+zip" href="/b/44/download"/>
-          </entry>
-          <entry><title>Белова Ирина</title><content type="text">2 книги</content>
-            <link type="application/atom+xml;profile=opds-catalog" href="/opds/author/31"/>
-          </entry>
-        </feed>
-        """
-        let page = try OPDSParser.parse(Data(feed.utf8),from:url)
-        precondition(page.books.count == 3 && page.authors.count == 1)
-        let first = page.books[0]
-        precondition(first.formats == [.epub,.fb2] && first.sourceID == "flibusta:42")
-        let legacy = Classic(id:42,path:"book.txt",title:first.title,author:first.author,genre:first.genre,words:3,bytes:12,digest:"")
-        precondition(legacy.sourceID == "victorvwier/russian_literature/42")
-        precondition(CatalogOrigin(sourceID:legacy.sourceID) == .github)
-        precondition(CatalogOrigin(sourceID:first.sourceID) == .flibusta)
-        precondition(CatalogOrigin(sourceID:nil) == nil && CatalogOrigin(sourceID:"personal") == nil)
-        precondition(first.blurb == "О звёздах & море." && first.genre == "Фантастика")
-        precondition(first.cover?.absoluteString == "https://flibusta.is/i/42/cover.jpg")
-        try testEditionArt(first)
-        precondition(first.year == "2025" && first.language == "ru" && first.author == "Белова Ирина, Иванов Никита")
-        precondition(page.books[1].formats == [.pdf] && page.books[1].blurb.isEmpty && page.books[1].cover == nil)
-        precondition(page.books[2].formats == [.fb2] && page.books[2].blurb == "История.")
-        precondition(page.authors[0].books.path == "/opds/author/31/alphabet")
-        precondition(page.next?.query == "searchTerm=next&pageNumber=1")
+        let author = OPDSAuthor(id:"31",name:"Ирина Белова",count:"2 книги")
+        precondition(author.books.path == "/a/31" && author.books.query == "order=a")
+        precondition(Flibusta.link("/opds/search",in:url) == nil)
+        precondition(Flibusta.link("/b/42/epub/opds",in:url) == nil)
+        precondition(Flibusta.link("/b/42/epub",in:url)?.path == "/b/42/epub")
+        let old = OPDSBook(id:"42",title:"Звёздный порт",author:"Ирина Белова",genre:"",year:"",language:"ru",
+            blurb:"",cover:Flibusta.link("/i/42/cover.jpg",in:url),
+            links:[.fb2:Flibusta.base.appendingPathComponent("b/42/fb2/opds"),
+                   .epub:Flibusta.base.appendingPathComponent("b/91/epub")],
+            seriesURL:Flibusta.base.appendingPathComponent("opds/sequencebooks/8"))
+        let restored = try JSONDecoder().decode(OPDSBook.self,from:JSONEncoder().encode(old)).directEdition
+        precondition(restored.id == old.id && restored.title == old.title && restored.cover == old.cover)
+        precondition(restored.needsDetails && restored.links.isEmpty && restored.seriesURL == nil)
+        precondition(old.directFile(.epub) == nil && old.directFile(.fb2) == nil)
+        var page = OPDSPage()
+        page.books = [restored]
+        page.authors = [author]
         var merged = OPDSPage()
         merged.append(page)
         merged.append(page)
-        precondition(merged.books.count == 3 && merged.authors.count == 1)
-        for invalid in ["<html>login</html>","<feed><entry>", "<!DOCTYPE feed><feed/>"] {
-            precondition((try? OPDSParser.parse(Data(invalid.utf8),from:url)) == nil)
-        }
+        precondition(merged.books.count == 1 && merged.authors.count == 1)
+        try testEditionArt(restored)
+        try testWebSearch()
+        try testWebLists()
         try testOPDSBrowsing()
 
         func fixture(_ name: String) throws -> Data {
@@ -230,7 +206,7 @@ extension CoreTests {
         for format in OPDSFormat.allCases {
             precondition((try? format.document(Data("<html>error</html>".utf8))) == nil)
         }
-        print("OPDS search, book cards, format selection, archive extraction and import passed")
+        print("Direct catalog, legacy favorites, book cards, format selection, archive extraction and import passed")
     }
 
     private static func testEditionArt(_ item:OPDSBook) throws {
@@ -274,43 +250,36 @@ extension CoreTests {
     }
 
     private static func testOPDSBrowsing() throws {
-        let groups = """
-        <feed><title>Жанры</title>
-        <entry><title>Проза</title><content>Книги в жанре Проза</content>
-          <link href="/opds/genres/%D0%9F%D1%80%D0%BE%D0%B7%D0%B0" type="application/atom+xml;profile=opds-catalog" /></entry>
-        <entry><title>Сказка</title><content>15 новых книг</content>
-          <link href="/opds/new/0/newgenres/12" type="application/atom+xml;profile=opds-catalog" /></entry>
-        <entry><title>Реклама</title><link href="//example.org/opds/genres/fiction" type="application/atom+xml" /></entry>
-        </feed>
-        """
-        let result = try OPDSParser.parse(Data(groups.utf8),from:Flibusta.genres)
-        var merged = OPDSPage()
-        merged.append(result)
-        merged.append(result)
-        precondition(merged.sections.count == 2 && merged.title == "Жанры")
-        precondition(merged.sections[0].count.isEmpty && merged.sections[1].count == "15 новых книг")
         let index = """
         <h3>Проза</h3><ul><li> <a name="prose"><a href="/g/prose">Роман</a> (prose) - 234
         </ul><h3>Поэзия</h3><li> <a href="/g/verse">Лирика</a> (verse) - 29
         """
         let fallback = try CatalogDates.genres(index)
         precondition(fallback.sections.map(\.title) == ["Проза","Поэзия"])
-        let genres = try CatalogDates.genres(index,group:merged.sections[0].url.lastPathComponent)
+        var merged = OPDSPage()
+        merged.append(fallback)
+        merged.append(fallback)
+        precondition(merged.sections.count == 2 && Flibusta.genres.path == "/g")
+        let group = URLComponents(url:merged.sections[0].url,resolvingAgainstBaseURL:false)?.queryItems?.first?.value
+        precondition(group == "Проза")
+        let genres = try CatalogDates.genres(index,group:group)
         precondition(genres.sections.count == 1 && genres.sections[0].count == "234")
         let books = """
         <h1 class="title">Роман</h1><h4>29.02.2024</h4>
         <h5><a href="/a/41">Ирина Белова</a></h5><a href="/b/52">Север [с иллюстрациями]</a><br>
-        <a href="/b/53">Юг</a><br><div class="item-list"><a href="/g/7?page=1">2</a>
+        <a href="/b/53">Юг</a><br><div class="item-list"><a href="/g/prose?page=1">2</a>
         """
         let list = try CatalogDates.books(books,from:genres.sections[0].url)
         precondition(list.books.count == 2 && list.books[1].author == "Ирина Белова")
         precondition(list.books[0].illustrations == .listed && list.books[1].illustrations == .unknown && list.books[1].needsDetails)
         precondition(list.books[0].addedDay == "2024-02-29" && list.next?.query == "page=1")
+        let wrongPager = try CatalogDates.books(books.replacingOccurrences(of:"/g/prose?",with:"/g/verse?"),from:genres.sections[0].url)
+        precondition(wrongPager.next == nil)
         let details = """
         <script>var bookId = 52</script><a href="/a/41">Ирина Белова</a>
         <a href="/b/52/fb2">(fb2)</a><a href="/b/52/epub">(epub)</a>
         <a href="/b/53/pdf">(pdf)</a><a href="https://example.org/b/52/docx">(docx)</a>
-        издание 1991 г. Добавлена: 29.02.2024 <img src="/i/52/52/img.jpg" alt="Cover image"/>
+        издание 1991 г. <a href="/s/8">Мир</a> Добавлена: 29.02.2024 <img src="/i/52/52/img.jpg" alt="Cover image"/>
         <h2>Аннотация</h2><p>Книга о море.</p><hr/><p>Текст отзыва</p>
         """
         let full = try CatalogDates.details(details,for:list.books[0])
@@ -319,21 +288,99 @@ extension CoreTests {
         precondition((try? CatalogDates.details(details,for:list.books[1])) == nil)
         let saved = try JSONDecoder().decode(OPDSBook.self,from:JSONEncoder().encode(full))
         precondition(saved.links == full.links && saved.id == full.id)
-        let newItems = """
-        <feed><title>Новинки</title><link rel="next" href="/opds/new/1/new/"/>
-        <entry><title>Луна</title><updated>2026-03-19T10:00:00+01:00</updated>
-        <link href="/opds/sequencebooks/8" rel="related" type="application/atom+xml"/>
-        <content><![CDATA[<p>История.</p><br/>Формат: fb2<br/>Серия: Мир #2<br/>]]></content>
-        <link href="/b/52" rel="alternate"/></entry></feed>
+        precondition(saved.directFile(.epub)?.path == "/b/52/epub" && saved.directFile(.fb2)?.path == "/b/52/fb2")
+        precondition(saved.seriesURL?.path == "/s/8" && !saved.directEdition.needsDetails)
+        precondition(CatalogDates.day("31.02.2025") == nil)
+        precondition(CatalogDates.day("03.01.2026") == "2026-01-03")
+    }
+}
+
+extension CoreTests {
+    static func testWebSearch() throws {
+        let query = "Дом + Сад"
+        let bookURL = Flibusta.search(query,scope:.books)!
+        let authorURL = Flibusta.search(query,scope:.authors)!
+        precondition(bookURL.path == "/booksearch" && bookURL != authorURL)
+        let books = """
+        <h3>Найденные серии (1 - 1 из 1):</h3><ul><li><a href="/b/39">Серия</a></li></ul>
+        <div class="item-list"><ul class="pager"><li class="pager-next last"><a href="https://invalid.invalid/">Далее</a></li></ul></div>
+        <h3 style="margin-top: 10px;"> Найденные книги (1 - 2 из 4):</h3>
+        <ul><li><a href="/b/41"><b>Дом</b>ик &amp; сад</a> - <a href="/a/17">О. Садов</a>, <a href="/a/9">А. Мир</a></li>
+        <li><a href="/b/42"><span style="color: red">Дом</span>а</a></li>
+        <li><a href="/b/41">Повтор</a></li>
+        <li><a href="https://invalid.invalid/b/44">Чужая ссылка</a></li></ul>
+        <div id="sidebar-right"><ul><li><a href="/b/47">В боковой панели</a></li></ul></div>
         """
-        let latest = try OPDSParser.parse(Data(newItems.utf8),from:Flibusta.newBooks)
-        precondition(latest.books[0].addedDay == nil && latest.books[0].series == "Мир #2")
-        precondition(latest.books[0].seriesURL?.path == "/opds/sequencebooks/8")
-        precondition(latest.next?.absoluteString == "https://flibusta.is/opds/new/1/new/")
-        let days = CatalogDates.additions("""
-        <h4>03.01.2026</h4><input name="bchk52"><h4>02.01.2026</h4><input name="bchk51">
-        <h4>31.02.2025</h4><input name="bchk48">
-        """)
-        precondition(days == ["52":"2026-01-03","51":"2026-01-02"])
+        let page = try CatalogDates.webSearch(books,from:bookURL)
+        precondition(page.books.map(\.id) == ["41","42"] && page.authors.isEmpty)
+        precondition(page.books.map(\.title) == ["Домик & сад","Дома"] && page.books[0].author == "О. Садов, А. Мир")
+        precondition(page.books.allSatisfy { $0.needsDetails && $0.links.isEmpty })
+        let next = page.next!
+        precondition(next.absoluteString == bookURL.absoluteString + "&page=1")
+        let second = try CatalogDates.webSearch(books,from:next)
+        precondition(second.next?.absoluteString == bookURL.absoluteString + "&page=2")
+
+        let people = """
+        <h3>Найденные писатели (1 - 1 из 1):</h3><ul>
+        <li><a href="/a/17">О. <span>Сад</span>ов</a> (через синоним <a href="/a/84">Цветок</a>) (3 книги) (1 перевод)</li>
+        </ul>
+        """
+        let matches = try CatalogDates.webSearch(people,from:authorURL)
+        precondition(matches.authors.map(\.id) == ["17"] && matches.authors[0].name == "О. Садов")
+        precondition(matches.authors[0].count == "3 книги · 1 перевод" && matches.next == nil && matches.books.isEmpty)
+        let empty = try CatalogDates.webSearch(#"<form action="/booksearch"></form><p>Ничего не найдено.</p>"#,from:bookURL)
+        precondition(empty.books.isEmpty && empty.next == nil)
+        for invalid in [people, "<html>Ошибка доступа</html>", "<h3>Найденные книги</h3><ul>", "<div id='sidebar-right'>" + books] {
+            precondition((try? CatalogDates.webSearch(invalid,from:bookURL)) == nil)
+        }
+        print("Direct web search, aliases, pagination, missing results and sidebar isolation passed")
+    }
+}
+
+extension CoreTests {
+    static func testWebLists() throws {
+        let recent = """
+        <h1 class="title">Последние поступления</h1>
+        <h4>03.01.2026</h4>
+        <div class="g-example"><p class="genre"><a href="/g/17" class="genre" name="example">Рассказы</a></p>
+        <input name="bchk31"> - <a href="/b/31">Письмо</a> (пер. <a href="/a/15">Переводчик</a>)
+        (<a href="/s/7"><span class=h8>Акварели</span></a> - 8) <span style=size>384K</span>
+        <a href="/b/31/epub">(epub)</a> - <a href="/a/28">Мария Речная</a><p><p>О маяке.</p></p></div>
+        <h4>02.01.2026</h4>
+        <div class="g-example"><p class="genre"><a href="/g/17" class="genre" name="example">Рассказы</a></p>
+        <a href="/b/32">Флаг</a> <span style=size>227K</span> <a href="/b/32/download">(скачать pdf)</a></div>
+        <div class="item-list"><a href="/new?page=1&amp;unused=drop">2</a></div>
+        <div id="sidebar-right"><a href="/b/990">Вне списка</a> <span style=size>2K</span></div>
+        """
+        let arrivals = try CatalogDates.webList(recent,from:Flibusta.newBooks)
+        precondition(arrivals.books.map(\.id) == ["31","32"])
+        precondition(arrivals.books.map(\.addedDay) == ["2026-01-03","2026-01-02"])
+        let book = arrivals.books[0]
+        precondition(book.genre == "Рассказы" && book.author == "Мария Речная" && book.blurb == "О маяке.")
+        precondition(book.needsDetails && book.series == "Акварели" && book.seriesURL?.path == "/s/7")
+        precondition(book.links[.epub]?.path == "/b/31/epub" && arrivals.books[1].links[.pdf]?.path == "/b/32/download")
+        precondition(arrivals.next?.query == "sa=on&page=1")
+        let groups = try CatalogDates.webList(recent,from:Flibusta.newGenres)
+        precondition(groups.sections.count == 1 && groups.sections.first?.url.path == "/g/example")
+        precondition(groups.books.isEmpty && groups.next?.query == "page=1")
+
+        let author = """
+        <h1 class="title">Мария Речная</h1><a href="/b/111">Предисловие</a><span style=size>1K</span>
+        <form method="POST" action="/a/28"><a href="/b/31">Письмо</a> <span style=size>384K</span>
+        <a href="/b/31/fb2">(fb2)</a><br><a href="/b/31">Повтор</a> <span style=size>1K</span></form>
+        <h3>Впечатления</h3><a href="/b/991">Из отзывов</a> <span style=size>3K</span>
+        """
+        let works = try CatalogDates.webList(author,from:Flibusta.base.appendingPathComponent("a/28"))
+        precondition(works.books.count == 1 && works.books.first?.author == "Мария Речная")
+        precondition(works.books.first?.links[.fb2]?.path == "/b/31/fb2")
+        let series = """
+        <h1 class="title">Акварели</h1><table><tr><td><b>Авторы:</b></td><td><a href="/a/28">Мария Речная</a></td></tr></table>
+        <form action="/s/7"></form><input name="bchk31"> - 1. <a href="/b/31">Письмо</a>
+        (пер. <a href="/a/15">Переводчик</a>) <span style=size>384K</span> <a href="/b/31/epub">(epub)</a>
+        """
+        let volumes = try CatalogDates.webList(series,from:Flibusta.base.appendingPathComponent("s/7"))
+        precondition(volumes.books.count == 1 && volumes.books[0].series == "Акварели")
+        precondition(volumes.books[0].author == "Мария Речная")
+        precondition((try? CatalogDates.webList("<h1 class=\"title\">Вход</h1>",from:Flibusta.newBooks)) == nil)
     }
 }

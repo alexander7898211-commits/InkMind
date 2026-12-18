@@ -95,7 +95,7 @@ struct ClassicShop: View {
 
     @ViewBuilder private var status: some View {
         if remote {
-            Label("OPDS",systemImage:"globe").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+            Label("Сайт",systemImage:"globe").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
                 .frame(minHeight:44)
         } else {
             Button {

@@ -31,14 +31,13 @@ final class FlibustaDiscovery: ObservableObject {
     @Published private(set) var featured = OPDSPage()
     private var running: Task<Void,Never>?
     private var genreTask: Task<Void,Never>?
-    private var dateTasks = [URL:Task<Void,Never>]()
     private static let key = "shop.flibusta.list"
     var current: PathEntry? { shelves.last }
     var page: OPDSPage { current?.page ?? OPDSPage() }
 
     init() {
         let bytes = UserDefaults.standard.data(forKey:Self.key) ?? Data()
-        saved = (try? JSONDecoder().decode([OPDSBook].self,from:bytes)) ?? []
+        saved = ((try? JSONDecoder().decode([OPDSBook].self,from:bytes)) ?? []).map(\.directEdition)
     }
 
     func toggle(_ book: OPDSBook) {
@@ -102,38 +101,9 @@ final class FlibustaDiscovery: ObservableObject {
         }
     }
 
-    // The date index is independent of navigation. Only enrich books still
-    // present, never restore an old snapshot over a newer page or tab.
-    private func loadDates(for url:URL, count:Int) {
-        let path = url.pathComponents
-        guard path.count >= 5, path[1] == "opds", path[2] == "new", path[4] == "new",
-              let number = Int(path[3]), dateTasks[url] == nil else { return }
-        dateTasks[url] = Task { [weak self] in
-            let days = await FlibustaClient.additionDays(number,count:count)
-            guard !Task.isCancelled, let self else { return }
-            self.dateTasks[url] = nil
-            guard !days.isEmpty else { return }
-            func enriched(_ page:OPDSPage) -> OPDSPage {
-                var result = page
-                for i in page.books.indices {
-                    if let day = days[page.books[i].id] { result.books[i].addedDay = day }
-                }
-                return result
-            }
-            if url == Flibusta.newBooks { self.featured = enriched(self.featured) }
-            for i in self.shelves.indices where self.shelves[i].visited.contains(url) {
-                self.shelves[i].page = enriched(self.shelves[i].page)
-            }
-        }
-    }
-
     func load(refresh: Bool = false) {
         guard var entry = current else { return }
         if refresh {
-            if entry.root == Flibusta.newBooks {
-                for task in dateTasks.values { task.cancel() }
-                dateTasks.removeAll()
-            }
             entry = PathEntry(title:entry.title,root:entry.root)
             if tab == .start { loadGenres(refresh:true) }
         }
@@ -146,7 +116,6 @@ final class FlibustaDiscovery: ObservableObject {
                 let more = try await FlibustaClient.page(url,refresh:refresh)
                 try Task.checkCancellation()
                 guard let self, self.current?.root == entry.root else { return }
-                if !refresh, let latest = self.current { entry = latest }
                 entry.visited.insert(url)
                 entry.page.append(more)
                 if let next = entry.page.next, entry.visited.contains(next) { entry.page.next = nil }
@@ -154,10 +123,9 @@ final class FlibustaDiscovery: ObservableObject {
                 if url == Flibusta.newBooks { self.featured = entry.page }
                 if entry.root == Flibusta.genres { self.previews = entry.page.sections }
                 self.busy = false
-                self.loadDates(for:url,count:more.books.count)
             } catch {
                 guard !Task.isCancelled else { return }
-                self?.message = "Не удалось получить этот раздел. Проверьте соединение и повторите попытку."
+                self?.message = FlibustaStore.message(error)
                 self?.busy = false
             }
         }

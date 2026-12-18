@@ -1,6 +1,6 @@
 import Foundation
 
-// Public web pages supply the discussion fields omitted from the OPDS feeds.
+// Discussions and ratings come directly from the public website.
 // Use only the requested edition and the main forum tables. Sidebars list unrelated books.
 struct FlibustaCommunity {
     enum Target: Hashable {
