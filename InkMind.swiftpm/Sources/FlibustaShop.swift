@@ -46,6 +46,12 @@ struct FlibustaShop: View {
         .sheet(item:$store.export) { export in OPDSFilePicker(export:export) }
         .alert("Не удалось скачать книгу",isPresented:Binding(
             get:{ store.downloadIssue != nil },set:{ if !$0 { store.downloadIssue = nil } })) {
+                if let retry = store.retryFormat {
+                    Button("Повторить \(retry.label)") { store.retry(retry,into:library) }
+                }
+                if let other = store.alternativeFormat {
+                    Button("Скачать \(other.label)") { store.retry(other,into:library) }
+                }
                 Button("Закрыть",role:.cancel) {}
         } message: { Text(store.downloadIssue ?? "") }
     }
@@ -364,15 +370,20 @@ struct FlibustaShop: View {
     @ViewBuilder private var transfer: some View {
         if let item = store.active {
             Hairline()
-            HStack(spacing:12) {
-                ProgressView()
-                VStack(alignment:.leading,spacing:4) {
-                    Text(store.phase).font(.subheadline.bold())
-                    Text(item.title).font(.caption).lineLimit(1)
+            VStack(alignment:.leading,spacing:6) {
+                HStack(spacing:12) {
+                    VStack(alignment:.leading,spacing:3) {
+                        Text(store.phase).font(.subheadline.bold())
+                        Text(item.title).font(.caption).lineLimit(1).foregroundStyle(.secondary)
+                    }
+                    Spacer(minLength:0)
+                    Button { store.cancelDownload() } label: {
+                        Text("Отменить").font(.subheadline.weight(.medium)).fixedSize()
+                            .frame(minHeight:44).foregroundStyle(accent)
+                    }.accessibilityLabel("Отменить загрузку")
                 }
-                Spacer()
-                Button("Отменить") { store.cancelDownload() }
-            }.padding(14).background(paper.color)
+                EditionDownloadProgress(state:store.transferState,accent:accent,full:true)
+            }.padding(.horizontal,18).padding(.top,6).padding(.bottom,12).background(paper.color)
         } else if let item = store.added, let book = installed(item) {
             Hairline()
             HStack(spacing:14) {
@@ -387,6 +398,82 @@ struct FlibustaShop: View {
                     .accessibilityLabel("Скрыть уведомление")
             }.padding(.horizontal,16).padding(.vertical,10).background(paper.color)
         }
+    }
+}
+
+// Only the active edition and this one status line observe the byte counter.
+struct EditionDownloadProgress: View {
+    @ObservedObject var state: OPDSTransferState
+    let accent: Color
+    var full = false
+
+    var body: some View {
+        Group {
+            if let progress = state.progress {
+                if full {
+                    metrics(progress)
+                } else {
+                    HStack(spacing:7) {
+                        if let fraction = progress.fraction {
+                            ProgressView(value:fraction).progressViewStyle(.linear).accessibilityHidden(true)
+                            Text(percent(fraction)).fixedSize()
+                        } else {
+                            ProgressView().controlSize(.small)
+                            Text(size(Double(progress.received)))
+                        }
+                    }.font(.caption.weight(.semibold))
+                }
+            } else {
+                HStack(spacing:8) {
+                    ProgressView().controlSize(.small)
+                    Text(full ? "Жду ответа сервера" : "Ожидание").font(.caption)
+                }
+            }
+        }
+        .frame(maxWidth:.infinity,alignment:.leading)
+        .foregroundStyle(accent).tint(accent).monospacedDigit()
+        .accessibilityElement(children:.combine)
+    }
+
+    private func metrics(_ progress: OPDSProgress) -> some View {
+        let fraction = progress.fraction
+        let received = size(Double(progress.received))
+        let amount = progress.total.map { "\(received) из \(size(Double($0)))" } ?? "Скачано \(received)"
+        let speed = progress.speed > 0 && progress.speed.isFinite ? size(progress.speed) + "/с" : nil
+        return VStack(alignment:.leading,spacing:5) {
+            if let fraction {
+                ProgressView(value:fraction).progressViewStyle(.linear).accessibilityHidden(true)
+            }
+            HStack(spacing:10) {
+                if let fraction {
+                    Text(percent(fraction)).fontWeight(.bold).fixedSize()
+                } else {
+                    ProgressView().controlSize(.small)
+                }
+                ViewThatFits(in:.horizontal) {
+                    HStack(spacing:10) {
+                        Text(amount).fixedSize()
+                        Spacer(minLength:0)
+                        if let speed { Text(speed).fixedSize() }
+                    }
+                    VStack(alignment:.leading,spacing:3) {
+                        Text(amount)
+                        if let speed { Text(speed) }
+                    }
+                }.foregroundStyle(.secondary)
+            }.font(.footnote.weight(.medium))
+        }
+    }
+
+    private func percent(_ value: Double) -> String {
+        "\(Int(min(1,max(0,value)) * 100)) %"
+    }
+
+    private func size(_ bytes: Double) -> String {
+        let divisor = bytes >= 1_000_000 ? 1_000_000.0 : (bytes >= 1000 ? 1000.0 : 1.0)
+        let unit = divisor == 1 ? "Б" : (divisor == 1000 ? "КБ" : "МБ")
+        let value = (bytes / divisor).formatted(.number.precision(.fractionLength(0...2)).locale(Locale(identifier:"ru_RU")))
+        return "\(value) \(unit)"
     }
 }
 

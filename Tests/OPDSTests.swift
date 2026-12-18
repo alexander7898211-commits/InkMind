@@ -1,6 +1,136 @@
 import Foundation
 
+// Intercept every request in this session, including failures. No live catalogue or global registration.
+private final class OPDSFixtureProtocol: URLProtocol, @unchecked Sendable {
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func stopLoading() {}
+
+    override func startLoading() {
+        let url = request.url!
+        let scenario = url.lastPathComponent
+        var headers = ["Content-Type":"application/octet-stream"]
+        if scenario != "unknown" && scenario != "empty" {
+            headers["Content-Length"] = scenario == "oversized" ? "9" : "8"
+        }
+        let response = HTTPURLResponse(url:url,statusCode:scenario == "busy" ? 503 : 200,
+                                       httpVersion:"HTTP/1.1",headerFields:headers)!
+        client?.urlProtocol(self,didReceive:response,cacheStoragePolicy:.notAllowed)
+        if scenario == "empty" {
+            client?.urlProtocolDidFinishLoading(self)
+            return
+        }
+        client?.urlProtocol(self,didLoad:Data([0,1,2]))
+        if scenario == "lost" {
+            client?.urlProtocol(self,didFailWithError:URLError(.networkConnectionLost))
+            return
+        }
+        if scenario != "short" && scenario != "oversized" {
+            client?.urlProtocol(self,didLoad:Data([3,4,5,6,7]))
+        }
+        client?.urlProtocolDidFinishLoading(self)
+    }
+}
+
+private final class OPDSProgressLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var events = [OPDSProgress]()
+    func record(_ event: OPDSProgress) {
+        lock.lock()
+        defer { lock.unlock() }
+        events.append(event)
+    }
+
+    func check(knownSize: Bool) {
+        lock.lock()
+        defer { lock.unlock() }
+        precondition(events.last?.received == 8 && events.last?.total == 8 && events.last?.fraction == 1)
+        precondition(events.allSatisfy { $0.speed.isFinite && $0.speed >= 0 })
+        precondition(zip(events,events.dropFirst()).allSatisfy { $0.0.received <= $0.1.received })
+        if knownSize {
+            for event in events where event.received > 0 {
+                precondition(event.total == 8 && event.fraction == Double(event.received) / 8)
+            }
+        } else {
+            precondition(events.dropLast().contains { $0.received > 0 && $0.total == nil && $0.fraction == nil })
+        }
+    }
+}
+
 extension CoreTests {
+    static func testOPDSChannel() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [OPDSFixtureProtocol.self]
+        let channel = OPDSChannel(connections:2,timeout:5,configuration:configuration)
+        defer { channel.invalidate() }
+        let disk = FileManager.default
+        let folder = disk.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
+        try disk.createDirectory(at:folder,withIntermediateDirectories:true)
+        defer { try? disk.removeItem(at:folder) }
+        func request(_ scenario: String) -> URLRequest {
+            URLRequest(url:Flibusta.base.appendingPathComponent("b/42/" + scenario),timeoutInterval:5)
+        }
+
+        let expected = Data([0,1,2,3,4,5,6,7])
+        for scenario in ["known","unknown"] {
+            let log = OPDSProgressLog()
+            let file = folder.appendingPathComponent(scenario)
+            let data = try await channel.load(request(scenario),limit:8,to:file) { log.record($0) }
+            let stored = try Data(contentsOf:file)
+            precondition(data == expected && stored == expected)
+            log.check(knownSize:scenario == "known")
+        }
+
+        // A declared size can exceed the limit before the body does, or be absent altogether.
+        for scenario in ["oversized","unknown"] {
+            do {
+                _ = try await channel.load(request(scenario),limit:7)
+                preconditionFailure("Accepted an oversized OPDS response: " + scenario)
+            } catch OPDSFailure.tooLarge {}
+        }
+        for scenario in ["busy","short","lost","empty"] {
+            let file = folder.appendingPathComponent(scenario)
+            do {
+                _ = try await channel.load(request(scenario),limit:8,to:file)
+                preconditionFailure("Accepted a failed OPDS response: " + scenario)
+            } catch {
+                precondition(!disk.fileExists(atPath:file.path))
+            }
+        }
+
+        // Cancel before starting to avoid relying on network delays or test runner scheduling.
+        let pending = request("known")
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await channel.load(pending,limit:8)
+        }
+        do {
+            _ = try await cancelled.value
+            preconditionFailure("Cancelled OPDS request returned data")
+        } catch is CancellationError {} catch let error as URLError where error.code == .cancelled {}
+        let memory = try await channel.load(pending,limit:8)
+        precondition(memory == expected)
+        precondition(OPDSResponseError.canRetry(URLError(.networkConnectionLost)))
+        precondition(OPDSResponseError.canRetry(OPDSResponseError.status(503)))
+        precondition(!OPDSResponseError.canRetry(OPDSResponseError.status(403)))
+        precondition(!OPDSResponseError.canRetry(OPDSFailure.tooLarge))
+        precondition(!OPDSResponseError.canRetry(CancellationError()))
+        let cache = OPDSPageCache()
+        let search = Flibusta.search("Белый снег",scope:.books)!
+        let same = Flibusta.search(" БЕЛЫЙ   снег ",scope:.books)!
+        let author = Flibusta.search("Белый снег",scope:.authors)!
+        var result = OPDSPage()
+        result.authors = [OPDSAuthor(id:"23",name:"Автор",count:"1")]
+        await cache.put(result,for:search,now:1)
+        await cache.put(result,for:Flibusta.newBooks,now:1)
+        let hit = await cache.get(same,now:100)
+        let miss = await cache.get(author,now:100)
+        let stale = await cache.get(Flibusta.newBooks,now:100)
+        let expired = await cache.get(same,now:242)
+        precondition(hit?.authors.first?.id == "23" && miss == nil && stale == nil && expired == nil)
+        print("Offline OPDS transfers, progress, size limits, HTTP errors, truncation and cancellation passed")
+    }
+
     static func testOPDS() throws {
         guard let url = Flibusta.search("  Ёж   & +  ",scope:.books) else { preconditionFailure() }
         let params = URLComponents(url:url,resolvingAgainstBaseURL:false)?.queryItems

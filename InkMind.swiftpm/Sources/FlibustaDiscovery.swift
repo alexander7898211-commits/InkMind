@@ -91,10 +91,10 @@ final class FlibustaDiscovery: ObservableObject {
         message = nil
     }
 
-    private func loadGenres() {
+    private func loadGenres(refresh:Bool = false) {
         genreTask?.cancel()
         genreTask = Task { [weak self] in
-            if let feed = try? await FlibustaClient.page(Flibusta.genres), !Task.isCancelled {
+            if let feed = try? await FlibustaClient.page(Flibusta.genres,refresh:refresh), !Task.isCancelled {
                 self?.previews = feed.sections
             }
         }
@@ -104,7 +104,7 @@ final class FlibustaDiscovery: ObservableObject {
         guard var entry = current else { return }
         if refresh {
             entry = PathEntry(title:entry.title,root:entry.root)
-            if tab == .start { loadGenres() }
+            if tab == .start { loadGenres(refresh:true) }
         }
         let url = entry.page.next ?? entry.root
         guard !entry.visited.contains(url) else { return }
@@ -112,7 +112,7 @@ final class FlibustaDiscovery: ObservableObject {
         busy = true
         running = Task { [weak self] in
             do {
-                let more = try await FlibustaClient.page(url)
+                let more = try await FlibustaClient.page(url,refresh:refresh)
                 try Task.checkCancellation()
                 guard let self, self.current?.root == entry.root else { return }
                 entry.visited.insert(url)
@@ -121,11 +121,23 @@ final class FlibustaDiscovery: ObservableObject {
                 self.shelves[self.shelves.count-1] = entry
                 if url == Flibusta.newBooks { self.featured = entry.page }
                 if entry.root == Flibusta.genres { self.previews = entry.page.sections }
+                self.busy = false
+                let path = url.pathComponents
+                if path.count >= 5, path[1] == "opds", path[2] == "new", path[4] == "new",
+                   let number = Int(path[3]) {
+                    let days = await FlibustaClient.additionDays(number,count:more.books.count)
+                    guard !Task.isCancelled, self.current?.root == entry.root, !days.isEmpty else { return }
+                    for i in entry.page.books.indices {
+                        if let day = days[entry.page.books[i].id] { entry.page.books[i].addedDay = day }
+                    }
+                    self.shelves[self.shelves.count-1] = entry
+                    if url == Flibusta.newBooks { self.featured = entry.page }
+                }
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.message = "Не удалось получить этот раздел. Проверьте соединение и повторите попытку."
+                self?.busy = false
             }
-            self?.busy = false
         }
     }
 }

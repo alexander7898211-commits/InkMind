@@ -51,7 +51,12 @@ private struct EditionCover: View {
     let item: OPDSBook
     let paper: Paper
     let accent: Color
-    @State private var artwork: UIImage?
+    @State private var displayed: (url:URL,image:UIImage)?
+
+    private var artwork: UIImage? {
+        if let displayed, displayed.url == item.cover { return displayed.image }
+        return OPDSArtwork.cached(item.cover)
+    }
 
     var body: some View {
         Color.clear.aspectRatio(0.68,contentMode:.fit)
@@ -76,12 +81,12 @@ private struct EditionCover: View {
             .shadow(color:.black.opacity(InkMode.active ? 0 : 0.15),radius:3,x:1,y:3)
             .accessibilityHidden(true)
             .task(id:item.cover) {
-                artwork = OPDSArtwork.cached(item.cover)
-                if artwork == nil {
-                    let result = await OPDSArtwork.thumbnail(item.cover)
-                    if !Task.isCancelled { artwork = result }
-                }
+                if displayed?.url != item.cover { displayed = nil }
+                guard let url = item.cover, displayed == nil,
+                      let image = await OPDSArtwork.thumbnail(url), !Task.isCancelled else { return }
+                displayed = (url,image)
             }
+            .onDisappear { displayed = nil }
     }
 }
 
@@ -136,6 +141,9 @@ struct EditionTile: View {
             HStack(spacing:5) {
                 if let local = library.books.first(where:{$0.catalogSource == item.sourceID}) {
                     Button { read(local) } label: { Label("Читать",systemImage:"book.fill") }
+                } else if store.active?.id == item.id {
+                    EditionDownloadProgress(state:store.transferState,accent:accent)
+                        .layoutPriority(1)
                 } else if let file = item.formats.first, !item.needsDetails {
                     Button {
                         store.download(item,format:file,into:library)
@@ -281,6 +289,14 @@ struct FlibustaEdition: View {
                 Label("Читать · \(local.format)",systemImage:"book.fill")
                     .font(.headline).foregroundStyle(accent).frame(minHeight:44)
             }
+        } else if store.active?.id == item.id {
+            VStack(alignment:.leading,spacing:9) {
+                Text(store.phase).font(.subheadline.bold())
+                EditionDownloadProgress(state:store.transferState,accent:accent)
+            }
+            .padding(.horizontal,16).padding(.vertical,12)
+            .frame(maxWidth:350,alignment:.leading)
+            .background(accent.opacity(0.07),in:RoundedRectangle(cornerRadius:7))
         } else if item.needsDetails && details == nil {
             if failed {
                 Text("Не удалось загрузить данные издания.").font(.subheadline).foregroundStyle(.secondary)

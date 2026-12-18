@@ -463,6 +463,7 @@ struct CoreTests {
         }
         try testClassics()
         try testOPDS()
+        try await testOPDSChannel()
         try testCommunity()
         try testPictureLines()
         print("Checking first word in an empty note")
