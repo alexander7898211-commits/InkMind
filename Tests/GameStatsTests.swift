@@ -1,12 +1,13 @@
 import Foundation
 
-// Compile with GameStats.swift, MergeCore.swift and SudokuCore.swift.
+// Compile with MenuEdge.swift, GameStats.swift, MergeCore.swift and SudokuCore.swift.
 @main
 struct GameStatsTests {
     static func main() throws {
         precondition(CommandLine.arguments.count == 2)
         let url = URL(fileURLWithPath: CommandLine.arguments[1])
         let pack = try SudokuPack(data: Data(contentsOf: url))
+        checkDivider()
         var stats = GameStats()
         precondition(!stats.badges.isEmpty && !stats.badges.contains { $0.earned })
         precondition(Set(stats.badges.map(\.id)).count == stats.badges.count)
@@ -23,6 +24,21 @@ struct GameStatsTests {
         damaged.wins = saved.plays + 1
         precondition(!damaged.isValid)
         print("Game statistics tests passed")
+    }
+
+    static func checkDivider() {
+        for screen in [CGSize(width:810,height:1080),CGSize(width:1080,height:810)] {
+            for top in [CGFloat(0),20,24,32,44,54] {
+                for origin in [CGFloat(0),top] {
+                    let edge = MenuEdge(origin:origin,inset:top-origin)
+                    precondition(origin + edge.barOffset == 0)
+                    precondition(edge.barHeight == top)
+                    precondition(origin + edge.start >= max(48,top + 18))
+                    precondition(origin + edge.start < screen.height - 12)
+                }
+            }
+        }
+        print("Sidebar status bar clearance verified at both orientations and six insets")
     }
 
     static func counters(_ stats: GameStats) -> [Int] {

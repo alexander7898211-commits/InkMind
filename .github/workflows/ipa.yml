@@ -38,7 +38,7 @@ jobs:
           build/digit-tests InkMind.swiftpm/Sources/Resources/SudokuDigits.bin
           xcrun swiftc -O -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/MergeCore.swift Tests/MergeTests.swift -o build/merge-tests
           build/merge-tests
-          xcrun swiftc -O -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/{SudokuCore,MergeCore,GameStats}.swift Tests/GameStatsTests.swift -o build/game-stats-tests
+          xcrun swiftc -O -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/{SudokuCore,MergeCore,GameStats,MenuEdge}.swift Tests/GameStatsTests.swift -o build/game-stats-tests
           build/game-stats-tests InkMind.swiftpm/Sources/Resources/Sudoku.txt
       - name: Prepare verified llama.cpp runtime
         run: bash tools/llama.sh

@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 // Compile with SudokuDigits.swift and pass SudokuDigits.bin as argv[1].
 @main
@@ -50,15 +51,15 @@ struct DigitTests {
             }
         }
         let rejected: [[[CGPoint]]] = [
-            [], [[]], [[.zero]], [[.zero, CGPoint(x: 1, y: 1)]],
-            [[.zero, CGPoint(x: 32, y: 3)]], [[.zero, CGPoint(x: 17, y: 17)]],
-            [[.zero, CGPoint(x: CGFloat.nan, y: 12)]],
-            [[.zero, CGPoint(x: 12, y: CGFloat.infinity)]],
-            [Array(repeating: .zero, count: 8193)],
+            [], [[]], [[CGPoint(x: 0, y: 0)]], [[CGPoint(x: 0, y: 0), CGPoint(x: 1, y: 1)]],
+            [[CGPoint(x: 0, y: 0), CGPoint(x: 32, y: 3)]], [[CGPoint(x: 0, y: 0), CGPoint(x: 17, y: 17)]],
+            [[CGPoint(x: 0, y: 0), CGPoint(x: CGFloat.nan, y: 12)]],
+            [[CGPoint(x: 0, y: 0), CGPoint(x: 12, y: CGFloat.infinity)]],
+            [Array(repeating: CGPoint(x: 0, y: 0), count: 8193)],
             [[CGPoint(x: 12, y: 0), CGPoint(x: 22, y: 4), CGPoint(x: 24, y: 15),
               CGPoint(x: 22, y: 27), CGPoint(x: 12, y: 31), CGPoint(x: 2, y: 27),
               CGPoint(x: 0, y: 15), CGPoint(x: 2, y: 4), CGPoint(x: 12, y: 0)]],
-            [[.zero, CGPoint(x: 20, y: 20)], [CGPoint(x: 20, y: 0), CGPoint(x: 0, y: 20)]]
+            [[CGPoint(x: 0, y: 0), CGPoint(x: 20, y: 20)], [CGPoint(x: 20, y: 0), CGPoint(x: 0, y: 20)]]
         ]
         for strokes in rejected { precondition(model.classify(strokes).isEmpty) }
         print("Sudoku offline digits passed", samples.count * shears.count, "trajectories and", rejected.count, "rejections")

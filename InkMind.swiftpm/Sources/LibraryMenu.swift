@@ -63,7 +63,24 @@ struct LibraryMenu: View {
                 .accessibilityLabel(eink ? "Выключить E-ink":"Включить E-ink")
                 .accessibilityAddTraits(eink ? .isSelected : [])
                 .padding(.top,10).padding(.bottom,10)
-        }.frame(width:88).printed(on:paper,shade:shade)
+        }
+        .frame(width:88)
+        .printed(on:paper,shade:shade)
+        // Keep the paper continuous. A dedicated one-point column between the
+        // panels exposed the window through its padding and behind the clock.
+        .overlay(alignment:.trailing) {
+            GeometryReader { proxy in
+                let edge = MenuEdge(origin:proxy.frame(in:.global).minY,
+                                    inset:proxy.safeAreaInsets.top)
+                Rectangle()
+                    .fill(eink ? Color.black : (paper == .night ? Color(red:0.66,green:0.63,blue:0.56)
+                                                               : Color(red:0.39,green:0.36,blue:0.31)))
+                    .padding(.top,edge.start)
+                    .padding(.bottom,12)
+            }
+            .frame(width:1)
+            .allowsHitTesting(false).accessibilityHidden(true)
+        }
     }
 
     private func changeMode() {
@@ -83,12 +100,7 @@ struct LibraryMenu: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            sidebar
-            Rectangle()
-                .fill(eink ? Color.black : (paper == .night ? Color(red:0.66,green:0.63,blue:0.56)
-                                                           : Color(red:0.39,green:0.36,blue:0.31)))
-                .frame(width:1).padding(.vertical,12)
-                .allowsHitTesting(false).accessibilityHidden(true).zIndex(1)
+            sidebar.zIndex(1)
             ZStack {
                 // Keep the shelf and its file-open handler alive on every tab.
                 Shelf(library:library).opacity(selected == 0 ? 1 : 0)
@@ -105,6 +117,21 @@ struct LibraryMenu: View {
                 default: EmptyView()
                 }
             }.frame(maxWidth:.infinity,maxHeight:.infinity)
+        }
+        .background(paper.color.ignoresSafeArea())
+        // One surface behind the entire system bar, including where the
+        // navigation bar and the sidebar would otherwise use different tints.
+        .overlay {
+            GeometryReader { proxy in
+                let edge = MenuEdge(origin:proxy.frame(in:.global).minY,
+                                    inset:proxy.safeAreaInsets.top)
+                if edge.barHeight > 0 {
+                    PaperStock(paper:paper)
+                        .modifier(InkScreen(ordinaryShade:shade))
+                        .frame(width:proxy.size.width,height:edge.barHeight)
+                        .clipped().offset(y:edge.barOffset)
+                }
+            }.allowsHitTesting(false).accessibilityHidden(true)
         }
         .background(LockInstaller())
         .background(ModeAnchor(view:anchor).allowsHitTesting(false))
