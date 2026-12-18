@@ -253,6 +253,31 @@ final class Library: ObservableObject {
         committed = true
     }
 
+    func addOPDS(_ item: OPDSBook, file: URL, cover: Data?) async throws {
+        guard canWrite else { throw BookError.missing }
+        guard !books.contains(where:{ $0.catalogSource == item.sourceID }) else { return }
+        let job = Task.detached(priority:.userInitiated) { () throws -> Book in
+            try Task.checkCancellation()
+            var book = try ShelfFiles.ingest(file)
+            book.title = String(item.title.prefix(250))
+            if !item.author.isEmpty { book.author = String(item.author.prefix(200)) }
+            if !item.genre.isEmpty { book.genre = item.genre }
+            book.catalogSource = item.sourceID
+            if !book.hasCover, let cover,
+               (try? cover.write(to:book.preview,options:[.atomic,.completeFileProtection])) != nil {
+                book.hasCover = true
+            }
+            return book
+        }
+        let book = try await withTaskCancellationHandler(operation:{ try await job.value },onCancel:{ job.cancel() })
+        var committed = false
+        defer { if !committed { try? FileManager.default.removeItem(at:book.folder) } }
+        try Task.checkCancellation()
+        guard !books.contains(where:{ $0.catalogSource == item.sourceID }) else { return }
+        try replace([book] + books)
+        committed = true
+    }
+
     func add(_ urls: [URL],collection:String="") async {
         guard canWrite else { return }
         queue.append(contentsOf: urls.filter(\.isFileURL).map{($0,collection)})

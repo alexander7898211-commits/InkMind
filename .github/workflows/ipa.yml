@@ -25,7 +25,7 @@ jobs:
           xcodebuild -version
           python3 tools/fixtures.py
           mkdir -p build
-          xcrun swiftc -Onone -g -j 4 -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/{Archive,TextImport,ReflowCore,EPubWriter,ClassicsCore,PDFExtraction,Selection,StrokeHistory,Cloud,InferenceCore,ModelTransfer,InkMask,ReadingCore,ReadingStop,HandwritingCore,Milestones,IdeasCore,OfficeFiles,StudioCore,InkBackup,FamilyFiles}.swift Tests/CoreTests.swift Tests/ClassicTests.swift Tests/ReflowTests.swift Tests/InferenceTests.swift -o build/core-tests
+          xcrun swiftc -Onone -g -j 4 -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/{Archive,TextImport,ReflowCore,EPubWriter,ClassicsCore,OPDSCore,FlibustaClient,PDFExtraction,Selection,StrokeHistory,Cloud,InferenceCore,ModelTransfer,InkMask,ReadingCore,ReadingStop,HandwritingCore,Milestones,IdeasCore,OfficeFiles,StudioCore,InkBackup,FamilyFiles}.swift Tests/CoreTests.swift Tests/ClassicTests.swift Tests/OPDSTests.swift Tests/ReflowTests.swift Tests/InferenceTests.swift -o build/core-tests
           /usr/bin/time -l build/core-tests
       - name: Prepare verified llama.cpp runtime
         run: bash tools/llama.sh

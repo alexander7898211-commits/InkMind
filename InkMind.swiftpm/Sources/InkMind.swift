@@ -58,6 +58,7 @@ struct InkWordmark:View {
 struct Shelf: View {
     @ObservedObject private var pads=PadStore.shared
     @StateObject private var store = ClassicStore()
+    @StateObject private var flibusta = FlibustaStore()
     @State private var showCatalog = false
     @State private var fromCatalog: Book?
     @State private var records=false
@@ -164,7 +165,7 @@ struct Shelf: View {
         .fullScreenCover(isPresented:$showCatalog,onDismiss:{
             if let book = fromCatalog { fromCatalog = nil; open(book) }
         }) {
-            ClassicShop(store:store,library:library) { book in
+            ClassicShop(store:store,flibusta:flibusta,library:library) { book in
                 fromCatalog = book
                 showCatalog = false
             }

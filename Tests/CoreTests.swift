@@ -462,6 +462,7 @@ struct CoreTests {
             return
         }
         try testClassics()
+        try testOPDS()
         print("Checking first word in an empty note")
         try await testInference()
         try testHandwriting()

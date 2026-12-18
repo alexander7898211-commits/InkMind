@@ -2,11 +2,13 @@ import SwiftUI
 
 struct ClassicShop: View {
     @ObservedObject var store: ClassicStore
+    @ObservedObject var flibusta: FlibustaStore
     @ObservedObject var library: Library
     let read: (Book) -> Void
     @Environment(\.dismiss) private var dismiss
     @AppStorage("paper") private var paper = Paper.paper
     @AppStorage("shade") private var shade = 0.0
+    @AppStorage("catalog.flibusta") private var remote = false
     @State private var path = [Classic]()
     @FocusState private var searching: Bool
     private var accent: Color {
@@ -25,7 +27,9 @@ struct ClassicShop: View {
             VStack(spacing:0) {
                 header
                 Hairline()
-                if let index = store.index {
+                if remote {
+                    FlibustaShop(store:flibusta,library:library,paper:paper,accent:accent,read:read)
+                } else if let index = store.index {
                     browser(index)
                 } else if store.issue != nil {
                     ContentUnavailableView("Каталог недоступен",systemImage:"books.vertical")
@@ -44,14 +48,14 @@ struct ClassicShop: View {
             .background(PaperStock(paper:paper).ignoresSafeArea())
         }
         .safeAreaInset(edge:.bottom,spacing:0) {
-            if store.active != nil || store.lastAdded != nil {
+            if store.active != nil || (!remote && store.lastAdded != nil) {
                 VStack(spacing:0) {
                     Hairline()
                     ClassicTransfer(store:store,library:library,read:read)
                 }
             }
         }
-        .task { await store.load() }
+        .task(id:remote) { if !remote { await store.load() } }
         .onChange(of:store.filters) { old, new in store.runSearch(debounce:old.query != new.query) }
         .onChange(of:store.pace) { _,_ in store.runSearch() }
         .alert("Каталог",isPresented:Binding(get:{store.issue != nil},set:{if !$0 {store.issue=nil}})) {
@@ -61,11 +65,39 @@ struct ClassicShop: View {
     }
 
     private var header: some View {
-        HStack(spacing:16) {
-            Button { dismiss() } label: {
-                Label("Библиотека",systemImage:"chevron.left").font(.subheadline.bold()).frame(minHeight:44)
-            }.accessibilityLabel("Вернуться в библиотеку")
-            Spacer()
+        ViewThatFits(in:.horizontal) {
+            HStack(spacing:16) {
+                controls.fixedSize()
+                Spacer()
+                source.frame(width:270)
+                Spacer()
+                status.fixedSize()
+            }
+            VStack(spacing:4) {
+                HStack { controls; Spacer(); status }
+                source
+            }
+        }.buttonStyle(.plain).padding(.horizontal,24).padding(.vertical,6)
+    }
+
+    private var source: some View {
+        Picker("Каталог",selection:$remote) {
+            Text("Классика").tag(false)
+            Text("Флибуста").tag(true)
+        }.pickerStyle(.segmented)
+    }
+
+    private var controls: some View {
+        Button { dismiss() } label: {
+            Label("Библиотека",systemImage:"chevron.left").font(.subheadline.bold()).frame(minHeight:44)
+        }.accessibilityLabel("Вернуться в библиотеку")
+    }
+
+    @ViewBuilder private var status: some View {
+        if remote {
+            Label("OPDS",systemImage:"globe").font(.footnote.weight(.medium)).foregroundStyle(.secondary)
+                .frame(minHeight:44)
+        } else {
             Button {
                 searching = false
                 store.filters.saved.toggle()
@@ -74,7 +106,7 @@ struct ClassicShop: View {
                     .font(.subheadline.weight(.medium)).frame(minHeight:44)
                     .foregroundStyle(store.filters.saved ? accent : paper.print)
             }
-        }.buttonStyle(.plain).padding(.horizontal,24).padding(.vertical,6)
+        }
     }
 
     private func browser(_ index: ClassicIndex) -> some View {

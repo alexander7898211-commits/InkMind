@@ -11,6 +11,12 @@ data = """<?xml version="1.0" encoding="utf-8"?>
 <body><section><title><p>Первая глава</p></title><p>Старая <emphasis>астролябия</emphasis> блестела на солнце.</p>
 <p>Корабль изменил курс.</p></section></body></FictionBook>"""
 (dest / "Test.fb2").write_text(data, encoding="utf8")
+with ZipFile(dest / "Catalog.fb2.zip", "w", ZIP_DEFLATED) as archive:
+    archive.writestr("edition.fb2", data.encode("utf8"))
+    archive.writestr("cover.jpg", b"separate artwork")
+with ZipFile(dest / "Catalog.txt.zip", "w", ZIP_DEFLATED) as archive:
+    archive.writestr("folder/edition.txt", "Рассказ".encode("utf8"))
+    archive.writestr("cover.jpg", b"separate artwork")
 with ZipFile(dest / "Test.epub", "w") as archive:
     archive.writestr("mimetype", "application/epub+zip")
     archive.writestr("META-INF/container.xml", """<?xml version="1.0"?>
