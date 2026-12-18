@@ -11,9 +11,8 @@ struct SimulatorMenuCheck:View {
     var body:some View {
         LibraryMenu(library:library)
             .environment(\.locale,Locale(identifier:"ru_RU"))
-            .safeAreaInset(edge:.top,spacing:0) {
-                if windowed { Color.gray.opacity(0.15).frame(height:36) }
-            }
+            .padding(.top,windowed ? 36:0)
+            .background(PaperStock(paper:.paper).ignoresSafeArea())
             .task { await captureMenu() }
     }
 

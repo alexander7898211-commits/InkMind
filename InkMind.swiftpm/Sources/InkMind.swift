@@ -135,8 +135,11 @@ struct Shelf: View {
                 }
                 .frame(maxWidth: 1050, alignment: .leading)
                 .padding(.horizontal, 28).padding(.vertical, 22)
+                // Constrain the books, never the paper behind the navigation bar.
+                .frame(maxWidth: .infinity)
             }
             .scrollIndicators(.hidden)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(PaperStock(paper: paper).ignoresSafeArea())
             .toolbarBackground(paper.color, for: .navigationBar)
             .navigationTitle("Библиотека").navigationBarTitleDisplayMode(.inline)
