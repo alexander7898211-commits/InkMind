@@ -96,14 +96,14 @@ jobs:
           fi
   simulator:
     if: ${{ inputs.simulator || inputs.simulator_only }}
-    runs-on: macos-26
-    timeout-minutes: 12
+    runs-on: macos-26-intel
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
       - name: Build Swift reader for the iPad simulator
-        timeout-minutes: 7
+        timeout-minutes: 9
         run: |
           set -euo pipefail
           # The production llama framework has no simulator slice. Exercise the
@@ -129,7 +129,7 @@ jobs:
           PY
           codesign --force --sign - "$app"
       - name: Boot iPad and install the reader
-        timeout-minutes: 3
+        timeout-minutes: 4
         run: |
           set -euo pipefail
           device=$(xcrun simctl list -j devices available | python3 -c 'import json,sys; print(next(device["udid"] for os,items in json.load(sys.stdin)["devices"].items() if "iOS" in os for device in items if device["name"].startswith("iPad")))')
