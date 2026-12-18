@@ -3,7 +3,7 @@ import PencilKit
 import Photos
 import UniformTypeIdentifiers
 
-struct PNGFile: FileDocument {
+private struct PNGFile: FileDocument {
     static var readableContentTypes: [UTType] { [.png] }
     let png: Data
     init(_ data: Data) { png = data }

@@ -28,6 +28,10 @@ for source in sources:
     assert not node.has_error, source
 print("Parsed", len(sources), "Swift files")
 resources = Path("InkMind.swiftpm/Sources/Resources")
+puzzles = (resources / "Sudoku.txt").read_bytes().splitlines()
+assert len(puzzles) == len(set(puzzles)) == 10000
+assert all(re.fullmatch(rb"[0-9]{81}", line) for line in puzzles)
+print("Checked Sudoku pack layout and 10,000 distinct boards")
 assert hashlib.sha256((resources / "IBMPlexMono-Bold.ttf").read_bytes()).hexdigest() == "ac27abd6450a64dd94467580a02fe6235156d5b92f2926ebbc8e7489df64e0be"
 assert "SIL Open Font License" in (resources / "IBMPlexMono-OFL.txt").read_text(encoding="utf-8")
 font = (resources / "MarckScript-Regular.ttf").read_bytes()

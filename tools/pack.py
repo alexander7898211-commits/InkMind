@@ -1,10 +1,10 @@
-"""Package only the app code, bundled fonts and their licenses."""
+"""Package only the app code, bundled catalogues, fonts and licenses."""
 from pathlib import Path
 from zipfile import ZipFile, ZIP_DEFLATED
 
 root = Path("InkMind.swiftpm")
 paths = [root / "Package.swift", *sorted((root / "Sources").glob("*.swift"))]
-paths.append(root / "Sources/Resources/Classics.json")
+paths += [root / "Sources/Resources" / name for name in ("Classics.json","Sudoku.txt")]
 paths += [root / "Sources/Resources" / name for name in ("MarckScript-Regular.ttf", "OFL.txt", "IBMPlexMono-Bold.ttf", "IBMPlexMono-OFL.txt", "llama-LICENSE.txt", "Qwen-LICENSE.txt")]
 for face in ("ptserif","ptsans","literata","merriweather","roboto","lora","opensans"):
     paths += [root / "Sources/Resources" / (face+suffix) for suffix in (".ttf","-OFL.txt")]

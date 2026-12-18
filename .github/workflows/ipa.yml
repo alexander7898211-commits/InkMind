@@ -32,8 +32,8 @@ jobs:
           mkdir -p build
           xcrun swiftc -Onone -g -j 4 -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/{Archive,TextImport,ReflowCore,EPubWriter,ClassicsCore,OPDSCore,CatalogDates,FlibustaClient,FlibustaCommunity,PDFExtraction,Selection,StrokeHistory,Cloud,InferenceCore,ModelTransfer,InkMask,ReadingCore,ReadingStop,HandwritingCore,Milestones,IdeasCore,OfficeFiles,StudioCore,InkBackup,FamilyFiles}.swift Tests/CoreTests.swift Tests/ClassicTests.swift Tests/OPDSTests.swift Tests/CommunityTests.swift Tests/PictureTests.swift Tests/ReflowTests.swift Tests/InferenceTests.swift -o build/core-tests
           /usr/bin/time -l build/core-tests
-          xcrun swiftc -O -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/{ColoringRaster,ColoringButterfly}.swift Tests/ColoringRasterTests.swift -o build/color-tests
-          /usr/bin/time -l build/color-tests
+          xcrun swiftc -O -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/SudokuCore.swift Tests/SudokuTests.swift -o build/sudoku-tests
+          /usr/bin/time -l build/sudoku-tests InkMind.swiftpm/Sources/Resources/Sudoku.txt
       - name: Prepare verified llama.cpp runtime
         run: bash tools/llama.sh
       - name: Prepare ML Kit Digital Ink
@@ -53,6 +53,7 @@ jobs:
           app=build/DerivedData/Build/Products/Release-iphoneos/InkMind.app
           test -x "$app/InkMind"
           test -s "$app/Classics.json"
+          cmp InkMind.swiftpm/Sources/Resources/Sudoku.txt "$app/Sudoku.txt"
           test -s "$app/Frameworks/llama.framework/llama"
           test -s "$app/llama-LICENSE.txt"
           test -s "$app/Qwen-LICENSE.txt"
