@@ -70,15 +70,14 @@ struct LibraryMenu: View {
         // panels exposed the window through its padding and behind the clock.
         .overlay(alignment:.trailing) {
             GeometryReader { proxy in
-                let edge = MenuEdge(origin:proxy.frame(in:.global).minY,
-                                    inset:proxy.safeAreaInsets.top)
+                let edge = MenuEdge(inset:proxy.safeAreaInsets.top)
                 Rectangle()
                     .fill(eink ? Color.black : (paper == .night ? Color(red:0.66,green:0.63,blue:0.56)
                                                                : Color(red:0.39,green:0.36,blue:0.31)))
                     .padding(.top,edge.start)
                     .padding(.bottom,12)
             }
-            .frame(width:1)
+            .frame(width:1).clipped()
             .allowsHitTesting(false).accessibilityHidden(true)
         }
     }
@@ -119,20 +118,6 @@ struct LibraryMenu: View {
             }.frame(maxWidth:.infinity,maxHeight:.infinity)
         }
         .background(paper.color.ignoresSafeArea())
-        // One surface behind the entire system bar, including where the
-        // navigation bar and the sidebar would otherwise use different tints.
-        .overlay {
-            GeometryReader { proxy in
-                let edge = MenuEdge(origin:proxy.frame(in:.global).minY,
-                                    inset:proxy.safeAreaInsets.top)
-                if edge.barHeight > 0 {
-                    PaperStock(paper:paper)
-                        .modifier(InkScreen(ordinaryShade:shade))
-                        .frame(width:proxy.size.width,height:edge.barHeight)
-                        .clipped().offset(y:edge.barOffset)
-                }
-            }.allowsHitTesting(false).accessibilityHidden(true)
-        }
         .background(LockInstaller())
         .background(ModeAnchor(view:anchor).allowsHitTesting(false))
         .allowsHitTesting(!switching)

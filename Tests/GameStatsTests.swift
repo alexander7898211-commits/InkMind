@@ -27,18 +27,20 @@ struct GameStatsTests {
     }
 
     static func checkDivider() {
-        for screen in [CGSize(width:810,height:1080),CGSize(width:1080,height:810)] {
-            for top in [CGFloat(0),20,24,32,44,54] {
-                for origin in [CGFloat(0),top] {
-                    let edge = MenuEdge(origin:origin,inset:top-origin)
-                    precondition(origin + edge.barOffset == 0)
-                    precondition(edge.barHeight == top)
-                    precondition(origin + edge.start >= max(48,top + 18))
-                    precondition(origin + edge.start < screen.height - 12)
+        for screen in [CGSize(width:810,height:1080), CGSize(width:1080,height:810),
+                       CGSize(width:640,height:480)] {
+            // Moving a window changes the global frame, not the local layout.
+            for origin in [CGFloat(-20),0,24,32,44,60,180] {
+                for inset in [CGFloat(0),20,24,32,44,54,64] {
+                    let edge = MenuEdge(inset:inset)
+                    let barBottom = origin + inset
+                    precondition(origin + edge.start >= barBottom + 18)
+                    precondition(edge.start < screen.height - 12)
+                    if inset == 0 { precondition(edge.start == 32) }
                 }
             }
         }
-        print("Sidebar status bar clearance verified at both orientations and six insets")
+        print("Sidebar clearance verified in portrait, landscape and windowed layouts")
     }
 
     static func counters(_ stats: GameStats) -> [Int] {

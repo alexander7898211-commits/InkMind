@@ -1,5 +1,44 @@
 #if INK_CHECK && targetEnvironment(simulator)
 import UIKit
+import SwiftUI
+
+// Only compiled for the simulator. The third frame stresses the top edge of
+// the real library with a second inset like a window's title bar.
+struct SimulatorMenuCheck:View {
+    let library:Library
+    @State private var windowed = false
+
+    var body:some View {
+        LibraryMenu(library:library)
+            .environment(\.locale,Locale(identifier:"ru_RU"))
+            .safeAreaInset(edge:.top,spacing:0) {
+                if windowed { Color.gray.opacity(0.15).frame(height:36) }
+            }
+            .task { await captureMenu() }
+    }
+
+    @MainActor private func captureMenu() async {
+        do {
+            try await Task.sleep(for:.seconds(2))
+            guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
+                  let window = scene.windows.first(where:{ $0.isKeyWindow }) else { return }
+            let layouts:[(String,UIInterfaceOrientationMask)] = [
+                ("portrait",.portrait),("landscape",.landscapeRight),("window",.landscapeRight)
+            ]
+            for (name,mask) in layouts {
+                windowed = name == "window"
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations:mask))
+                try await Task.sleep(for:.seconds(2))
+                let format = UIGraphicsImageRendererFormat()
+                format.scale = 1
+                let image = UIGraphicsImageRenderer(bounds:window.bounds,format:format).pngData { _ in
+                    window.drawHierarchy(in:window.bounds,afterScreenUpdates:true)
+                }
+                try image.write(to:URL.documentsDirectory.appendingPathComponent("menu-"+name+".png"),options:.atomic)
+            }
+        } catch { print("Menu capture failed",error) }
+    }
+}
 
 #if STANDALONE_LAYOUT
 // Run UIKit layout directly inside the simulator runtime. This does not need

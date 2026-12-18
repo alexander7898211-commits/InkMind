@@ -8,7 +8,9 @@ struct InkMindApp: App {
     var body: some Scene {
         WindowGroup {
             #if INK_CHECK && targetEnvironment(simulator)
-            if let book = library.books.first { Reader(book: book) }
+            if CommandLine.arguments.contains("--check-menu") {
+                SimulatorMenuCheck(library:library)
+            } else if let book = library.books.first { Reader(book: book) }
             #else
             LibraryMenu(library: library)
                 .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
