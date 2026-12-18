@@ -43,7 +43,7 @@ enum ColoringButterfly {
             ctx.addPath(path)
             if index == 0 { ctx.strokePath(); return }
             ink(index)
-            ctx.drawPath(outline ? .fillStroke : .fill)
+            ctx.drawPath(using:outline ? .fillStroke : .fill)
         }
         ink(1)
         ctx.fill(CGRect(x:0,y:0,width:600,height:358))
@@ -57,56 +57,56 @@ enum ColoringButterfly {
                 path.addCurve(to:.init(x:61,y:136),control1:.init(x:39,y:100),control2:.init(x:48,y:110))
                 path.addCurve(to:.init(x:170,y:209),control1:.init(x:78,y:172),control2:.init(x:114,y:199))
                 path.addCurve(to:.init(x:290,y:189),control1:.init(x:211,y:216),control2:.init(x:268,y:205))
-                path.closePath()
+                path.closeSubpath()
             }
             paint(5) { path in
                 path.move(to:.init(x:273,y:157))
                 path.addCurve(to:.init(x:73,y:38),control1:.init(x:215,y:89),control2:.init(x:128,y:43))
                 path.addCurve(to:.init(x:273,y:157),control1:.init(x:100,y:76),control2:.init(x:189,y:110))
-                path.closePath()
+                path.closeSubpath()
             }
             paint(2) { path in
                 path.move(to:.init(x:55,y:46))
                 path.addCurve(to:.init(x:121,y:124),control1:.init(x:61,y:84),control2:.init(x:78,y:109))
                 path.addCurve(to:.init(x:265,y:173),control1:.init(x:171,y:141),control2:.init(x:219,y:154))
                 path.addCurve(to:.init(x:55,y:46),control1:.init(x:172,y:116),control2:.init(x:96,y:107))
-                path.closePath()
+                path.closeSubpath()
             }
             paint(3) { path in
                 path.move(to:.init(x:92,y:124))
                 path.addCurve(to:.init(x:257,y:185),control1:.init(x:114,y:162),control2:.init(x:169,y:183))
                 path.addCurve(to:.init(x:92,y:124),control1:.init(x:213,y:163),control2:.init(x:134,y:147))
-                path.closePath()
+                path.closeSubpath()
             }
             paint(6) { path in
                 path.move(to:.init(x:154,y:182))
                 path.addQuadCurve(to:.init(x:265,y:193),control:.init(x:199,y:192))
                 path.addQuadCurve(to:.init(x:154,y:182),control:.init(x:210,y:217))
-                path.closePath()
+                path.closeSubpath()
             }
             paint(3) { path in
                 path.move(to:.init(x:33,y:37))
                 path.addCurve(to:.init(x:51,y:37),control1:.init(x:33,y:24),control2:.init(x:51,y:24))
                 path.addCurve(to:.init(x:33,y:37),control1:.init(x:51,y:50),control2:.init(x:33,y:50))
-                path.closePath()
+                path.closeSubpath()
             }
             paint(5) { path in
                 path.move(to:.init(x:43,y:73))
                 path.addQuadCurve(to:.init(x:59,y:92),control:.init(x:53,y:63))
                 path.addQuadCurve(to:.init(x:43,y:73),control:.init(x:44,y:97))
-                path.closePath()
+                path.closeSubpath()
             }
             paint(4) { path in
                 path.move(to:.init(x:69,y:121))
                 path.addCurve(to:.init(x:91,y:151),control1:.init(x:79,y:118),control2:.init(x:91,y:137))
                 path.addCurve(to:.init(x:69,y:121),control1:.init(x:79,y:151),control2:.init(x:68,y:134))
-                path.closePath()
+                path.closeSubpath()
             }
             paint(2) { path in
                 path.move(to:.init(x:105,y:163))
                 path.addCurve(to:.init(x:132,y:182),control1:.init(x:109,y:155),control2:.init(x:129,y:168))
                 path.addQuadCurve(to:.init(x:105,y:163),control:.init(x:111,y:184))
-                path.closePath()
+                path.closeSubpath()
             }
             paint(7) { path in
                 path.move(to:.init(x:290,y:188))
@@ -117,56 +117,56 @@ enum ColoringButterfly {
                 path.addCurve(to:.init(x:184,y:333),control1:.init(x:150,y:337),control2:.init(x:167,y:341))
                 path.addCurve(to:.init(x:229,y:326),control1:.init(x:199,y:351),control2:.init(x:221,y:345))
                 path.addCurve(to:.init(x:290,y:188),control1:.init(x:264,y:316),control2:.init(x:283,y:259))
-                path.closePath()
+                path.closeSubpath()
             }
             paint(6) { path in
                 path.move(to:.init(x:263,y:209))
                 path.addCurve(to:.init(x:129,y:231),control1:.init(x:211,y:221),control2:.init(x:165,y:205))
                 path.addQuadCurve(to:.init(x:263,y:209),control:.init(x:175,y:255))
-                path.closePath()
+                path.closeSubpath()
             }
             paint(5) { path in
                 path.move(to:.init(x:272,y:214))
                 path.addQuadCurve(to:.init(x:195,y:241),control:.init(x:233,y:230))
                 path.addCurve(to:.init(x:151,y:288),control1:.init(x:172,y:250),control2:.init(x:166,y:271))
                 path.addCurve(to:.init(x:272,y:214),control1:.init(x:203,y:282),control2:.init(x:247,y:249))
-                path.closePath()
+                path.closeSubpath()
             }
             paint(2) { path in
                 path.move(to:.init(x:276,y:221))
                 path.addQuadCurve(to:.init(x:188,y:291),control:.init(x:233,y:269))
                 path.addQuadCurve(to:.init(x:276,y:221),control:.init(x:248,y:317))
-                path.closePath()
+                path.closeSubpath()
             }
             paint(4) { path in
                 path.move(to:.init(x:102,y:261))
                 path.addCurve(to:.init(x:160,y:261),control1:.init(x:103,y:225),control2:.init(x:158,y:226))
                 path.addCurve(to:.init(x:102,y:261),control1:.init(x:162,y:297),control2:.init(x:101,y:300))
-                path.closePath()
+                path.closeSubpath()
             }
             paint(3) { path in
                 path.move(to:.init(x:116,y:257))
                 path.addCurve(to:.init(x:146,y:257),control1:.init(x:116,y:238),control2:.init(x:146,y:238))
                 path.addCurve(to:.init(x:116,y:257),control1:.init(x:146,y:276),control2:.init(x:116,y:276))
-                path.closePath()
+                path.closeSubpath()
             }
             paint(5) { path in
                 path.move(to:.init(x:150,y:306))
                 path.addCurve(to:.init(x:178,y:307),control1:.init(x:151,y:291),control2:.init(x:176,y:289))
                 path.addCurve(to:.init(x:150,y:306),control1:.init(x:177,y:324),control2:.init(x:153,y:325))
-                path.closePath()
+                path.closeSubpath()
             }
             paint(3) { path in
                 path.move(to:.init(x:194,y:318))
                 path.addCurve(to:.init(x:220,y:317),control1:.init(x:195,y:302),control2:.init(x:219,y:301))
                 path.addCurve(to:.init(x:194,y:318),control1:.init(x:221,y:336),control2:.init(x:194,y:337))
-                path.closePath()
+                path.closeSubpath()
             }
             paint(6) { path in
                 path.move(to:.init(x:238,y:305))
                 path.addQuadCurve(to:.init(x:269,y:260),control:.init(x:262,y:259))
                 path.addQuadCurve(to:.init(x:238,y:305),control:.init(x:266,y:295))
-                path.closePath()
+                path.closeSubpath()
             }
             paint(0) { path in
                 path.move(to:.init(x:294,y:124))
@@ -180,19 +180,19 @@ enum ColoringButterfly {
             path.move(to:.init(x:300,y:147))
             path.addCurve(to:.init(x:300,y:298),control1:.init(x:274,y:147),control2:.init(x:285,y:267))
             path.addCurve(to:.init(x:300,y:147),control1:.init(x:315,y:267),control2:.init(x:326,y:147))
-            path.closePath()
+            path.closeSubpath()
         }
         paint(3) { path in
             path.move(to:.init(x:285,y:137))
             path.addCurve(to:.init(x:315,y:137),control1:.init(x:285,y:115),control2:.init(x:315,y:115))
             path.addCurve(to:.init(x:285,y:137),control1:.init(x:315,y:157),control2:.init(x:285,y:157))
-            path.closePath()
+            path.closeSubpath()
         }
         paint(6) { path in
             path.move(to:.init(x:300,y:154))
             path.addCurve(to:.init(x:300,y:205),control1:.init(x:286,y:154),control2:.init(x:291,y:205))
             path.addCurve(to:.init(x:300,y:154),control1:.init(x:309,y:205),control2:.init(x:314,y:154))
-            path.closePath()
+            path.closeSubpath()
         }
     }
 }
