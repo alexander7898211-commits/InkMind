@@ -19,7 +19,7 @@ jobs:
   build:
     if: ${{ !inputs.simulator_only }}
     runs-on: macos-26-intel
-    timeout-minutes: 20
+    timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
         with:
@@ -32,6 +32,8 @@ jobs:
           mkdir -p build
           xcrun swiftc -Onone -g -j 4 -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/{Archive,TextImport,ReflowCore,EPubWriter,ClassicsCore,OPDSCore,CatalogDates,FlibustaClient,FlibustaCommunity,PDFExtraction,Selection,StrokeHistory,Cloud,InferenceCore,ModelTransfer,InkMask,ReadingCore,ReadingStop,HandwritingCore,Milestones,IdeasCore,OfficeFiles,StudioCore,InkBackup,FamilyFiles}.swift Tests/CoreTests.swift Tests/ClassicTests.swift Tests/OPDSTests.swift Tests/CommunityTests.swift Tests/PictureTests.swift Tests/ReflowTests.swift Tests/InferenceTests.swift -o build/core-tests
           /usr/bin/time -l build/core-tests
+          xcrun swiftc -O -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/{ColoringRaster,ColoringButterfly}.swift Tests/ColoringRasterTests.swift -o build/color-tests
+          /usr/bin/time -l build/color-tests
       - name: Prepare verified llama.cpp runtime
         run: bash tools/llama.sh
       - name: Prepare ML Kit Digital Ink

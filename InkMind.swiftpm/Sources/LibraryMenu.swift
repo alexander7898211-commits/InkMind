@@ -14,7 +14,7 @@ struct LibraryMenu: View {
     @State private var records = [UUID: ReadingRecord]()
     @AppStorage("shade") private var shade = 0.0
     private let tabs = [("Библиотека","books.vertical"), ("Календарь","calendar"),
-                        ("Блокнот","book.closed"), ("Словарь","text.book.closed"),
+                        ("Блокнот","book.closed"), ("Раскраски","paintpalette"), ("Словарь","text.book.closed"),
                         ("Связи","link"), ("Кабинет","pin"), ("Статистика","chart.bar"),
                         ("Параметры","slider.horizontal.3")]
 
@@ -96,11 +96,12 @@ struct LibraryMenu: View {
                 switch selected {
                 case 1: CalendarPage(books:library.books, records:records)
                 case 2: PadLibrary()
-                case 3: DictionaryView(embedded:true)
-                case 4: ConnectionsPage(library:library)
-                case 5: Cabinet(library:library).id(eink)
-                case 6: StatisticsPage(books:library.books, records:records)
-                case 7: PreferencesPage(library:library)
+                case 3: ColoringGallery()
+                case 4: DictionaryView(embedded:true)
+                case 5: ConnectionsPage(library:library)
+                case 6: Cabinet(library:library).id(eink)
+                case 7: StatisticsPage(books:library.books, records:records)
+                case 8: PreferencesPage(library:library)
                 default: EmptyView()
                 }
             }.frame(maxWidth:.infinity,maxHeight:.infinity)
@@ -129,7 +130,7 @@ struct LibraryMenu: View {
         .tint(paper.print).preferredColorScheme(paper.scheme)
         .task { await Vocabulary.shared.importHistory(library.books) }
         .task(id:selected) {
-            guard selected == 1 || selected == 6 else { return }
+            guard selected == 1 || selected == 7 else { return }
             let books = library.books
             let snapshot = await Task.detached(priority:.utility) { () -> [UUID:ReadingRecord] in
                 var entries = [UUID:ReadingRecord]()
