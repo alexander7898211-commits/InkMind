@@ -96,7 +96,7 @@ struct OPDSBook: Identifiable {
     let blurb: String
     let cover: URL?
     let links: [OPDSFormat:URL]
-    var sourceID: String { "flibusta:" + id }
+    var sourceID: String { CatalogOrigin.flibusta.prefix + id }
     var formats: [OPDSFormat] { OPDSFormat.allCases.filter { links[$0] != nil } }
 }
 

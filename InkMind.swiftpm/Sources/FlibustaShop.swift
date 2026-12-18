@@ -198,7 +198,7 @@ struct FlibustaShop: View {
             HStack(spacing:14) {
                 Image(systemName:"checkmark.circle.fill").foregroundStyle(accent)
                 VStack(alignment:.leading,spacing:4) {
-                    Text("В библиотеке · \(book.format)").font(.subheadline.bold())
+                    Text("В библиотеке · Флибуста · \(book.format)").font(.subheadline.bold())
                     Text(book.title).font(.caption).lineLimit(1)
                 }
                 Spacer()

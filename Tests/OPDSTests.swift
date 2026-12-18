@@ -43,6 +43,11 @@ extension CoreTests {
         precondition(page.books.count == 3 && page.authors.count == 1)
         let first = page.books[0]
         precondition(first.formats == [.epub,.fb2] && first.sourceID == "flibusta:42")
+        let legacy = Classic(id:42,path:"book.txt",title:first.title,author:first.author,genre:first.genre,words:3,bytes:12,digest:"")
+        precondition(legacy.sourceID == "victorvwier/russian_literature/42")
+        precondition(CatalogOrigin(sourceID:legacy.sourceID) == .github)
+        precondition(CatalogOrigin(sourceID:first.sourceID) == .flibusta)
+        precondition(CatalogOrigin(sourceID:nil) == nil && CatalogOrigin(sourceID:"personal") == nil)
         precondition(first.blurb == "О звёздах & море." && first.genre == "Фантастика")
         precondition(first.cover?.absoluteString == "https://flibusta.is/i/42/cover.jpg")
         precondition(first.year == "2025" && first.language == "ru" && first.author == "Белова Ирина, Иванов Никита")

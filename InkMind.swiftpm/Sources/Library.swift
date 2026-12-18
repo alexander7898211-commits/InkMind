@@ -15,6 +15,7 @@ struct Book: Codable, Identifiable {
     var tags: [String]?
     var favorite: Bool?
     var catalogSource: String?
+    var catalogOrigin: CatalogOrigin? { CatalogOrigin(sourceID:catalogSource) }
     var familySource:FamilySource {FamilySource(id:id,folder:folder,format:format)}
     var previewOnly: Bool { OfficeFiles.previews.contains(format.lowercased()) }
     var isPDF: Bool { format == "PDF" || OfficeFiles.images.contains(format.lowercased()) }

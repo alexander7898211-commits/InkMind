@@ -59,6 +59,8 @@ struct Shelf: View {
     @ObservedObject private var pads=PadStore.shared
     @StateObject private var store = ClassicStore()
     @StateObject private var flibusta = FlibustaStore()
+    @AppStorage("catalog.flibusta") private var remoteCatalog = false
+    @State private var origin: CatalogOrigin?
     @State private var showCatalog = false
     @State private var fromCatalog: Book?
     @State private var records=false
@@ -97,6 +99,7 @@ struct Shelf: View {
     @State private var revision = UUID()
     private var filtered: [Book] {
         library.books.filter { book in
+            if let origin, book.catalogOrigin != origin { return false }
             if starred && book.favorite != true {return false}
             if !folder.isEmpty && book.collection != folder {return false}
             if !tag.isEmpty && !(book.tags ?? []).contains(tag) {return false}
@@ -155,8 +158,8 @@ struct Shelf: View {
                                 Text("Все метки").tag("")
                                 ForEach(Set(library.books.flatMap { $0.tags ?? [] }).sorted(),id:\.self) { Text($0).tag($0) }
                             }
-                            Button("Сбросить фильтры") { folder = ""; tag = ""; starred = false }
-                        } label: { Label("Фильтры",systemImage:!folder.isEmpty || !tag.isEmpty || starred ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
+                            Button("Сбросить фильтры") { folder = ""; tag = ""; starred = false; origin = nil }
+                        } label: { Label("Фильтры",systemImage:origin != nil || !folder.isEmpty || !tag.isEmpty || starred ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle") }
                         Button { settings = true } label: { Label("Настройки ИИ", systemImage: "gearshape") }
                     }
                 }
@@ -172,6 +175,9 @@ struct Shelf: View {
         }
         .sheet(item:$coverBook) { book in CoverStudio(book:book){ revision=UUID() } }
         .onChange(of:folders) { _, names in if !names.contains(folder) { folder="" } }
+        .onChange(of:folder) { _, name in if !name.isEmpty { origin = nil } }
+        .onChange(of:store.lastAdded?.id) { _, id in if id != nil && origin != nil { origin = .github } }
+        .onChange(of:flibusta.added?.id) { _, id in if id != nil && origin != nil { origin = .flibusta } }
         .alert("Новая папка",isPresented:$newFolder){
             TextField("Название",text:$folderName)
             Button("Создать") {
@@ -179,7 +185,7 @@ struct Shelf: View {
                 guard !name.isEmpty, !reservedFolder(name) else { return }
                 let saved = (try? JSONDecoder().decode([String].self,from:emptyFolders)) ?? []
                 emptyFolders = (try? JSONEncoder().encode(Array(Set(saved+[name])))) ?? emptyFolders
-                records=false; folder=""; folderName=""
+                records=false; origin=nil; folder=""; folderName=""
             }.disabled(reservedFolder(folderName.trimmingCharacters(in:.whitespacesAndNewlines)))
             Button("Отмена",role:.cancel){}
         } message:{Text("Зажмите книгу и выберите «Переместить в папку».")}
@@ -197,7 +203,7 @@ struct Shelf: View {
         .fileImporter(isPresented: $importing, allowedContentTypes: [.data], allowsMultipleSelection: true) { result in
             switch result {
             case .success(let urls):
-                records=false
+                records=false; origin=nil
                 let current=folder
                 query="";tag="";starred=false
                 Task { await library.add(urls,collection:current) }
@@ -208,7 +214,7 @@ struct Shelf: View {
         .onOpenURL { url in
             guard url.isFileURL else { return }
             reader = nil
-            records=false;folder="";tag="";starred=false
+            records=false;origin=nil;folder="";tag="";starred=false
             query = ""
             Task { await library.add([url]) }
         }
@@ -224,7 +230,7 @@ struct Shelf: View {
     }
 
     @ViewBuilder private var bookShelf:some View {
-        ClassicTransfer(store:store,library:library,read:open)
+        if origin != .flibusta { ClassicTransfer(store:store,library:library,read:open) }
         if prominent, query.isEmpty, let book = filtered.first {
             featured(book).contextMenu {
                 bookActions(book)
@@ -233,10 +239,13 @@ struct Shelf: View {
             Hairline()
         }
         HStack {
-            Text(query.isEmpty ? (folder.isEmpty ? "Библиотека" : folder) : "Результаты").lineLimit(1).font(.system(.title2, design: .serif))
+            Text(shelfTitle).lineLimit(1).font(.system(.title2, design: .serif))
             Text("\(filtered.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
             Spacer()
-            CatalogButton { showCatalog = true }
+            CatalogButton {
+                if let origin { remoteCatalog = origin == .flibusta }
+                showCatalog = true
+            }
             Button { importing = true } label: {
                 ViewThatFits(in:.horizontal) {
                     Label("Добавить книги", systemImage: "plus").fixedSize().padding(.horizontal,15)
@@ -246,7 +255,7 @@ struct Shelf: View {
             }.accessibilityLabel("Добавить книги из файлов").disabled(library.importing)
         }
         if library.importing { HStack { ProgressView(); Text(library.importStatus) } }
-        if prominent && query.isEmpty && filtered.count == 1 && library.books.count == 1 {
+        if origin == nil && prominent && query.isEmpty && filtered.count == 1 && library.books.count == 1 {
             VStack(alignment: .leading, spacing: 10) {
                 Text("Выберите одну или несколько книг в «Файлах».").font(.system(.body, design: .serif))
                 Text("EPUB   ·   FB2   ·   PDF   ·   Office   ·   Фото").font(.caption).tracking(1.3)
@@ -254,7 +263,7 @@ struct Shelf: View {
         } else if filtered.isEmpty {
             ContentUnavailableView(query.isEmpty ? "Пока нет книг" : "Ничего не найдено",
                                    systemImage: "books.vertical",
-                                   description: Text("Проверьте фильтры или выберите документы в «Файлах»."))
+                                   description: Text(origin == nil ? "Проверьте фильтры или выберите документы в «Файлах»." : "Нажмите «Скачать книгу», чтобы открыть выбранный каталог."))
         } else {
             LazyVGrid(columns:Array(repeating:GridItem(.flexible(),spacing:16,alignment:.top),
                                    count:asList ? 1 : columns),spacing:asList ? 16 : 26) {
@@ -269,8 +278,14 @@ struct Shelf: View {
         }
     }
 
+    private var shelfTitle: String {
+        if let origin { return origin.rawValue }
+        if !query.isEmpty { return "Результаты" }
+        return folder.isEmpty ? "Библиотека" : folder
+    }
+
     private func reservedFolder(_ name:String)->Bool {
-        ["Все книги","Записи"].contains { name.caseInsensitiveCompare($0) == .orderedSame }
+        (["Все книги","Записи"] + CatalogOrigin.allCases.map(\.rawValue)).contains { name.caseInsensitiveCompare($0) == .orderedSame }
     }
     private func chip(_ name:String,_ symbol:String,_ count:Int,_ selected:Bool,_ tap:@escaping ()->Void)->some View {
         Button(action:tap) {
@@ -287,18 +302,29 @@ struct Shelf: View {
     private var folderBar:some View {
         ScrollView(.horizontal,showsIndicators:false) {
             HStack(spacing:10) {
-                chip("Все книги","books.vertical",library.books.count,!records && folder.isEmpty) {
+                chip("Все книги","books.vertical",library.books.count,!records && folder.isEmpty && origin == nil) {
                     if records {query=""}
-                    records=false;folder="";tag="";starred=false
+                    records=false;origin=nil;folder="";tag="";starred=false
                 }
                 chip("Записи","book.closed",pads.pads.count,records) {
                     if !records {query=""}
-                    records=true
+                    records=true;origin=nil
+                }
+                ForEach(CatalogOrigin.allCases,id:\.self) { source in
+                    chip(source.rawValue,source == .github ? "books.vertical" : "globe",
+                         library.books.filter { $0.catalogOrigin == source }.count,origin == source) {
+                        records = false
+                        origin = source
+                        folder = ""
+                        query = ""
+                        tag = ""
+                        starred = false
+                    }
                 }
                 ForEach(folders,id:\.self) { name in
                     chip(reservedFolder(name) ? name+" · папка":name,"folder",library.books.filter{$0.collection==name}.count,!records && folder==name){
                         if records {query=""}
-                        records=false;folder=name
+                        records=false;origin=nil;folder=name
                     }
                     .contextMenu {
                         if !name.isEmpty && !library.books.contains(where:{$0.collection==name}) {
@@ -333,6 +359,9 @@ struct Shelf: View {
             Cover(book:book).id(revision).aspectRatio(0.7,contentMode:.fit).frame(width:asList ? 73 : nil)
             VStack(alignment:.leading,spacing:5) {
                 Text(book.title).font(.system(.headline,design:.serif)).lineLimit(2).multilineTextAlignment(.leading)
+                if origin == nil, let source = book.catalogOrigin {
+                    Text(source.rawValue).font(.caption2.weight(.medium)).foregroundStyle(.secondary)
+                }
                 HStack(spacing:6){
                     if book.format=="EPUB" || book.format=="PDF" {
                         Text(book.format).font(.caption2.weight(.semibold))
@@ -400,7 +429,7 @@ struct Shelf: View {
                 Cover(book: book).id(revision).aspectRatio(0.7, contentMode: .fit).frame(maxWidth: 188)
             }.buttonStyle(.plain).accessibilityLabel(book.title)
             VStack(alignment: .leading, spacing: 10) {
-                Text((book.lastRead == nil ? "НА ПОЛКЕ" : "СЕЙЧАС ЧИТАЮ")+"   ·   "+book.format)
+                Text((book.lastRead == nil ? "НА ПОЛКЕ" : "СЕЙЧАС ЧИТАЮ")+"   ·   "+book.format+(book.catalogOrigin.map { "   ·   "+$0.rawValue } ?? ""))
                     .font(.caption2.weight(.bold)).tracking(1.7).foregroundStyle(.secondary)
                 Text(book.title).font(.system(.title, design: .serif, weight: .semibold)).lineLimit(2)
                 if authors && !book.author.isEmpty {

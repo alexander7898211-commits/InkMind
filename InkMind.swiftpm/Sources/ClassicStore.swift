@@ -135,7 +135,7 @@ struct ClassicTransfer: View {
             HStack(spacing:12) {
                 Image(systemName:"checkmark.circle.fill")
                 VStack(alignment:.leading,spacing:3) {
-                    Text("В библиотеке").font(.subheadline.bold())
+                    Text("В библиотеке · GitHub").font(.subheadline.bold())
                     Text(item.title).font(.caption).lineLimit(1)
                 }
                 Spacer()

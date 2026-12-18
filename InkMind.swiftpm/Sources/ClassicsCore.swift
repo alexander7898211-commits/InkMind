@@ -1,12 +1,24 @@
 import Foundation
 import CryptoKit
 
+// Source prefixes are part of saved libraries. Keep the original GitHub IDs intact.
+enum CatalogOrigin: String, CaseIterable {
+    case github = "GitHub", flibusta = "Флибуста"
+
+    var prefix: String { self == .github ? "victorvwier/russian_literature/" : "flibusta:" }
+
+    init?(sourceID: String?) {
+        guard let sourceID, let match = Self.allCases.first(where:{ sourceID.hasPrefix($0.prefix) }) else { return nil }
+        self = match
+    }
+}
+
 struct Classic: Identifiable, Codable, Hashable {
     let id: Int
     let path, title, author, genre: String
     let words, bytes: Int
     let digest: String
-    var sourceID: String { "victorvwier/russian_literature/\(id)" }
+    var sourceID: String { CatalogOrigin.github.prefix + String(id) }
 
     func minutes(_ pace: Int) -> Int {
         let wpm = max(1, pace)

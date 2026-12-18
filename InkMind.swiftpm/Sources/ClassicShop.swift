@@ -48,7 +48,7 @@ struct ClassicShop: View {
             .background(PaperStock(paper:paper).ignoresSafeArea())
         }
         .safeAreaInset(edge:.bottom,spacing:0) {
-            if store.active != nil || (!remote && store.lastAdded != nil) {
+            if !remote && (store.active != nil || store.lastAdded != nil) {
                 VStack(spacing:0) {
                     Hairline()
                     ClassicTransfer(store:store,library:library,read:read)
@@ -69,7 +69,7 @@ struct ClassicShop: View {
             HStack(spacing:16) {
                 controls.fixedSize()
                 Spacer()
-                source.frame(width:270)
+                source.frame(width:330)
                 Spacer()
                 status.fixedSize()
             }
@@ -82,7 +82,7 @@ struct ClassicShop: View {
 
     private var source: some View {
         Picker("Каталог",selection:$remote) {
-            Text("Классика").tag(false)
+            Text("Классика · GitHub").tag(false)
             Text("Флибуста").tag(true)
         }.pickerStyle(.segmented)
     }
@@ -114,7 +114,7 @@ struct ClassicShop: View {
             ScrollView {
                 VStack(alignment:.leading,spacing:20) {
                     HStack(alignment:.lastTextBaseline) {
-                        Text(store.filters.saved ? "Отложено" : "Книжная лавка")
+                        Text(store.filters.saved ? "Отложено · GitHub" : "Книжная лавка")
                             .font(.system(size:35,weight:.semibold,design:.serif))
                             .minimumScaleFactor(0.7).lineLimit(1)
                         Spacer()
