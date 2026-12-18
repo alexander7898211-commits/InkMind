@@ -36,7 +36,8 @@ enum FlibustaClient {
         guard Flibusta.trusted(url) else { throw OPDSFailure.unavailable }
         try Task.checkCancellation()
         var request = URLRequest(url:url,timeoutInterval:timeout)
-        request.setValue("InkMind/0.5.10 (iPad; OPDS)",forHTTPHeaderField:"User-Agent")
+        let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "iPad"
+        request.setValue("InkMind/\(version) (iPad; OPDS)",forHTTPHeaderField:"User-Agent")
         let download: (URL, URLResponse)
         do {
             download = try await session.download(for:request,delegate:OPDSTransfer(limit:limit))
@@ -54,7 +55,70 @@ enum FlibustaClient {
         return try Data(contentsOf:file,options:.mappedIfSafe)
     }
 
+    private static func listHTML(_ url:URL, timeout:Double = 16) async throws -> String {
+        let data = try await fetch(url,limit:1_000_000,timeout:timeout)
+        guard let html = String(data:data,encoding:.utf8) else { throw OPDSFailure.badFeed }
+        return html
+    }
+
+    static func details(_ item:OPDSBook) async throws -> OPDSBook {
+        guard item.needsDetails else { return item }
+        guard let id = Int(item.id), id > 0 else { throw OPDSFailure.badFeed }
+        let html = try await listHTML(Flibusta.base.appendingPathComponent("b/\(id)"))
+        return try CatalogDates.details(html,for:item)
+    }
+
+    private static func dates(_ number:Int) async -> [String:String] {
+        let path = number == 0 ? "/new" : "/new?page=\(number)"
+        guard let url = Flibusta.link(path,in:Flibusta.base),
+              let html = try? await listHTML(url,timeout:7) else { return [:] }
+        return CatalogDates.additions(html)
+    }
+
+    private static func newPage(_ url:URL, number:Int) async throws -> OPDSPage {
+        // OPDS returns 20 items and the HTML date index 50. Match IDs even if a new
+        // edition appears in between requests. An unavailable index is optional.
+        let offset = number * 20
+        async let days = dates(offset / 50)
+        let bytes = try await fetch(url,limit:3_000_000)
+        var page = try OPDSParser.parse(bytes,from:url)
+        var index = await days
+        if offset % 50 + page.books.count > 50 {
+            let extra = await dates(offset / 50 + 1)
+            index.merge(extra,uniquingKeysWith:{ current,_ in current })
+        }
+        try Task.checkCancellation()
+        for i in page.books.indices {
+            let id = page.books[i].id
+            page.books[i].addedDay = index[id]
+        }
+        return page
+    }
+
     static func page(_ url: URL, matching words: [String] = []) async throws -> OPDSPage {
+        guard Flibusta.trusted(url) else { throw OPDSFailure.unavailable }
+        let path = url.pathComponents
+        if url == Flibusta.genres {
+            if let bytes = try? await fetch(url,limit:3_000_000),
+               let index = try? OPDSParser.parse(bytes,from:url), !index.sections.isEmpty {
+                return index
+            }
+            try Task.checkCancellation()
+            let html = try await listHTML(Flibusta.base.appendingPathComponent("g"))
+            return try CatalogDates.genres(html)
+        }
+        if path.count == 4, path[1] == "opds", path[2] == "genres" {
+            let html = try await listHTML(Flibusta.base.appendingPathComponent("g"))
+            return try CatalogDates.genres(html,group:path[3])
+        }
+        if path.count == 3, path[1] == "g" {
+            let html = try await listHTML(url)
+            return try CatalogDates.books(html,from:url)
+        }
+        if path.count >= 5, path[1] == "opds", path[2] == "new", path[4] == "new",
+           let number = Int(path[3]), (0...10000).contains(number) {
+            return try await newPage(url,number:number)
+        }
         let bytes = try await fetch(url,limit:3_000_000)
         var page = try OPDSParser.parse(bytes,from:url)
         if words.count > 1 {

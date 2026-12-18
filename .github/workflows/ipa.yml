@@ -25,7 +25,7 @@ jobs:
           xcodebuild -version
           python3 tools/fixtures.py
           mkdir -p build
-          xcrun swiftc -Onone -g -j 4 -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/{Archive,TextImport,ReflowCore,EPubWriter,ClassicsCore,OPDSCore,FlibustaClient,PDFExtraction,Selection,StrokeHistory,Cloud,InferenceCore,ModelTransfer,InkMask,ReadingCore,ReadingStop,HandwritingCore,Milestones,IdeasCore,OfficeFiles,StudioCore,InkBackup,FamilyFiles}.swift Tests/CoreTests.swift Tests/ClassicTests.swift Tests/OPDSTests.swift Tests/ReflowTests.swift Tests/InferenceTests.swift -o build/core-tests
+          xcrun swiftc -Onone -g -j 4 -swift-version 5 -parse-as-library InkMind.swiftpm/Sources/{Archive,TextImport,ReflowCore,EPubWriter,ClassicsCore,OPDSCore,CatalogDates,FlibustaClient,FlibustaCommunity,PDFExtraction,Selection,StrokeHistory,Cloud,InferenceCore,ModelTransfer,InkMask,ReadingCore,ReadingStop,HandwritingCore,Milestones,IdeasCore,OfficeFiles,StudioCore,InkBackup,FamilyFiles}.swift Tests/CoreTests.swift Tests/ClassicTests.swift Tests/OPDSTests.swift Tests/CommunityTests.swift Tests/PictureTests.swift Tests/ReflowTests.swift Tests/InferenceTests.swift -o build/core-tests
           /usr/bin/time -l build/core-tests
       - name: Prepare verified llama.cpp runtime
         run: bash tools/llama.sh
@@ -91,7 +91,7 @@ jobs:
           fi
       - name: Check inline ink on simulator with a local sample
         if: inputs.simulator
-        timeout-minutes: 5
+        timeout-minutes: 8
         run: |
           set -euo pipefail
           device=$(xcrun simctl list -j devices available | python3 -c 'import json,sys; print(next(device["udid"] for os,items in json.load(sys.stdin)["devices"].items() if "iOS" in os for device in items if device["name"].startswith("iPad")))')
@@ -114,6 +114,7 @@ jobs:
           test -s build/frames/03-absorb.png
           test -s build/frames/05-letters.png
           test -s build/frames/07-answer.png
+          test -s build/frames/08-inline.png
           ! cmp -s build/frames/05-letters.png build/frames/07-answer.png
       - uses: actions/upload-artifact@v7
         if: ${{ !cancelled() && inputs.simulator }}

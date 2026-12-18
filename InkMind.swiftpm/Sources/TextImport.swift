@@ -21,6 +21,29 @@ struct BookMedia: Codable {
     var tables = [[[String]]]()
 }
 
+// Keep the marker and all surrounding UTF-16 indices, including old annotations.
+struct PictureLine {
+    let number: Int
+    let range: NSRange
+    private static let pattern = try? NSRegularExpression(pattern:#"(?m)^[ \t]*⟦Иллюстрация ([0-9]{1,3})⟧[ \t]*$"#)
+
+    static func find(in section: String, available: Set<Int>) -> [PictureLine] {
+        guard !available.isEmpty, section.contains("⟦Иллюстрация "), let pattern else { return [] }
+        let text = section as NSString
+        return pattern.matches(in:section,range:NSRange(location:0,length:text.length)).compactMap { match in
+            guard let n = Int(text.substring(with:match.range(at:1))), available.contains(n) else { return nil }
+            return PictureLine(number:n,range:match.range)
+        }
+    }
+
+    static func fit(_ image: CGSize, page: CGSize) -> CGSize? {
+        guard image.width > 0, image.height > 0, page.width >= 64, page.height >= 80 else { return nil }
+        let scale = min(1.0, min((page.width - 8) / image.width, (page.height * 0.65) / image.height))
+        let fitted = CGSize(width:max(1,floor(image.width * scale)),height:max(1,floor(image.height * scale)))
+        return fitted.width.isFinite && fitted.height.isFinite ? fitted : nil
+    }
+}
+
 struct BookText {
     var genre: String?
     var media = BookMedia()

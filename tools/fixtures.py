@@ -1,5 +1,6 @@
 """Small synthetic test books, never read from a personal library."""
 from pathlib import Path
+from base64 import b64decode
 from zipfile import ZipFile, ZIP_DEFLATED
 
 dest = Path("build/fixtures")
@@ -37,6 +38,16 @@ with ZipFile(dest / "Test.epub", "w") as archive:
                        ("nav", '<nav xmlns:epub="http://www.idpf.org/2007/ops" epub:type="toc"><ol><li><a href="b.xhtml">Курс</a></li></ol></nav>')]:
         archive.writestr(f"Book/{name}.xhtml", '<html xmlns="http://www.w3.org/1999/xhtml">'
                          '<head><title>Скрытый заголовок</title></head><body>' + body + '</body></html>', ZIP_DEFLATED)
+
+with ZipFile(dest / "Test.epub") as original, ZipFile(dest / "Illustrated.epub", "w") as illustrated:
+    for member in original.namelist():
+        raw = original.read(member)
+        if member.endswith("first part.xhtml"):
+            raw = raw.replace(b"</body>", '<img src="../Pictures/one%20dot.png"/><p>Следующий абзац.</p></body>'.encode())
+        if member == "Book/package.opf":
+            raw = raw.replace(b"</manifest>", b'<item id="pic" href="Pictures/one%20dot.png" media-type="image/png"/></manifest>')
+        illustrated.writestr(member, raw)
+    illustrated.writestr("Book/Pictures/one dot.png", b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
 
 with ZipFile(dest / "Test.docx", "w", ZIP_DEFLATED) as doc:
     doc.writestr("word/document.xml", '<w:document xmlns:w="urn:test"><w:body><w:p><w:r><w:t>Чернила</w:t></w:r></w:p></w:body></w:document>')

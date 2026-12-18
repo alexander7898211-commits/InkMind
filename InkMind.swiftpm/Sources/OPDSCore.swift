@@ -12,7 +12,7 @@ enum OPDSFailure: LocalizedError {
     }
 }
 
-enum OPDSFormat: String, CaseIterable {
+enum OPDSFormat: String, CaseIterable, Codable {
     // The order here is also the preference for the one-tap download.
     case epub, fb2, pdf, docx, rtf, txt, html, djvu, mobi
 
@@ -86,7 +86,14 @@ struct OPDSAuthor: Identifiable {
     var books: URL { Flibusta.base.appendingPathComponent("opds/author/\(id)/alphabet") }
 }
 
-struct OPDSBook: Identifiable {
+struct OPDSSection: Identifiable, Hashable {
+    let title: String
+    let count: String
+    let url: URL
+    var id: URL { url }
+}
+
+struct OPDSBook: Identifiable, Codable {
     let id: String
     let title: String
     let author: String
@@ -96,6 +103,13 @@ struct OPDSBook: Identifiable {
     let blurb: String
     let cover: URL?
     let links: [OPDSFormat:URL]
+    var series = ""
+    var seriesURL: URL?
+    var addedDay: String?
+    var needsDetails = false
+    var illustrated: Bool {
+        title.range(of:#"(?i)\b(?:с\s+(?:цв[.]?\s+|цветными\s+)?иллюстрациями|иллюстрированное\s+издание|с\s+рисунками|illustrated)\b"#,options:.regularExpression) != nil
+    }
     var sourceID: String { CatalogOrigin.flibusta.prefix + id }
     var formats: [OPDSFormat] { OPDSFormat.allCases.filter { links[$0] != nil } }
 }
@@ -104,11 +118,16 @@ struct OPDSPage {
     var authors = [OPDSAuthor]()
     var books = [OPDSBook]()
     var next: URL?
+    var sections = [OPDSSection]()
+    var title = ""
 
     mutating func append(_ page: OPDSPage) {
         var knownAuthors = Set(authors.map(\.id)), knownBooks = Set(books.map(\.id))
         authors += page.authors.filter { knownAuthors.insert($0.id).inserted }
         books += page.books.filter { knownBooks.insert($0.id).inserted }
+        var knownSections = Set(sections.map(\.id))
+        sections += page.sections.filter { knownSections.insert($0.id).inserted }
+        if title.isEmpty { title = page.title }
         next = page.next
     }
 }
@@ -116,6 +135,9 @@ struct OPDSPage {
 enum Flibusta {
     enum Scope: String { case books, authors }
     static let base = URL(string:"https://flibusta.is")!
+    static let genres = base.appendingPathComponent("opds/genres")
+    static let newBooks = base.appendingPathComponent("opds/new/0/new")
+    static let newGenres = base.appendingPathComponent("opds/newgenres")
 
     static func normalized(_ text: String) -> String {
         text.lowercased().replacingOccurrences(of:"ё",with:"е")
@@ -135,7 +157,8 @@ enum Flibusta {
               !url.pathComponents.contains(".."), !url.path.contains("\\") else { return false }
         let path = url.path
         switch url.host {
-        case "flibusta.is": return path.hasPrefix("/opds/") || path.hasPrefix("/i/") || path.hasPrefix("/b/")
+        case "flibusta.is": return path.hasPrefix("/opds/") || path.hasPrefix("/i/") || path.hasPrefix("/ib/") ||
+            path.hasPrefix("/b/") || path == "/g" || path.hasPrefix("/g/") || path == "/new"
         case "static.flibusta.is": return path.hasPrefix("/b.") || path.hasPrefix("/b/") ||
             path.hasPrefix("/converter/") || path.hasPrefix("/i/")
         default: return false
@@ -168,6 +191,7 @@ final class OPDSParser: NSObject, XMLParserDelegate {
         var title = "", content = "", summary = "", genre = "", year = "", language = ""
         var authors = [String]()
         var authorID: String?, bookID: String?, image: URL?, thumb: URL?
+        var sectionURL: URL?, seriesURL: URL?
         var links = [OPDSFormat:URL]()
     }
     private let url: URL
@@ -205,12 +229,19 @@ final class OPDSParser: NSObject, XMLParserDelegate {
            link.path.hasPrefix("/opds/"), link != url { result.next = link }
         guard stack == ["feed","entry","link"] else { return }
         let path = link.pathComponents
-        if link.path.hasPrefix("/i/") {
+        if link.path.hasPrefix("/i/") || link.path.hasPrefix("/ib/") {
             if rel.hasSuffix("/thumbnail") { item.thumb = link }
             if rel.hasSuffix("/image") || rel == "x-stanza-cover-image" { item.image = link }
+        } else if link.path.hasPrefix("/opds/sequencebooks/"), rel == "related" {
+            item.seriesURL = link
         } else if path.count == 4, path[1] == "opds", path[2] == "author",
                   rel.isEmpty || rel == "subsection", Int(path[3]) != nil {
             item.authorID = path[3]
+        } else if (rel.isEmpty || rel == "subsection"), link.host == url.host,
+                  (a["type"] ?? "").hasPrefix("application/atom+xml"),
+                  path.count >= 3, path[1] == "opds",
+                  ["genres","newgenres","new","genrebooks","sequencebooks"].contains(path[2]) {
+            item.sectionURL = link
         } else if path.count >= 3, path[1] == "b", Int(path[2]) != nil {
             if rel == "alternate" { item.bookID = path[2] }
             let relation = rel.replacingOccurrences(of:"https://",with:"http://")
@@ -227,6 +258,7 @@ final class OPDSParser: NSObject, XMLParserDelegate {
     func parser(_ parser: XMLParser, didEndElement name: String, namespaceURI: String?, qualifiedName qName: String?) {
         defer { stack.removeLast() }
         if stack == ["feed"] { complete = true }
+        if stack == ["feed","title"] { result.title = String(field.trimmingCharacters(in:.whitespacesAndNewlines).prefix(250)) }
         guard stack.count >= 2, stack[1] == "entry" else { return }
         if stack.count == 2 { finishEntry(); return }
         let value = field.trimmingCharacters(in:.whitespacesAndNewlines)
@@ -247,12 +279,16 @@ final class OPDSParser: NSObject, XMLParserDelegate {
         if let id = item.bookID {
             let text = Flibusta.annotation(item.content)
             let author = item.authors.prefix(4).joined(separator:", ") + (item.authors.count > 4 ? " и др." : "")
+            let series = CatalogDates.series(in:item.content)
             result.books.append(OPDSBook(id:id,title:item.title,author:String(author.prefix(240)),
                 genre:item.genre,year:item.year,language:item.language,
                 blurb:text.isEmpty ? Flibusta.annotation(item.summary) : text,
-                cover:item.thumb ?? item.image,links:item.links))
+                cover:item.thumb ?? item.image,links:item.links,series:series,seriesURL:item.seriesURL))
         } else if let id = item.authorID {
             result.authors.append(OPDSAuthor(id:id,name:item.title,count:Flibusta.annotation(item.content)))
+        } else if let url = item.sectionURL {
+            let count = Flibusta.annotation(item.content)
+            result.sections.append(OPDSSection(title:item.title,count:count.first?.isNumber == true ? count : "",url:url))
         }
     }
 }

@@ -61,6 +61,8 @@ struct Typography: Equatable {
     let spacing: Double
     let margin: Double
     let tracking: Double
+    let inlinePictures: Bool
+    var monochrome: Bool = InkMode.active
 }
 
 struct PageSurface: UIViewRepresentable {
@@ -221,6 +223,7 @@ enum Typesetter {
 
 private final class Leaf: UIScrollView {
     let sheet = InkSheet(frame: .zero)
+    private var pictures = [PictureView]()
     private(set) var source = NSAttributedString(string: "")
     private(set) var span = NSRange(location: 0, length: 0)
     private var padding: CGFloat = 0
@@ -235,7 +238,19 @@ private final class Leaf: UIScrollView {
     }
     required init?(coder: NSCoder) { fatalError() }
 
-    func display(_ story: NSAttributedString, span: NSRange, padding: CGFloat) {
+    func clearPictures() {
+        pictures.forEach { $0.removeFromSuperview() }
+        pictures.removeAll()
+        sheet.accessibilityCustomActions = nil
+    }
+
+    func picture(at point: CGPoint) -> PictureView? {
+        pictures.first { $0.frame.contains(point) }
+    }
+
+    func display(_ story: NSAttributedString, span: NSRange, padding: CGFloat, book: Book,
+                 open: @escaping (String) -> Void) {
+        clearPictures()
         self.span = span
         self.padding = padding
         source = story.attributedSubstring(from: span)
@@ -244,6 +259,25 @@ private final class Leaf: UIScrollView {
         let height = sheet.measure(width)
         sheet.frame = CGRect(x: padding, y: 14, width: width, height: height)
         sheet.accessibilityLabel = source.string
+        let all = NSRange(location:0,length:source.length)
+        source.enumerateAttribute(InlinePictures.key,in:all) { [self] value, range, _ in
+            guard let number = value as? Int else { return }
+            let file = book.illustration(number)
+            guard let size = InlinePictures.size(at:file) else { return }
+            let glyph = sheet.layout.glyphIndexForCharacter(at:range.location)
+            guard glyph < sheet.layout.numberOfGlyphs else { return }
+            let frame = InlinePictures.frame(for:glyph,in:sheet.layout,size:size,width:width)
+            let view = PictureView(file:file,frame:frame,number:number,offset:span.location + range.location,
+                                   scale:traitCollection.displayScale)
+            sheet.addSubview(view)
+            pictures.append(view)
+        }
+        if !pictures.isEmpty {
+            sheet.accessibilityCustomActions = pictures.map { picture in
+                let title = picture.title
+                return UIAccessibilityCustomAction(name:"Увеличить · \(title)") { _ in open(title); return true }
+            }
+        }
         contentSize = CGSize(width: bounds.width, height: height + 28)
         isScrollEnabled = contentSize.height > bounds.height + 1
         contentOffset = .zero
@@ -253,6 +287,8 @@ private final class Leaf: UIScrollView {
         let layout = sheet.layout
         return InkSelection.words(in: text, range: span) { [self] range in
             let local = NSRange(location: range.location - span.location, length: range.length)
+            guard local.location >= 0, local.location < source.length,
+                  source.attribute(InlinePictures.key,at:local.location,effectiveRange:nil) == nil else { return nil }
             let glyphs = layout.glyphRange(forCharacterRange: local, actualCharacterRange: nil)
             let box = layout.boundingRect(forGlyphRange: glyphs, in: sheet.column).offsetBy(dx: 0, dy: 4)
             return overlay.convert(box, from: sheet)
@@ -296,6 +332,8 @@ final class ReadingSurface: UIView {
     private let message = UILabel()
     private var config: PageSurface?
     private var section = NSAttributedString(string: "")
+    private var plainSection = NSAttributedString(string: "")
+    private var pictures = Set<Int>()
     private var flow:[Int:[FlowSpan]]?
     private var spans = [NSRange]()
     private var first = 0
@@ -379,6 +417,12 @@ final class ReadingSurface: UIView {
             return
         }
         guard !config.selecting else { return }
+        if !config.book.isPDF, let leaf = leaves.first(where:{ !$0.isHidden && $0.frame.contains(touch) }),
+           let picture = leaf.picture(at:gesture.location(in:leaf.sheet)) {
+            config.stopLine.mark(picture.offset)
+            config.onFigure(picture.title)
+            return
+        }
         if config.book.isPDF && pdfView.scaleFactor > pdfView.scaleFactorForSizeToFit * 1.03 {
             rememberTap(touch)
             config.onCenter()
@@ -552,12 +596,15 @@ final class ReadingSurface: UIView {
             } else if let text = try? String(contentsOf: next.book.section(next.index), encoding: .utf8) {
                 if config?.book.id != next.book.id {
                     flow=nil
-                    if next.book.format=="EPUB",let data=try? Data(contentsOf:next.book.media) {
-                        flow=(try? JSONDecoder().decode(BookMedia.self,from:data))?.flow
+                    pictures.removeAll()
+                    if let data=try? Data(contentsOf:next.book.media),
+                       let media=try? JSONDecoder().decode(BookMedia.self,from:data) {
+                        flow=media.flow
+                        pictures=Set(media.pictures)
                     }
                 }
-                section = Typesetter.typeset(text, next.style,flow:flow?[next.index])
-                canShow = section.length > 0
+                plainSection = Typesetter.typeset(text, next.style,flow:flow?[next.index])
+                canShow = plainSection.length > 0
             } else { canShow = false }
         }
         if config?.tool != next.tool || changed { strokes.removeAll() }
@@ -620,6 +667,8 @@ final class ReadingSurface: UIView {
             let width = floor(bounds.width / CGFloat(columns))
             let padding = margins(width, config.style)
             let size = CGSize(width: width - 2 * padding, height: max(1, bounds.height - 38))
+            section = config.style.inlinePictures ?
+                InlinePictures.layout(plainSection,book:config.book,pictures:pictures,page:size) : plainSection
             spans = Typesetter.pages(section, size: size)
             reportSize(size, columns: columns)
             let anchor = Int((position * Double(section.length)).rounded())
@@ -657,9 +706,11 @@ final class ReadingSurface: UIView {
         let width = floor(bounds.width / CGFloat(columns))
         for (i, leaf) in leaves.enumerated() {
             leaf.isHidden = i >= columns || !spans.indices.contains(first + i)
-            guard !leaf.isHidden else { continue }
+            guard !leaf.isHidden else { leaf.clearPictures(); continue }
             leaf.frame = CGRect(x: CGFloat(i) * width, y: 0, width: width, height: bounds.height)
-            leaf.display(section, span: spans[first + i], padding: margins(width, config.style))
+            leaf.display(section, span: spans[first + i], padding: margins(width, config.style),book:config.book) {
+                [weak self] title in self?.config?.onFigure(title)
+            }
         }
         repaint()
         let page = first / columns + 1

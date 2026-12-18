@@ -62,6 +62,7 @@ extension CoreTests {
         for invalid in ["<html>login</html>","<feed><entry>", "<!DOCTYPE feed><feed/>"] {
             precondition((try? OPDSParser.parse(Data(invalid.utf8),from:url)) == nil)
         }
+        try testOPDSBrowsing()
 
         func fixture(_ name: String) throws -> Data {
             try Data(contentsOf:URL(fileURLWithPath:"build/fixtures/"+name))
@@ -79,5 +80,69 @@ extension CoreTests {
             precondition((try? format.document(Data("<html>error</html>".utf8))) == nil)
         }
         print("OPDS search, book cards, format selection, archive extraction and import passed")
+    }
+
+    private static func testOPDSBrowsing() throws {
+        let groups = """
+        <feed><title>Жанры</title>
+        <entry><title>Проза</title><content>Книги в жанре Проза</content>
+          <link href="/opds/genres/%D0%9F%D1%80%D0%BE%D0%B7%D0%B0" type="application/atom+xml;profile=opds-catalog" /></entry>
+        <entry><title>Сказка</title><content>15 новых книг</content>
+          <link href="/opds/new/0/newgenres/12" type="application/atom+xml;profile=opds-catalog" /></entry>
+        <entry><title>Реклама</title><link href="//example.org/opds/genres/fiction" type="application/atom+xml" /></entry>
+        </feed>
+        """
+        let result = try OPDSParser.parse(Data(groups.utf8),from:Flibusta.genres)
+        var merged = OPDSPage()
+        merged.append(result)
+        merged.append(result)
+        precondition(merged.sections.count == 2 && merged.title == "Жанры")
+        precondition(merged.sections[0].count.isEmpty && merged.sections[1].count == "15 новых книг")
+        let index = """
+        <h3>Проза</h3><ul><li> <a name="prose"><a href="/g/prose">Роман</a> (prose) - 234
+        </ul><h3>Поэзия</h3><li> <a href="/g/verse">Лирика</a> (verse) - 29
+        """
+        let fallback = try CatalogDates.genres(index)
+        precondition(fallback.sections.map(\.title) == ["Проза","Поэзия"])
+        let genres = try CatalogDates.genres(index,group:merged.sections[0].url.lastPathComponent)
+        precondition(genres.sections.count == 1 && genres.sections[0].count == "234")
+        let books = """
+        <h1 class="title">Роман</h1><h4>29.02.2024</h4>
+        <h5><a href="/a/41">Ирина Белова</a></h5><a href="/b/52">Север [с иллюстрациями]</a><br>
+        <a href="/b/53">Юг</a><br><div class="item-list"><a href="/g/7?page=1">2</a>
+        """
+        let list = try CatalogDates.books(books,from:genres.sections[0].url)
+        precondition(list.books.count == 2 && list.books[1].author == "Ирина Белова")
+        precondition(list.books[0].illustrated && !list.books[1].illustrated && list.books[1].needsDetails)
+        precondition(list.books[0].addedDay == "2024-02-29" && list.next?.query == "page=1")
+        let details = """
+        <script>var bookId = 52</script><a href="/a/41">Ирина Белова</a>
+        <a href="/b/52/fb2">(fb2)</a><a href="/b/52/epub">(epub)</a>
+        <a href="/b/53/pdf">(pdf)</a><a href="https://example.org/b/52/docx">(docx)</a>
+        издание 1991 г. Добавлена: 29.02.2024 <img src="/i/52/52/img.jpg" alt="Cover image"/>
+        <h2>Аннотация</h2><p>Книга о море.</p><hr/><p>Текст отзыва</p>
+        """
+        let full = try CatalogDates.details(details,for:list.books[0])
+        precondition(!full.needsDetails && full.year == "1991" && full.formats == [.epub,.fb2])
+        precondition(full.cover?.path == "/i/52/52/img.jpg" && full.blurb == "Книга о море.")
+        precondition((try? CatalogDates.details(details,for:list.books[1])) == nil)
+        let saved = try JSONDecoder().decode(OPDSBook.self,from:JSONEncoder().encode(full))
+        precondition(saved.links == full.links && saved.id == full.id)
+        let newItems = """
+        <feed><title>Новинки</title><link rel="next" href="/opds/new/1/new/"/>
+        <entry><title>Луна</title><updated>2026-03-19T10:00:00+01:00</updated>
+        <link href="/opds/sequencebooks/8" rel="related" type="application/atom+xml"/>
+        <content><![CDATA[<p>История.</p><br/>Формат: fb2<br/>Серия: Мир #2<br/>]]></content>
+        <link href="/b/52" rel="alternate"/></entry></feed>
+        """
+        let latest = try OPDSParser.parse(Data(newItems.utf8),from:Flibusta.newBooks)
+        precondition(latest.books[0].addedDay == nil && latest.books[0].series == "Мир #2")
+        precondition(latest.books[0].seriesURL?.path == "/opds/sequencebooks/8")
+        precondition(latest.next?.absoluteString == "https://flibusta.is/opds/new/1/new/")
+        let days = CatalogDates.additions("""
+        <h4>03.01.2026</h4><input name="bchk52"><h4>02.01.2026</h4><input name="bchk51">
+        <h4>31.02.2025</h4><input name="bchk48">
+        """)
+        precondition(days == ["52":"2026-01-03","51":"2026-01-02"])
     }
 }

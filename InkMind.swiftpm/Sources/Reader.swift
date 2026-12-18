@@ -32,6 +32,7 @@ struct Reader: View {
     @AppStorage("letterSpacing") private var tracking = 0.0
     @AppStorage("margin") private var margin = 52.0
     @AppStorage("spread") private var spread = false
+    @AppStorage("inlinePictures") private var inlinePictures = true
     @AppStorage("inkAnimation") private var animation = true
     @AppStorage("eraserMode") private var eraseMode = EraseMode.whole
     @AppStorage("pigment") private var pigment = Pigment.graphite
@@ -83,7 +84,7 @@ struct Reader: View {
     }
 
     private var style: Typography {
-        Typography(paper: paper, typeface: typeface, printColor: printColor, size: size, spacing: spacing, margin: margin, tracking: tracking)
+        Typography(paper: paper, typeface: typeface, printColor: printColor, size: size, spacing: spacing, margin: margin, tracking: tracking, inlinePictures:inlinePictures)
     }
 
     private var ribbon: Annotation? {
@@ -267,7 +268,7 @@ struct Reader: View {
             AISettings { if InferenceMode.enabled && answer.error != nil { answer.retry() } }
         }
         .sheet(item: $editing) { mark in MarkEditor(mark: mark) { marks.save($0) } }
-        .sheet(item: $navigation, onDismiss: { figure = "" }) { tab in
+        .sheet(item: $navigation, onDismiss: { figure = "" }) { [figure] tab in
             BookNavigation(book: book, index: index, visible: visible, marks: marks, tab: tab, figure: figure, jump: go)
         }
         .sheet(isPresented: $followUp) {
@@ -700,6 +701,7 @@ struct ReadingAppearance:View {
     @AppStorage("letterSpacing") private var tracking = 0.0
     @AppStorage("margin") private var margin = 52.0
     @AppStorage("spread") private var spread = false
+    @AppStorage("inlinePictures") private var inlinePictures = true
     @AppStorage("nibWidth") private var nib=2.4
     @AppStorage("highlightWidth") private var highWidth=31.0
 
@@ -812,6 +814,7 @@ struct ReadingAppearance:View {
                     Text("Одна страница").tag(false)
                     Text("Разворот").tag(true)
                 }.pickerStyle(.segmented)
+                Toggle("Иллюстрации между абзацами",isOn:$inlinePictures)
                 presets
                 sample
             }

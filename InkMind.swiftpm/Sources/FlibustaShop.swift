@@ -7,29 +7,75 @@ struct FlibustaShop: View {
     let accent: Color
     let read: (Book) -> Void
     @FocusState private var focused: Bool
-    private let columns = [GridItem(.adaptive(minimum:365),spacing:18,alignment:.top)]
+    @StateObject private var discovery = FlibustaDiscovery()
+    @State private var selected: OPDSBook?
+    @State private var forum = false
+    private var searching: Bool { !store.searchTerm.isEmpty }
 
     var body: some View {
         VStack(spacing:0) {
-            search.padding(.horizontal,22).padding(.vertical,14).frame(maxWidth:1120)
-            Hairline()
-            ScrollView {
-                VStack(alignment:.leading,spacing:18) {
-                    if store.searchTerm.isEmpty {
-                        suggestions
-                    } else {
-                        results
-                    }
-                }.frame(maxWidth:1080,alignment:.leading).padding(22).frame(maxWidth:.infinity)
-            }.id(store.pageID).scrollDismissesKeyboard(.interactively)
+            ZStack {
+                VStack(spacing:0) {
+                    search.padding(.horizontal,22).padding(.top,12).frame(maxWidth:1120)
+                    departments.padding(.horizontal,22).frame(maxWidth:1120)
+                    Hairline()
+                    ScrollView {
+                        LazyVStack(alignment:.leading,spacing:20) {
+                            if searching { results } else { catalog }
+                        }.frame(maxWidth:1080,alignment:.leading).padding(22).frame(maxWidth:.infinity)
+                    }.id(searching ? store.pageID : discovery.screen).scrollDismissesKeyboard(.interactively)
+                }
+                .opacity(selected == nil ? 1 : 0).allowsHitTesting(selected == nil)
+                .accessibilityHidden(selected != nil)
+                if let item = selected {
+                    FlibustaEdition(item:item,paper:paper,accent:accent,library:library,store:store,discovery:discovery,
+                                    close:{selected = nil},read:read,series:{ title,url in
+                        selected = nil
+                        store.reset()
+                        store.query = ""
+                        discovery.enter(title:title,url:url)
+                    })
+                    .id(item.id)
+                }
+            }
             transfer
         }
         .buttonStyle(.plain)
+        .onAppear { if discovery.current == nil && discovery.tab == .start { discovery.open(.start) } }
+        .sheet(isPresented:$forum) { FlibustaForum(paper:paper,accent:accent) }
         .sheet(item:$store.export) { export in OPDSFilePicker(export:export) }
         .alert("Не удалось скачать книгу",isPresented:Binding(
             get:{ store.downloadIssue != nil },set:{ if !$0 { store.downloadIssue = nil } })) {
                 Button("Закрыть",role:.cancel) {}
         } message: { Text(store.downloadIssue ?? "") }
+    }
+
+    private func switchTo(_ tab: ShopSection) {
+        focused = false
+        store.query = ""
+        store.reset()
+        discovery.open(tab)
+    }
+
+    private var departments: some View {
+        ScrollView(.horizontal,showsIndicators:false) {
+            HStack(spacing:23) {
+                ForEach(ShopSection.allCases,id:\.self) { tab in
+                    let current = !searching && discovery.tab == tab
+                    Button { switchTo(tab) } label: {
+                        Label(tab.rawValue,systemImage:tab.symbol)
+                            .foregroundStyle(current ? accent : paper.print)
+                            .frame(minHeight:49)
+                            .overlay(alignment:.bottom) {
+                                if current { Rectangle().fill(accent).frame(height:2) }
+                            }
+                    }.accessibilityAddTraits(current ? .isSelected : [])
+                }
+                Button { focused = false; forum = true } label: {
+                    Label("Форум",systemImage:"bubble.left.and.bubble.right").frame(minHeight:49)
+                }
+            }.font(.subheadline.weight(.medium))
+        }
     }
 
     private var search: some View {
@@ -86,41 +132,181 @@ struct FlibustaShop: View {
         store.search()
     }
 
-    private var suggestions: some View {
-        VStack(alignment:.leading,spacing:20) {
-            Text("Флибуста").font(.system(size:36,weight:.semibold,design:.serif))
-            Text("Найдите издание и скачайте его на полку. Для поиска и обложек нужен интернет.")
-                .foregroundStyle(.secondary)
-            Hairline()
-            Text(store.scope == .books ? "Найти по названию" : "Найти по автору")
-                .font(.system(.title3,design:.serif).bold())
-            LazyVGrid(columns:columns,spacing:14) {
-                suggestion("Белые ночи","Фёдор Достоевский")
-                suggestion("Палата № 6","Антон Чехов")
-                suggestion("Мёртвые души","Николай Гоголь")
-                suggestion("Анна Каренина","Лев Толстой")
+    @ViewBuilder private var catalog: some View {
+        if discovery.tab == .favorites && discovery.shelves.isEmpty {
+            heading("Отложено")
+            if discovery.saved.isEmpty {
+                ContentUnavailableView("Здесь будут отложенные книги",systemImage:"heart",
+                    description:Text("Нажмите на сердечко на обложке. Эта подборка хранится на iPad."))
+            } else { grid(discovery.saved) }
+        } else if discovery.tab == .start && discovery.shelves.count == 1 {
+            front
+        } else {
+            if discovery.shelves.count > 1 || discovery.tab == .favorites {
+                Button { discovery.pop() } label: {
+                    Label("Назад",systemImage:"chevron.left").font(.subheadline.bold()).foregroundStyle(accent)
+                }
             }
-            Text("Запросы отправляются в каталог «Флибусты». Книги и заметки с iPad туда не передаются.")
+            HStack {
+                heading(discovery.current?.title ?? discovery.tab.rawValue)
+                Spacer()
+                refresh
+            }
+            if discovery.tab == .latest && discovery.shelves.count == 1 {
+                Text("Поступления и обновления за неделю. Даты указаны по данным «Флибусты».")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                Button { discovery.enter(title:"Новинки по жанрам",url:Flibusta.newGenres) } label: {
+                    Label("Новинки по жанрам",systemImage:"square.grid.2x2").foregroundStyle(accent)
+                }
+            }
+            if !discovery.page.sections.isEmpty { categories(discovery.page.sections) }
+            if !discovery.page.books.isEmpty {
+                if discovery.page.books.contains(where:{$0.addedDay != nil}) {
+                    ForEach(DatedEditions.groups(discovery.page.books)) { group in
+                        Text(group.label).font(.system(.title3,design:.serif).bold())
+                        grid(group.books)
+                    }
+                } else { grid(discovery.page.books) }
+            }
+            footer
+        }
+    }
+
+    private func heading(_ title: String) -> some View {
+        Text(title).font(.system(size:29,weight:.semibold,design:.serif))
+            .fixedSize(horizontal:false,vertical:true)
+    }
+
+    private var refresh: some View {
+        Button { discovery.load(refresh:true) } label: {
+            Image(systemName:"arrow.clockwise").frame(width:44,height:44)
+        }.disabled(discovery.busy).accessibilityLabel("Обновить список")
+    }
+
+    @ViewBuilder private var footer: some View {
+        if discovery.busy {
+            ProgressView("Получаю книги").frame(maxWidth:.infinity).padding()
+        } else if let message = discovery.message {
+            Text(message).font(.subheadline).foregroundStyle(.secondary)
+            Button("Повторить") { discovery.load(refresh:discovery.page.next == nil) }.foregroundStyle(accent)
+        } else if discovery.page.next != nil {
+            Button { discovery.load() } label: {
+                Label("Показать ещё",systemImage:"arrow.down").font(.headline)
+                    .frame(maxWidth:.infinity,minHeight:48).contentShape(Rectangle())
+            }.foregroundStyle(accent)
+        } else if discovery.page.books.isEmpty && discovery.page.sections.isEmpty {
+            Text("В этом разделе пока нет доступных изданий.").foregroundStyle(.secondary)
+        }
+    }
+
+    private var front: some View {
+        Group {
+            HStack {
+                Button { switchTo(.latest) } label: {
+                    HStack { heading("Новинки недели"); Image(systemName:"chevron.right").foregroundStyle(accent) }
+                }
+                Spacer()
+                refresh
+            }
+            if !discovery.page.books.isEmpty {
+                row(discovery.page.books)
+            } else { footer }
+            Hairline()
+            Button { switchTo(.genres) } label: {
+                HStack { heading("По жанрам"); Image(systemName:"chevron.right").foregroundStyle(accent) }
+            }
+            if !discovery.previews.isEmpty {
+                ScrollView(.horizontal,showsIndicators:false) {
+                    HStack(spacing:10) {
+                        ForEach(discovery.previews) { topic in
+                            Button { enter(topic) } label: {
+                                Text(topic.title).font(.subheadline.weight(.medium)).padding(.horizontal,16)
+                                    .frame(minHeight:43)
+                                    .background(paper.print.opacity(0.06),in:Capsule())
+                                    .overlay(Capsule().stroke(paper.print.opacity(0.14)))
+                            }
+                        }
+                    }
+                }
+            }
+            if !discovery.saved.isEmpty {
+                Button { switchTo(.favorites) } label: {
+                    HStack { heading("Отложено"); Image(systemName:"chevron.right").foregroundStyle(accent) }
+                }
+                row(Array(discovery.saved.prefix(12)))
+            } else {
+                Text("Поиск по названию и автору").font(.system(.title3,design:.serif).bold())
+                LazyVGrid(columns:[GridItem(.adaptive(minimum:290),spacing:12)],spacing:10) {
+                    suggestion("Белые ночи","Фёдор Достоевский")
+                    suggestion("Палата № 6","Антон Чехов")
+                    suggestion("Мёртвые души","Николай Гоголь")
+                    suggestion("Анна Каренина","Лев Толстой")
+                }
+            }
+            Text("Флибуста · OPDS. Для поиска и загрузки нужен интернет. Ваши заметки остаются на iPad.")
                 .font(.footnote).foregroundStyle(.secondary)
         }
     }
 
     private func suggestion(_ title: String, _ author: String) -> some View {
-        let byName = store.scope == .authors
-        return Button {
-            store.query = byName ? author : title
+        Button {
+            store.query = store.scope == .authors ? author : title
             performSearch()
         } label: {
-            HStack(spacing:15) {
-                Rectangle().fill(accent).frame(width:3,height:50)
-                VStack(alignment:.leading,spacing:6) {
-                    Text(byName ? author : title).font(.system(.headline,design:.serif))
-                    Text(byName ? title : author).font(.subheadline).foregroundStyle(.secondary)
+            HStack(spacing:14) {
+                Rectangle().fill(accent).frame(width:3,height:43)
+                VStack(alignment:.leading,spacing:4) {
+                    Text(title).font(.system(.headline,design:.serif))
+                    Text(author).font(.subheadline).foregroundStyle(.secondary)
                 }.multilineTextAlignment(.leading)
                 Spacer()
                 Image(systemName:"arrow.up.right").font(.footnote).foregroundStyle(accent)
-            }.padding(16).background(paper.print.opacity(0.04),in:RoundedRectangle(cornerRadius:8))
+            }.padding(14).background(paper.print.opacity(0.04),in:RoundedRectangle(cornerRadius:7))
         }
+    }
+
+    private func enter(_ topic: OPDSSection) {
+        focused = false
+        discovery.enter(title:topic.title,url:topic.url)
+    }
+
+    private func categories(_ topics: [OPDSSection]) -> some View {
+        LazyVGrid(columns:[GridItem(.adaptive(minimum:252),spacing:14)],spacing:12) {
+            ForEach(topics) { topic in
+                Button { enter(topic) } label: {
+                    HStack {
+                        VStack(alignment:.leading,spacing:6) {
+                            Text(topic.title).font(.system(.headline,design:.serif)).lineLimit(3)
+                            if !topic.count.isEmpty {
+                                Text(topic.count).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            }
+                        }.multilineTextAlignment(.leading)
+                        Spacer()
+                        Image(systemName:"chevron.right").font(.caption).foregroundStyle(accent)
+                    }.padding(14).frame(maxWidth:.infinity,minHeight:79)
+                        .background(paper.print.opacity(0.048),in:RoundedRectangle(cornerRadius:7))
+                }
+            }
+        }
+    }
+
+    private func row(_ books: [OPDSBook]) -> some View {
+        ScrollView(.horizontal,showsIndicators:false) {
+            LazyHStack(alignment:.top,spacing:20) {
+                ForEach(books) { item in tile(item).frame(width:148) }
+            }.scrollTargetLayout().padding(.vertical,6)
+        }.scrollTargetBehavior(.viewAligned)
+    }
+
+    private func grid(_ books: [OPDSBook]) -> some View {
+        LazyVGrid(columns:[GridItem(.adaptive(minimum:132,maximum:190),spacing:20,alignment:.top)],spacing:22) {
+            ForEach(books) { item in tile(item) }
+        }
+    }
+
+    private func tile(_ item: OPDSBook) -> some View {
+        EditionTile(item:item,paper:paper,accent:accent,library:library,store:store,discovery:discovery,
+                    show:{ focused = false; selected = item },read:read)
     }
 
     @ViewBuilder private var results: some View {
@@ -150,13 +336,7 @@ struct FlibustaShop: View {
                 }
             }
         }
-        LazyVGrid(columns:columns,spacing:18) {
-            ForEach(store.page.books) { item in
-                OPDSCard(item:item,paper:paper,accent:accent,
-                    installed:installed(item),busy:store.active != nil,
-                    download:{ store.download(item,format:$0,into:library) },read:read)
-            }
-        }
+        if !store.page.books.isEmpty { grid(store.page.books) }
         if store.busy {
             ProgressView("Ищу в каталоге").frame(maxWidth:.infinity).padding()
         } else if let error = store.issue {
@@ -210,110 +390,7 @@ struct FlibustaShop: View {
     }
 }
 
-private struct OPDSCard: View {
-    let item: OPDSBook
-    let paper: Paper
-    let accent: Color
-    let installed: Book?
-    let busy: Bool
-    let download: (OPDSFormat) -> Void
-    let read: (Book) -> Void
-    @State private var expanded = false
-    @State private var cover: UIImage?
-
-    var body: some View {
-        VStack(alignment:.leading,spacing:13) {
-            Button { expanded.toggle() } label: {
-                VStack(alignment:.leading,spacing:12) {
-                    HStack(alignment:.top,spacing:14) {
-                        poster
-                        VStack(alignment:.leading,spacing:7) {
-                            Text(item.title).font(.system(.title3,design:.serif).weight(.semibold))
-                                .lineLimit(expanded ? nil : 3)
-                            if !item.author.isEmpty {
-                                Text(item.author).font(.subheadline).lineLimit(expanded ? nil : 2)
-                            }
-                            Text([item.genre,item.year,item.language.uppercased()].filter{!$0.isEmpty}.joined(separator:" · "))
-                                .font(.caption).foregroundStyle(.secondary).lineLimit(expanded ? nil : 2)
-                        }.frame(maxWidth:.infinity,alignment:.leading)
-                    }
-                    if !item.blurb.isEmpty {
-                        Text(item.blurb).font(.subheadline).lineSpacing(2).lineLimit(expanded ? nil : 3)
-                            .fixedSize(horizontal:false,vertical:true)
-                    } else if expanded {
-                        Text("В каталоге нет аннотации к этому изданию.").font(.subheadline).foregroundStyle(.secondary)
-                    }
-                    if expanded && !item.formats.isEmpty {
-                        Text(item.formats.map(\.label).joined(separator:" · ")).font(.caption.bold())
-                    }
-                    Label(expanded ? "Свернуть" : "Подробнее",systemImage:expanded ? "chevron.up" : "chevron.down")
-                        .font(.footnote.weight(.medium)).foregroundStyle(accent)
-                }.multilineTextAlignment(.leading).contentShape(Rectangle())
-            }
-            Hairline()
-            actions
-        }.padding(15)
-            .background(paper.color.opacity(0.55),in:RoundedRectangle(cornerRadius:9))
-            .overlay(RoundedRectangle(cornerRadius:9).stroke(paper.print.opacity(0.20),lineWidth:0.8))
-            .task(id:item.cover) {
-                cover = OPDSArtwork.cached(item.cover)
-                if cover == nil {
-                    let image = await OPDSArtwork.thumbnail(item.cover)
-                    if !Task.isCancelled { cover = image }
-                }
-            }
-    }
-
-    private var poster: some View {
-        ZStack {
-            paper.print.opacity(0.07)
-            if let cover {
-                Image(uiImage:cover).resizable().scaledToFit().saturation(InkMode.active ? 0 : 1)
-            } else {
-                VStack(spacing:10) {
-                    Image(systemName:"book.closed").font(.title2)
-                    Text(item.title).font(.system(.caption,design:.serif).bold())
-                        .lineLimit(4).multilineTextAlignment(.center)
-                }.padding(8).foregroundStyle(accent)
-                    .frame(maxWidth:.infinity,maxHeight:.infinity)
-                    .overlay(Rectangle().stroke(accent.opacity(0.4)).padding(5))
-            }
-        }.frame(width:96,height:141).clipShape(RoundedRectangle(cornerRadius:2))
-            .shadow(color:.black.opacity(InkMode.active ? 0 : 0.13),radius:3,x:1,y:3)
-            .accessibilityHidden(true)
-    }
-
-    @ViewBuilder private var actions: some View {
-        if let installed {
-            Button { read(installed) } label: {
-                Label("Читать · \(installed.format)",systemImage:"book.fill")
-                    .font(.subheadline.bold()).foregroundStyle(accent).frame(minHeight:44)
-            }
-        } else if let first = item.formats.first {
-            HStack {
-                Button { download(first) } label: {
-                    Label(first.external ? "\(first.label) в «Файлы»" : "Скачать \(first.label)",
-                          systemImage:first.external ? "square.and.arrow.down" : "arrow.down.circle")
-                        .font(.subheadline.bold()).foregroundStyle(accent).frame(minHeight:44)
-                }
-                Spacer()
-                if item.formats.count > 1 {
-                    Menu {
-                        ForEach(item.formats,id:\.self) { format in
-                            Button(format.external ? "\(format.label) в «Файлы»" : "\(format.label) в библиотеку") {
-                                download(format)
-                            }
-                        }
-                    } label: {
-                        Label("Форматы",systemImage:"chevron.down").font(.footnote).frame(minHeight:44)
-                    }
-                }
-            }.disabled(busy)
-        } else {
-            Text("Нет доступного файла").font(.footnote).foregroundStyle(.secondary).frame(minHeight:44)
-        }
-    }
-}
+// Files in formats unsupported by the reader are exported through the system picker.
 
 private struct OPDSFilePicker: UIViewControllerRepresentable {
     let export: OPDSExport

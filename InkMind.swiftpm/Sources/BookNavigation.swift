@@ -182,6 +182,16 @@ struct BookNavigation: View {
     private var limit: Int { book.isPDF ? Int.max : NSMaxRange(visible) }
 
     var body: some View {
+        // A tap on a picture already presents Reader's sheet. Use that sheet directly,
+        // without indexing the whole book or presenting a second sheet over the list.
+        if tab == .figures, let item = Figure.illustration(named: figure) {
+            EnlargedFigure(item: item, book: book)
+        } else {
+            catalogue
+        }
+    }
+
+    private var catalogue: some View {
         NavigationStack {
             VStack(spacing: 10) {
                 Picker("Раздел", selection: $tab) {
@@ -401,6 +411,12 @@ private struct Figure: Identifiable {
     let id: String
     let number: Int
     var rows = [[String]]()
+
+    static func illustration(named name: String) -> Figure? {
+        let prefix = "Иллюстрация "
+        guard name.hasPrefix(prefix), let n = Int(name.dropFirst(prefix.count)), n > 0 else { return nil }
+        return Figure(id: name, number: n)
+    }
 }
 
 private struct EnlargedFigure: View {
@@ -408,41 +424,169 @@ private struct EnlargedFigure: View {
     let book: Book
     @Environment(\.dismiss) private var dismiss
     @AppStorage("paper") private var paper = Paper.paper
+    @AppStorage("shade") private var shade = 0.0
+    @AppStorage("eInk") private var monochrome = false
     @State private var scale: CGFloat = 1
     @GestureState private var pinch: CGFloat = 1
+    @State private var image: UIImage?
+    @State private var missing = false
 
     var body: some View {
         let factor = max(0.5, min(5, scale * pinch))
-        VStack {
-            HStack {
-                Text(item.id).font(.system(.headline, design: .serif))
-                Spacer()
-                Button { scale = max(0.5, scale - 0.25) } label: { Image(systemName: "minus") }
-                Button("\(Int(factor * 100)) %") { scale = 1 }.monospacedDigit()
-                Button { scale = min(5, scale + 0.25) } label: { Image(systemName: "plus") }
-                Spacer()
-                Button("Готово") { dismiss() }
-            }.padding()
-            GeometryReader { geo in
-                ScrollView([.horizontal, .vertical]) {
-                    if item.number > 0, let image = UIImage(contentsOfFile: book.illustration(item.number).path) {
-                        Image(uiImage: image).resizable().scaledToFit().frame(width: geo.size.width * factor)
-                    } else {
-                        LazyVStack(alignment: .leading, spacing: 0) {
-                            ForEach(item.rows.indices, id: \.self) { r in
-                                HStack(alignment: .top, spacing: 0) {
-                                    ForEach(item.rows[r].indices, id: \.self) { c in
-                                        Text(item.rows[r][c]).font(.system(size: 17 * factor, design: .serif))
-                                            .padding(8 * factor).frame(width: 175 * factor, alignment: .leading)
-                                    }
-                                }.background(paper.print.opacity(r % 2 == 0 ? 0.07 : 0))
-                            }
-                        }
-                    }
-                }.simultaneousGesture(MagnifyGesture().updating($pinch) { event, state, _ in
-                    state = event.magnification
-                }.onEnded { event in scale = min(5, max(0.5, scale * event.magnification)) })
+        VStack(spacing: 0) {
+            HStack(spacing: 6) {
+                Text(item.id).font(.system(.headline, design: .serif)).lineLimit(1).minimumScaleFactor(0.7)
+                Spacer(minLength: 0)
+                if item.number == 0 || image != nil {
+                    Button { scale = max(0.5, scale - 0.25) } label: {
+                        InkGlyph("minus").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Уменьшить").disabled(factor <= 0.5)
+                    Button("\(Int((factor * 100).rounded())) %") { scale = 1 }
+                        .monospacedDigit().frame(minWidth: 62, minHeight: 44)
+                        .accessibilityHint("Вернуть исходный масштаб")
+                    Button { scale = min(5, scale + 0.25) } label: {
+                        InkGlyph("plus").frame(width: 44, height: 44)
+                    }.accessibilityLabel("Увеличить").disabled(factor >= 5)
+                }
+                Spacer(minLength: 0)
+                Button("Готово") { dismiss() }.fixedSize().frame(minHeight: 44)
+            }.padding(.horizontal, 16).padding(.vertical, 6)
+            Hairline()
+            if item.number == 0 {
+                table(factor)
+            } else if let image {
+                ZoomableIllustration(image: image, scale: $scale)
+                    .id(ObjectIdentifier(image))
+                    .accessibilityLabel(item.id)
+                    .padding(12)
+            } else if missing {
+                ContentUnavailableView("Рисунок недоступен", systemImage: "photo",
+                    description: Text("Не удалось открыть изображение из этой копии книги."))
+            } else {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-        }.printed(on: paper)
+        }
+        .printed(on: paper, shade: shade)
+        .task(id: "\(item.id)-\(monochrome)") {
+            guard item.number > 0 else { return }
+            let path = book.illustration(item.number).path
+            let gray = monochrome
+            let result = await Task.detached(priority: .userInitiated) { () -> UIImage? in
+                guard let picture = UIImage(contentsOfFile: path) else { return nil }
+                // The native scroll view can render outside the SwiftUI grayscale pass.
+                if gray, let cg = picture.cgImage,
+                   let context = CGContext(data: nil, width: cg.width, height: cg.height, bitsPerComponent: 8,
+                                           bytesPerRow: 0, space: CGColorSpaceCreateDeviceGray(),
+                                           bitmapInfo: CGImageAlphaInfo.none.rawValue) {
+                    context.draw(cg, in: CGRect(x: 0, y: 0, width: CGFloat(cg.width), height: CGFloat(cg.height)))
+                    if let raster = context.makeImage() { return UIImage(cgImage: raster) }
+                }
+                return picture.preparingForDisplay() ?? picture
+            }.value
+            guard !Task.isCancelled else { return }
+            image = result
+            missing = result == nil
+        }
+    }
+
+    private func table(_ factor: CGFloat) -> some View {
+        ScrollView([.horizontal, .vertical]) {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(item.rows.indices, id: \.self) { r in
+                    HStack(alignment: .top, spacing: 0) {
+                        ForEach(item.rows[r].indices, id: \.self) { c in
+                            Text(item.rows[r][c]).font(.system(size: 17 * factor, design: .serif))
+                                .padding(8 * factor).frame(width: 175 * factor, alignment: .leading)
+                        }
+                    }.background(paper.print.opacity(r % 2 == 0 ? 0.07 : 0))
+                }
+            }
+        }.simultaneousGesture(MagnifyGesture().updating($pinch) { event, state, _ in
+            state = event.magnification
+        }.onEnded { event in scale = min(5, max(0.5, scale * event.magnification)) })
+    }
+}
+
+private struct ZoomableIllustration: UIViewRepresentable {
+    let image: UIImage
+    @Binding var scale: CGFloat
+
+    func makeUIView(context: Context) -> PictureScroll {
+        PictureScroll(image: image)
+    }
+
+    func updateUIView(_ view: PictureScroll, context: Context) {
+        view.onZoom = { scale = $0 }
+        view.apply(scale)
+    }
+}
+
+// UIKit keeps the pinch centred under the fingers and pans without re-decoding the JPEG.
+private final class PictureScroll: UIScrollView, UIScrollViewDelegate {
+    private let picture: UIImageView
+    private var lastSize = CGSize.zero
+    private var adjusting = false
+    var onZoom: ((CGFloat) -> Void)?
+
+    init(image: UIImage) {
+        picture = UIImageView(image: image)
+        super.init(frame: .zero)
+        contentInsetAdjustmentBehavior = .never
+        minimumZoomScale = 0.5
+        maximumZoomScale = 5
+        bouncesZoom = false
+        showsHorizontalScrollIndicator = false
+        showsVerticalScrollIndicator = false
+        addSubview(picture)
+        delegate = self
+        let tap = UITapGestureRecognizer(target: self, action: #selector(toggleZoom(_:)))
+        tap.numberOfTapsRequired = 2
+        addGestureRecognizer(tap)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard !adjusting, bounds.width > 0, bounds.height > 0, let size = picture.image?.size,
+              size.width > 0, size.height > 0 else { return }
+        if lastSize != bounds.size {
+            adjusting = true
+            lastSize = bounds.size
+            let scale = zoomScale
+            zoomScale = 1
+            let fit = min(bounds.width / size.width, bounds.height / size.height)
+            picture.frame = CGRect(x: 0, y: 0, width: size.width * fit, height: size.height * fit)
+            contentSize = picture.bounds.size
+            zoomScale = scale
+            contentOffset = CGPoint(x: max(0, (contentSize.width - bounds.width) / 2),
+                                    y: max(0, (contentSize.height - bounds.height) / 2))
+            adjusting = false
+        }
+        picture.center = CGPoint(x: max(bounds.width, contentSize.width) / 2,
+                                 y: max(bounds.height, contentSize.height) / 2)
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? { picture }
+
+    func scrollViewDidZoom(_ scrollView: UIScrollView) {
+        if !adjusting { onZoom?(zoomScale) }
+    }
+
+    func apply(_ scale: CGFloat) {
+        guard !isZooming, abs(zoomScale - scale) > 0.001 else { return }
+        adjusting = true
+        setZoomScale(scale, animated: false)
+        adjusting = false
+        setNeedsLayout()
+    }
+
+    @objc private func toggleZoom(_ tap: UITapGestureRecognizer) {
+        let scale: CGFloat = zoomScale > 1 ? 1 : 2
+        let point = tap.location(in: picture)
+        let size = CGSize(width: bounds.width / scale, height: bounds.height / scale)
+        zoom(to: CGRect(x: point.x - size.width / 2, y: point.y - size.height / 2,
+                        width: size.width, height: size.height),
+             animated: !InkMode.active && !UIAccessibility.isReduceMotionEnabled)
     }
 }
