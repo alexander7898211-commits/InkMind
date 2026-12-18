@@ -26,6 +26,7 @@ jobs:
     timeout-minutes: 35
     steps:
       - uses: actions/checkout@v6
+        timeout-minutes: 3
         with:
           persist-credentials: false
       - name: Test reading, gestures, ink, import and AI routing offline
@@ -111,21 +112,15 @@ jobs:
           fi
   simulator:
     if: ${{ inputs.simulator || inputs.simulator_only || inputs.menu }}
-    runs-on: macos-26-intel
-    timeout-minutes: 20
+    runs-on: macos-26
+    timeout-minutes: 29
     steps:
       - uses: actions/checkout@v6
+        timeout-minutes: 3
         with:
           persist-credentials: false
-      - name: Start iPad simulator services
-        timeout-minutes: 2
-        run: |
-          set -euo pipefail
-          device=$(xcrun simctl list -j devices available | python3 -c 'import json,sys; print(next(device["udid"] for os,items in json.load(sys.stdin)["devices"].items() if "iOS" in os for device in items if device["name"].startswith("iPad")))')
-          echo "device=$device" >> "$GITHUB_ENV"
-          xcrun simctl boot "$device"
       - name: Build Swift reader for the iPad simulator
-        timeout-minutes: 9
+        timeout-minutes: 14
         run: |
           set -euo pipefail
           # The production llama framework has no simulator slice. Exercise the
@@ -136,7 +131,7 @@ jobs:
           echo 'import Foundation; extension Bundle { static var module: Bundle { .main } }' > build/Resources.swift
           mode=""
           if [[ '${{ inputs.simulator_only }}' == 'true' ]]; then mode="-DSTANDALONE_LAYOUT"; fi
-          xcrun --sdk iphonesimulator swiftc -Onone -j 3 -gline-tables-only -swift-version 5 $mode \
+          xcrun --sdk iphonesimulator swiftc -Onone -enable-batch-mode -j 3 -gline-tables-only -swift-version 5 $mode \
             -parse-as-library -module-name InkMind -DINK_CHECK -DSWIFT_PACKAGE \
             -target "$(uname -m)-apple-ios17.0-simulator" -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
             InkMind.swiftpm/Sources/*.swift Tests/SimulatorCheck.swift build/Resources.swift -o "$app/InkMind"
@@ -152,6 +147,13 @@ jobs:
           Path("build/InkMind.app/Info.plist").write_bytes(plistlib.dumps(info))
           PY
           codesign --force --sign - "$app"
+      - name: Start iPad simulator services
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list -j devices available | python3 -c 'import json,sys; print(next(device["udid"] for os,items in json.load(sys.stdin)["devices"].items() if "iOS" in os for device in items if device["name"].startswith("iPad")))')
+          echo "device=$device" >> "$GITHUB_ENV"
+          xcrun simctl boot "$device"
       - name: Verify the two illustrated layouts without launching the home screen
         if: ${{ inputs.simulator_only }}
         timeout-minutes: 3
