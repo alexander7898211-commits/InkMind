@@ -96,23 +96,23 @@ jobs:
           fi
   simulator:
     if: ${{ inputs.simulator || inputs.simulator_only }}
-    runs-on: macos-26-intel
+    runs-on: macos-26
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
-      - name: Check illustrations and inline ink in the Swift package on a simulated iPad
+      - name: Build Swift reader for the iPad simulator
+        timeout-minutes: 7
         run: |
           set -euo pipefail
-          device=$(xcrun simctl list -j devices available | python3 -c 'import json,sys; print(next(device["udid"] for os,items in json.load(sys.stdin)["devices"].items() if "iOS" in os for device in items if device["name"].startswith("iPad")))')
           # The production llama framework has no simulator slice. Exercise the
           # Swift-package code path with a local fixture and no model or network.
           app=build/InkMind.app
           mkdir -p "$app"
           cp InkMind.swiftpm/Sources/Resources/* "$app/"
           echo 'import Foundation; extension Bundle { static var module: Bundle { .main } }' > build/Resources.swift
-          xcrun --sdk iphonesimulator swiftc -Onone -whole-module-optimization -gline-tables-only -swift-version 5 \
+          xcrun --sdk iphonesimulator swiftc -Onone -j 3 -gline-tables-only -swift-version 5 \
             -parse-as-library -module-name InkMind -DINK_CHECK -DSWIFT_PACKAGE \
             -target "$(uname -m)-apple-ios17.0-simulator" -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
             InkMind.swiftpm/Sources/*.swift Tests/SimulatorCheck.swift build/Resources.swift -o "$app/InkMind"
@@ -128,9 +128,18 @@ jobs:
           Path("build/InkMind.app/Info.plist").write_bytes(plistlib.dumps(info))
           PY
           codesign --force --sign - "$app"
-          trap 'xcrun simctl shutdown "$device" || true' EXIT
+      - name: Boot iPad and install the reader
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          device=$(xcrun simctl list -j devices available | python3 -c 'import json,sys; print(next(device["udid"] for os,items in json.load(sys.stdin)["devices"].items() if "iOS" in os for device in items if device["name"].startswith("iPad")))')
+          echo "device=$device" >> "$GITHUB_ENV"
           xcrun simctl bootstatus "$device" -b
-          xcrun simctl install "$device" "$app"
+          xcrun simctl install "$device" build/InkMind.app
+      - name: Check illustrations and inline ink in the Swift package on a simulated iPad
+        timeout-minutes: 2
+        run: |
+          set -euo pipefail
           xcrun simctl launch --stdout="$PWD/build/stdout.log" --stderr="$PWD/build/stderr.log" "$device" app.inkmind.reader
           folder=$(xcrun simctl get_app_container "$device" app.inkmind.reader data)/Documents
           mkdir -p build/frames
