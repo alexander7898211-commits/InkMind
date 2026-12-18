@@ -7,7 +7,7 @@ on:
         type: boolean
         default: false
       simulator_only:
-        description: Run only the standalone reader layout and ink tests
+        description: Run only the standalone UIKit reader layout test
         type: boolean
         default: false
 permissions:
@@ -112,7 +112,9 @@ jobs:
           mkdir -p "$app"
           cp InkMind.swiftpm/Sources/Resources/* "$app/"
           echo 'import Foundation; extension Bundle { static var module: Bundle { .main } }' > build/Resources.swift
-          xcrun --sdk iphonesimulator swiftc -Onone -j 3 -gline-tables-only -swift-version 5 \
+          mode=""
+          if [[ '${{ inputs.simulator_only }}' == 'true' ]]; then mode="-DSTANDALONE_LAYOUT"; fi
+          xcrun --sdk iphonesimulator swiftc -Onone -j 3 -gline-tables-only -swift-version 5 $mode \
             -parse-as-library -module-name InkMind -DINK_CHECK -DSWIFT_PACKAGE \
             -target "$(uname -m)-apple-ios17.0-simulator" -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
             InkMind.swiftpm/Sources/*.swift Tests/SimulatorCheck.swift build/Resources.swift -o "$app/InkMind"
@@ -128,15 +130,30 @@ jobs:
           Path("build/InkMind.app/Info.plist").write_bytes(plistlib.dumps(info))
           PY
           codesign --force --sign - "$app"
-      - name: Boot iPad and install the reader
-        timeout-minutes: 4
+      - name: Start iPad simulator services
+        timeout-minutes: 2
         run: |
           set -euo pipefail
           device=$(xcrun simctl list -j devices available | python3 -c 'import json,sys; print(next(device["udid"] for os,items in json.load(sys.stdin)["devices"].items() if "iOS" in os for device in items if device["name"].startswith("iPad")))')
           echo "device=$device" >> "$GITHUB_ENV"
+          xcrun simctl boot "$device"
+      - name: Verify the two illustrated layouts without launching the home screen
+        if: ${{ inputs.simulator_only }}
+        timeout-minutes: 3
+        run: |
+          set -euo pipefail
+          mkdir -p build/frames
+          xcrun simctl spawn "$device" "$PWD/build/InkMind.app/InkMind" "$PWD/build/frames/08-inline.png"
+          test -s build/frames/08-inline.png
+      - name: Install the reader on a fully booted iPad for the ink animation
+        if: ${{ !inputs.simulator_only }}
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" build/InkMind.app
       - name: Check illustrations and inline ink in the Swift package on a simulated iPad
+        if: ${{ !inputs.simulator_only }}
         timeout-minutes: 2
         run: |
           set -euo pipefail

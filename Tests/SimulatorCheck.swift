@@ -1,6 +1,21 @@
 #if INK_CHECK && targetEnvironment(simulator)
 import UIKit
 
+#if STANDALONE_LAYOUT
+// Run UIKit layout directly inside the simulator runtime. This does not need
+// SpringBoard to finish the first-login migration on a fresh CI host.
+extension InkMindApp {
+    @MainActor
+    static func main() {
+        do {
+            let output = URL(fileURLWithPath: CommandLine.arguments[1])
+            try SimulatorCheck.checkPictures(destination: output)
+            print("Verified two page sizes, image positions and character ranges")
+        } catch { preconditionFailure("Inline picture fixture failed: \(error)") }
+    }
+}
+#endif
+
 @MainActor
 enum SimulatorCheck {
     private static var captured = Set<String>()
@@ -17,12 +32,12 @@ enum SimulatorCheck {
     }
 
     // Only the new UUID folder is used. It is never registered in the library.
-    private static func checkPictures() throws {
+    fileprivate static func checkPictures(destination: URL = URL.documentsDirectory.appendingPathComponent("08-inline.png")) throws {
         let fixture = Book(title: "На мысе", author: "", format: "EPUB", count: 1)
         let files = FileManager.default
         let directory = fixture.folder
         precondition(!files.fileExists(atPath: directory.path))
-        try files.createDirectory(at: directory, withIntermediateDirectories: false)
+        try files.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: directory) }
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1
@@ -119,7 +134,7 @@ enum SimulatorCheck {
         }
         precondition(widths[0] > widths[1])
         guard let sample else { throw BookError.invalid }
-        try sample.write(to: URL.documentsDirectory.appendingPathComponent("08-inline.png"), options: .atomic)
+        try sample.write(to: destination, options: .atomic)
     }
 
     static func frame(_ view: UIView, phase: InkPlayback.Phase, progress: Double) {
