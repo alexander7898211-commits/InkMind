@@ -112,7 +112,7 @@ jobs:
           mkdir -p "$app"
           cp InkMind.swiftpm/Sources/Resources/* "$app/"
           echo 'import Foundation; extension Bundle { static var module: Bundle { .main } }' > build/Resources.swift
-          xcrun --sdk iphonesimulator swiftc -Onone -j 4 -enable-batch-mode -swift-version 5 \
+          xcrun --sdk iphonesimulator swiftc -Onone -whole-module-optimization -gline-tables-only -swift-version 5 \
             -parse-as-library -module-name InkMind -DINK_CHECK -DSWIFT_PACKAGE \
             -target "$(uname -m)-apple-ios17.0-simulator" -sdk "$(xcrun --sdk iphonesimulator --show-sdk-path)" \
             InkMind.swiftpm/Sources/*.swift Tests/SimulatorCheck.swift build/Resources.swift -o "$app/InkMind"
@@ -131,18 +131,19 @@ jobs:
           trap 'xcrun simctl shutdown "$device" || true' EXIT
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" "$app"
-          xcrun simctl launch "$device" app.inkmind.reader
+          xcrun simctl launch --stdout="$PWD/build/stdout.log" --stderr="$PWD/build/stderr.log" "$device" app.inkmind.reader
           folder=$(xcrun simctl get_app_container "$device" app.inkmind.reader data)/Documents
           mkdir -p build/frames
           for i in {1..50}; do
             [ ! -e "$folder/07-answer.png" ] || break
             sleep 1
           done
-          cp "$folder/"*.png build/frames/ || {
+          if [ ! -e "$folder/07-answer.png" ]; then
+            tail -40 build/stderr.log || true
+            tail -20 build/stdout.log || true
             xcrun simctl io "$device" screenshot build/frames/diagnostic.png || true
-            xcrun simctl spawn "$device" log show --last 1m --predicate 'process == "InkMind"' | tail -60
-            exit 1
-          }
+          fi
+          cp "$folder/"*.png build/frames/
           ls -l build/frames
           test -s build/frames/03-absorb.png
           test -s build/frames/05-letters.png
