@@ -107,11 +107,99 @@ struct OPDSBook: Identifiable, Codable {
     var seriesURL: URL?
     var addedDay: String?
     var needsDetails = false
-    var illustrated: Bool {
-        title.range(of:#"(?i)\b(?:с\s+(?:цв[.]?\s+|цветными\s+)?иллюстрациями|иллюстрированное\s+издание|с\s+рисунками|illustrated)\b"#,options:.regularExpression) != nil
-    }
+    var illustrations: EditionIllustrations { .catalog(title:title, blurb:blurb, formats:formats) }
     var sourceID: String { CatalogOrigin.flibusta.prefix + id }
     var formats: [OPDSFormat] { OPDSFormat.allCases.filter { links[$0] != nil } }
+}
+
+// Catalogue artwork is usually just the cover. An unmarked edition may still have pictures.
+enum EditionIllustrations: Equatable {
+    case listed, absent, textOnly, unknown, inPreview, inconclusive
+
+    private static let without = try! NSRegularExpression(pattern:
+        #"(?i)\b(?:без (?:иллюстраций|рисунков|картинок)|иллюстрации (?:отсутствуют|удалены|не включены)|нет иллюстраций|unillustrated|without illustrations)\b"#)
+    private static let withArt = try! NSRegularExpression(pattern:
+        #"(?i)\b(?:с (?:\d{1,4} )?(?:(?:цв\.?|цветными|авторскими|оригинальными|черно-белыми|многочисленными) )?(?:иллюстрациями|рисунками|картинками)|иллюстрированн(?:ое издание|ая версия|ая книга|ый вариант)|illustrated|with illustrations)\b"#)
+    private static let credit = try! NSRegularExpression(pattern:
+        #"(?i)(?:^|[.!?]\s+)(?:иллюстратор\s*[:—–-]|(?:иллюстрации|рисунки)(?:\s*[:—–-]| (?:автора|художника|художницы)\b)|(?:в (?:книге|издании)|(?:книга|издание) содержит) (?:более )?[1-9]\d{0,3} (?:цветных )?(?:иллюстраци(?:й|я|и|ю)|рисунков)\b|(?:книга|издание) иллюстрирован[ао]\b)"#)
+    private static let context = try! NSRegularExpression(pattern:
+        #"(?:^|[.!?]\s+)(?:(?:данное |это |настоящее |новое )?(?:книга|версия|издание|файл|текст) (?:представлен[ао]? |выходит |издан[ао]? )?)?$"#)
+
+    static func catalog(title:String, blurb:String, formats:[OPDSFormat]) -> Self {
+        if formats == [.txt] { return .textOnly }
+        func check(_ input:String, description:Bool) -> Self {
+            let text = Flibusta.normalized(input)
+            let span = NSRange(text.startIndex...,in:text)
+            guard span.length > 0 else { return .unknown }
+            // A character in the plot can own a picture book. Only accept descriptions
+            // that refer to the current edition or start a separate metadata sentence.
+            func matches(_ rule:NSRegularExpression) -> Bool {
+                guard let hit = rule.firstMatch(in:text,range:span) else { return false }
+                if !description || hit.range.location == 0 { return true }
+                let prefix = NSRange(location:0,length:hit.range.location)
+                return context.firstMatch(in:text,range:prefix) != nil
+            }
+            let negative = matches(without)
+            let positive = matches(withArt) || credit.firstMatch(in:text,range:span) != nil
+            if negative == positive { return .unknown }
+            return positive ? .listed : .absent
+        }
+        let label = check(title,description:false)
+        return label == .unknown ? check(blurb,description:true) : label
+    }
+
+    var hasArt: Bool { self == .listed || self == .inPreview }
+}
+
+// Inspect complete tags only, even when the network splits a tag or a UTF-8 character.
+// Never load image URLs or keep the book's text. A short sample can prove presence only.
+struct IllustrationProbe {
+    static let limit = 128 * 1024
+    private let id: String
+    private let cover: String?
+    private var tag = [UInt8]()
+    private var inBook = false
+    private(set) var count = 0
+    private static let bookStart = try! NSRegularExpression(
+        pattern:#"^<(?:h[1-6]|p|div|span)\s[^>]*?\bclass\s*=\s*['"]?book(?:['"\s>])"#)
+    private static let picture = try! NSRegularExpression(
+        pattern:#"\ssrc\s*=\s*['"](?:https://(?:static\.)?flibusta\.is)?/ib?/\d{1,4}/(\d{1,12})/([^/"'?#]{1,256}\.(?:png|jpe?g|gif|webp|avif))(?:\?[^"'<>]*)?['"]"#)
+
+    init(_ book: OPDSBook) {
+        id = book.id
+        cover = book.cover?.lastPathComponent.lowercased()
+    }
+
+    mutating func read(_ byte: UInt8) -> EditionIllustrations? {
+        count += 1
+        if byte == 60 { tag.removeAll(keepingCapacity:true) }
+        if byte == 60 || !tag.isEmpty {
+            if tag.count < 2048 { tag.append(byte) } else { tag.removeAll(keepingCapacity:true) }
+            if byte == 62 {
+                defer { tag.removeAll(keepingCapacity:true) }
+                if let result = inspect() { return result }
+            }
+        }
+        return count >= Self.limit ? .inconclusive : nil
+    }
+
+    private mutating func inspect() -> EditionIllustrations? {
+        let text = String(decoding:tag,as:UTF8.self).lowercased()
+        if text == "</body>" || text.contains("id=\"sidebar-right\"") { return .inconclusive }
+        let span = NSRange(text.startIndex...,in:text)
+        if !inBook {
+            inBook = Self.bookStart.firstMatch(in:text,range:span) != nil
+            return nil
+        }
+        guard text.hasPrefix("<img "), !text.contains("cover image"),
+              let match = Self.picture.firstMatch(in:text,range:span),
+              (text as NSString).substring(with:match.range(at:1)) == id else { return nil }
+        let value = (text as NSString).substring(with:match.range(at:2))
+        let name = value.removingPercentEncoding ?? value
+        guard name != cover, !name.contains("cover"), !name.contains("облож"),
+              !name.hasPrefix("logo"), !name.hasPrefix("znak") else { return nil }
+        return .inPreview
+    }
 }
 
 struct OPDSPage {

@@ -50,6 +50,7 @@ extension CoreTests {
         precondition(CatalogOrigin(sourceID:nil) == nil && CatalogOrigin(sourceID:"personal") == nil)
         precondition(first.blurb == "О звёздах & море." && first.genre == "Фантастика")
         precondition(first.cover?.absoluteString == "https://flibusta.is/i/42/cover.jpg")
+        try testEditionArt(first)
         precondition(first.year == "2025" && first.language == "ru" && first.author == "Белова Ирина, Иванов Никита")
         precondition(page.books[1].formats == [.pdf] && page.books[1].blurb.isEmpty && page.books[1].cover == nil)
         precondition(page.books[2].formats == [.fb2] && page.books[2].blurb == "История.")
@@ -80,6 +81,46 @@ extension CoreTests {
             precondition((try? format.document(Data("<html>error</html>".utf8))) == nil)
         }
         print("OPDS search, book cards, format selection, archive extraction and import passed")
+    }
+
+    private static func testEditionArt(_ item:OPDSBook) throws {
+        precondition(item.illustrations == .unknown)
+        func info(_ title:String, _ blurb:String = "") -> EditionIllustrations {
+            EditionIllustrations.catalog(title:title,blurb:blurb,formats:[.epub,.fb2])
+        }
+        precondition(info("Остров [с цв. иллюстрациями]") == .listed)
+        precondition(info("Остров","Издание с рисунками автора.") == .listed)
+        precondition(info("Восток","Иллюстратор — И. Белов") == .listed)
+        precondition(info("Восток","В книге 42 цветных иллюстрации.") == .listed)
+        precondition(info("Ночь [без иллюстраций]","С иллюстрациями автора") == .absent)
+        precondition(info("Мост","Иллюстрации отсутствуют.") == .absent)
+        precondition(info("Мост","Она вспомнила о книге без иллюстраций.") == .unknown)
+        precondition(info("Мост","Она любила книги с картинками.") == .unknown)
+        precondition(info("Мост","Художник обложки — В. Иванов.") == .unknown)
+        precondition(info("Мост","Иллюстрации не указаны.") == .unknown)
+        precondition(EditionIllustrations.catalog(title:"С рисунками",blurb:"",formats:[.txt]) == .textOnly)
+
+        func inspect(_ html:String) -> EditionIllustrations {
+            var probe = IllustrationProbe(item)
+            for byte in html.utf8 {
+                if let result = probe.read(byte) { return result }
+            }
+            return .inconclusive
+        }
+        let header = #"<img src="/i/42/42/front.jpg"><h3 class=book>Глава 1</h3>"#
+        let art = #"<center><img border=0 style='spacing 9px;' src="/i/42/42/i_001.png"></center>"#
+        precondition(inspect(header + art) == .inPreview)
+        precondition(inspect(#"<p class="book"><IMG SRC='/ib/42/42/023.JPg?v=1'>"#) == .inPreview)
+        precondition(inspect(header + #"<img src="/i/42/42/cover.jpg"><img src="/img/znak.gif">"#) == .inconclusive)
+        precondition(inspect(header + #"<img src="/i/42/142/pic.jpg"><img src="https://elsewhere.org/i/42/42/pic.jpg">"#) == .inconclusive)
+        precondition(inspect(header + #"<img data-src="/i/42/42/pic.jpg">"#) == .inconclusive)
+        precondition(inspect(art + header + "</body>" + art) == .inconclusive)
+        precondition(inspect(header + String(repeating:"A",count:IllustrationProbe.limit) + art) == .inconclusive)
+        let otherCover = OPDSBook(id:"42",title:"Пример",author:"",genre:"",year:"",language:"",blurb:"",
+            cover:URL(string:"https://flibusta.is/ib/42/42/i_001.png"),links:[:])
+        var probe = IllustrationProbe(otherCover)
+        for byte in (header + art).utf8 { precondition(probe.read(byte) == nil) }
+        print("Verified illustration hints, online fragment, cover exclusion and byte limit")
     }
 
     private static func testOPDSBrowsing() throws {
@@ -113,7 +154,7 @@ extension CoreTests {
         """
         let list = try CatalogDates.books(books,from:genres.sections[0].url)
         precondition(list.books.count == 2 && list.books[1].author == "Ирина Белова")
-        precondition(list.books[0].illustrated && !list.books[1].illustrated && list.books[1].needsDetails)
+        precondition(list.books[0].illustrations == .listed && list.books[1].illustrations == .unknown && list.books[1].needsDetails)
         precondition(list.books[0].addedDay == "2024-02-29" && list.next?.query == "page=1")
         let details = """
         <script>var bookId = 52</script><a href="/a/41">Ирина Белова</a>

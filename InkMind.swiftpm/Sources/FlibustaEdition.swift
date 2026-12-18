@@ -1,5 +1,52 @@
 import SwiftUI
 
+private extension EditionIllustrations {
+    var title: String {
+        switch self {
+        case .listed, .inPreview: return "С иллюстрациями"
+        case .absent, .textOnly: return "Без иллюстраций"
+        case .unknown, .inconclusive: return "Иллюстрации не указаны"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .listed, .inPreview: return "photo"
+        case .absent, .textOnly: return "text.alignleft"
+        case .unknown, .inconclusive: return "questionmark.circle"
+        }
+    }
+
+    var explanation: String {
+        switch self {
+        case .inPreview: return "В тексте онлайн-версии найден рисунок. Состав файлов разных форматов может отличаться."
+        case .listed, .absent: return "По описанию этого издания в каталоге."
+        case .textOnly: return "В TXT сохраняется только текст."
+        case .unknown: return "В каталоге нет сведений о рисунках внутри книги."
+        case .inconclusive: return "В начале книги рисунки не найдены. Они могут быть дальше."
+        }
+    }
+}
+
+private struct IllustrationBadge: View {
+    let status: EditionIllustrations
+    let paper: Paper
+    var body: some View {
+        let short = status == .unknown || status == .inconclusive ? "Иллюстрации" : status.title
+        HStack(spacing:4) {
+            Image(systemName:status.symbol)
+            Text(short)
+        }
+        .font(.caption2.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
+        .padding(.horizontal,7).padding(.vertical,5)
+        .foregroundStyle(status.hasArt ? paper.color : paper.print)
+        .background((status.hasArt ? paper.print : paper.color).opacity(0.97),in:RoundedRectangle(cornerRadius:4))
+        .overlay(RoundedRectangle(cornerRadius:4).stroke(paper.print.opacity(0.16),lineWidth:0.6))
+        .padding(5).accessibilityElement(children:.ignore).accessibilityLabel(status.title)
+        .allowsHitTesting(false)
+    }
+}
+
 private struct EditionCover: View {
     let item: OPDSBook
     let paper: Paper
@@ -75,6 +122,9 @@ struct EditionTile: View {
             Button(action:show) {
                 VStack(alignment:.leading,spacing:7) {
                     EditionCover(item:item,paper:paper,accent:accent)
+                        .overlay(alignment:.bottomLeading) {
+                            IllustrationBadge(status:store.pictureStatus(item),paper:paper)
+                        }
                     Text(item.title).font(.system(.subheadline,design:.serif).bold()).lineLimit(2,reservesSpace:true)
                     Text(item.author.isEmpty ? item.genre : item.author)
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
@@ -96,9 +146,6 @@ struct EditionTile: View {
                     Button("Подробнее",action:show)
                 }
                 Spacer(minLength:0)
-                if item.illustrated {
-                    Image(systemName:"photo").accessibilityLabel("С иллюстрациями")
-                }
             }.font(.caption.weight(.medium)).foregroundStyle(accent).frame(minHeight:38)
         }
     }
@@ -117,6 +164,9 @@ struct FlibustaEdition: View {
     @State private var details: OPDSBook?
     @State private var failed = false
     @State private var attempt = UUID()
+    @State private var checking = false
+    @State private var previewFailed = false
+    @State private var previewAttempt = 0
     private var book: OPDSBook { details ?? item }
 
     var body: some View {
@@ -160,6 +210,44 @@ struct FlibustaEdition: View {
                 if !Task.isCancelled { failed = true }
             }
         }
+        .task(id:PictureRequest(needsDetails:book.needsDetails, retry:previewAttempt)) {
+            let edition = book
+            guard !edition.needsDetails else { return }
+            previewFailed = false
+            checking = store.pictureStatus(edition) == .unknown &&
+                (edition.links[.fb2] != nil || edition.links[.epub] != nil)
+            do { try await store.inspectPictures(edition) }
+            catch { if !Task.isCancelled { previewFailed = true } }
+            if !Task.isCancelled { checking = false }
+        }
+    }
+
+    private struct PictureRequest: Equatable {
+        let needsDetails: Bool
+        let retry: Int
+    }
+
+    private var illustrationInfo: some View {
+        let status = store.pictureStatus(book)
+        return VStack(alignment:.leading,spacing:5) {
+            if checking {
+                HStack(spacing:9) {
+                    ProgressView().controlSize(.small)
+                    Text("Проверяю иллюстрации…")
+                }
+            } else {
+                Label(status.title,systemImage:status.symbol)
+                    .fontWeight(.semibold).foregroundStyle(status.hasArt ? accent : paper.print)
+                if previewFailed {
+                    Text("Не удалось проверить фрагмент книги.").foregroundStyle(.secondary)
+                    Button("Проверить ещё раз") { previewAttempt += 1 }
+                        .foregroundStyle(accent).frame(minHeight:44)
+                } else {
+                    Text(status.explanation).font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal:false,vertical:true)
+                }
+            }
+        }.font(.subheadline)
     }
 
     private var cover: some View { EditionCover(item:book,paper:paper,accent:accent) }
@@ -180,7 +268,9 @@ struct FlibustaEdition: View {
             if let day = book.addedDay ?? item.addedDay {
                 Label("В каталоге · \(DatedEditions.label(for:day))",systemImage:"calendar").font(.subheadline)
             }
-            if book.illustrated { Label("С иллюстрациями",systemImage:"photo").font(.subheadline) }
+            if !book.needsDetails || failed || store.pictureStatus(book) != .unknown {
+                illustrationInfo
+            }
             actions
         }.frame(maxWidth:.infinity,alignment:.leading)
     }

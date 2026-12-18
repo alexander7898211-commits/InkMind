@@ -127,6 +127,8 @@ struct ClassicShop: View {
                     }.id("shop-top")
                     search
                     filters(index)
+                    Label("Классика · EPUB с обложкой, без иллюстраций в тексте",systemImage:"text.alignleft")
+                        .font(.footnote).foregroundStyle(.secondary)
                     if store.filters.browsing, let pick = hero {
                         showcase(pick)
                     }
@@ -360,6 +362,8 @@ struct ClassicShop: View {
                     lengthBar(item)
                     Text("\(item.words.formatted()) слов  ·  \(store.pace) слов/мин  ·  \(ByteCountFormatter.string(fromByteCount:Int64(item.bytes),countStyle:.file))")
                         .font(.subheadline).foregroundStyle(.secondary)
+                    Label("Без иллюстраций · есть обложка",systemImage:"text.alignleft")
+                        .font(.subheadline.weight(.medium))
                     action(item)
                     Text("Бесплатно  ·  EPUB  ·  Для чтения без интернета")
                         .font(.footnote).foregroundStyle(.secondary).frame(maxWidth:.infinity)

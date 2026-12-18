@@ -21,6 +21,13 @@ private final class OPDSTransfer: NSObject, URLSessionDownloadDelegate, @uncheck
 }
 
 enum FlibustaClient {
+    // The preview has a fixed HTML address. Never follow it to a file or converter.
+    private final class PreviewTransfer: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+        func urlSession(_ session: URLSession, task: URLSessionTask,
+                        willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest,
+                        completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
+    }
+
     private static let session: URLSession = {
         let config = URLSessionConfiguration.ephemeral
         config.urlCache = nil
@@ -66,6 +73,26 @@ enum FlibustaClient {
         guard let id = Int(item.id), id > 0 else { throw OPDSFailure.badFeed }
         let html = try await listHTML(Flibusta.base.appendingPathComponent("b/\(id)"))
         return try CatalogDates.details(html,for:item)
+    }
+
+    static func samplePictures(_ item:OPDSBook) async throws -> EditionIllustrations {
+        guard let id = Int(item.id), id > 0, String(id) == item.id else { throw OPDSFailure.badFeed }
+        try Task.checkCancellation()
+        let url = Flibusta.base.appendingPathComponent("b/\(id)/read")
+        var request = URLRequest(url:url,timeoutInterval:10)
+        request.setValue("text/html",forHTTPHeaderField:"Accept")
+        let version = Bundle.main.object(forInfoDictionaryKey:"CFBundleShortVersionString") as? String ?? "iPad"
+        request.setValue("InkMind/\(version) (iPad; OPDS)",forHTTPHeaderField:"User-Agent")
+        let (bytes,response) = try await session.bytes(for:request,delegate:PreviewTransfer())
+        defer { bytes.task.cancel() }
+        guard let http = response as? HTTPURLResponse, http.statusCode == 200,
+              http.url == url, http.mimeType == "text/html" else { throw OPDSFailure.unavailable }
+        var probe = IllustrationProbe(item)
+        for try await byte in bytes {
+            if probe.count % 1024 == 0 { try Task.checkCancellation() }
+            if let result = probe.read(byte) { return result }
+        }
+        return .inconclusive
     }
 
     private static func dates(_ number:Int) async -> [String:String] {

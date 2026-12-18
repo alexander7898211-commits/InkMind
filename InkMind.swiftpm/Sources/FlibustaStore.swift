@@ -54,10 +54,33 @@ final class FlibustaStore: ObservableObject {
     @Published var added: OPDSBook?
     @Published var downloadIssue: String?
     @Published var export: OPDSExport?
+    // Keep only the verdict, scoped to this shop session and the exact edition ID.
+    @Published private var artworkChecks = [String:EditionIllustrations]()
     private var lookup: Task<Void,Never>?
     private var transfer: Task<Void,Never>?
     private var authorResults: OPDSPage?
     private var visited = Set<URL>()
+
+    func pictureStatus(_ item:OPDSBook) -> EditionIllustrations {
+        let cached = artworkChecks[item.id]
+        if cached == .inPreview { return .inPreview }
+        let metadata = item.illustrations
+        return metadata == .unknown ? cached ?? .unknown : metadata
+    }
+
+    func inspectPictures(_ item:OPDSBook) async throws {
+        guard !item.needsDetails else { return }
+        let status = pictureStatus(item)
+        if status != .unknown {
+            if artworkChecks[item.id] != status { artworkChecks[item.id] = status }
+            return
+        }
+        guard item.links[.fb2] != nil || item.links[.epub] != nil else { return }
+        try await Task.sleep(for:.milliseconds(280))
+        let result = try await FlibustaClient.samplePictures(item)
+        try Task.checkCancellation()
+        artworkChecks[item.id] = result
+    }
 
     func reset() {
         lookup?.cancel()
