@@ -2,40 +2,206 @@
 import UIKit
 import SwiftUI
 
-// Only compiled for the simulator. The third frame stresses the top edge of
-// the real library with a second inset like a window's title bar.
-struct SimulatorMenuCheck:View {
+// Drives the shipped views with a new, offline simulator library.
+struct SimulatorMenuCheck: View {
     let library:Library
-    @State private var windowed = false
-
-    var body:some View {
-        LibraryMenu(library:library)
-            .environment(\.locale,Locale(identifier:"ru_RU"))
-            .padding(.top,windowed ? 36:0)
-            .background(PaperStock(paper:.paper).ignoresSafeArea())
-            .task { await captureMenu() }
+    @State private var section = "shelf"
+    @State private var playing = MergeGame()
+    @State private var puzzle: SudokuGame?
+    @State private var example = PadFile()
+    @StateObject private var catalog = ClassicStore()
+    @StateObject private var alternate = FlibustaStore()
+    @StateObject private var job = PDFJob()
+    @StateObject private var journal = GameJournal()
+    private var book:Book? {library.books.first(where:{$0.title == "Смотритель приливов"}) ?? library.books.first}
+    @ViewBuilder private var scene: some View {
+        switch section {
+        case "catalog":
+            ClassicShop(store:catalog,flibusta:alternate,library:library,read:{_ in})
+        case "convert": PDFConverter(job:job,library:library)
+        case "read","paper":
+            if let book {Reader(book:book)}
+        case "marks","xray":
+            if let book {
+                BookNavigation(book:book,index:0,visible:NSRange(location:0,length:200),marks:Marks(book),
+                    tab:section == "marks" ? .marks:.entities,figure:"",jump:{_,_ in})
+            }
+        case "ai":AISettings()
+        case "pad":PadEditor(pad:example)
+        case "sketch":SketchStudio(item:SketchItem(title:"На мысе"),data:nil)
+        case "sync":NavigationStack{ExchangePage(library:library)}
+        case "family":FamilyShelf(library:library)
+        case "levels":SudokuPage(journal:journal,exit:{})
+        case "sudoku":
+            if let game = puzzle {
+                SudokuPlay(game:game,current:{puzzle},back:{},update:{puzzle=$0},write:{puzzle=$0},next:{})
+                    .buttonStyle(.plain).printed(on:.paper)
+            }
+        case "merge":
+            MergePlay(game:playing,bestScore:playing.score,bestTile:playing.cells.max() ?? 2,back:{},update:{playing=$0})
+                .buttonStyle(.plain).printed(on:.paper)
+        default:LibraryMenu(library:library)
+        }
     }
 
-    @MainActor private func captureMenu() async {
-        do {
-            try await Task.sleep(for:.seconds(2))
-            guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
-                  let window = scene.windows.first(where:{ $0.isKeyWindow }) else { return }
-            let layouts:[(String,UIInterfaceOrientationMask)] = [
-                ("portrait",.portrait),("landscape",.landscapeRight),("window",.landscapeRight)
-            ]
-            for (name,mask) in layouts {
-                windowed = name == "window"
-                scene.requestGeometryUpdate(.iOS(interfaceOrientations:mask))
-                try await Task.sleep(for:.seconds(2))
-                let format = UIGraphicsImageRendererFormat()
-                format.scale = 1
-                let image = UIGraphicsImageRenderer(bounds:window.bounds,format:format).pngData { _ in
-                    window.drawHierarchy(in:window.bounds,afterScreenUpdates:true)
-                }
-                try image.write(to:URL.documentsDirectory.appendingPathComponent("menu-"+name+".png"),options:.atomic)
+    var body: some View {
+        ZStack {scene.id(section)}
+            .environment(\.locale,Locale(identifier:"ru_RU"))
+            .background(PaperStock(paper:.paper).ignoresSafeArea())
+            .task {await runFilm()}
+    }
+
+    @MainActor private func populate() async {
+        UserDefaults.standard.set(4,forKey:"shelfColumns")
+        let texts=[
+            ("Тёплый ветер","Анна Луговая","Проза"),
+            ("Бумажные города севера","Антон Крон","Путешествия"),
+            ("Письма из гавани","Вера Озерова","Письма"),
+            ("На краю света","Арсений Волин","Роман"),
+            ("Звёздный атлас","Лев Невский","Наука"),
+            ("Течение","Софья Ладина","Проза"),
+            ("За горизонтом","Марк Ветров","Путешествия")]
+        for (i,t) in texts.enumerated() {
+            let item=Classic(id:90001+i,path:"",title:t.0,author:t.1,genre:t.2,words:70,bytes:0,digest:"")
+            let text="Глава I\n\nЛида снова увидела маяк. У самого берега, там, где кончался причал, покачивалась лодка.\n\nВечером море изменило цвет. Смотритель молча раскрыл старую карту и протянул ей карандаш.\n\nГлава II\n\nЗдесь начиналась новая история."
+            try? await library.addClassic(item,text:text,cover:ClassicCover.jpeg(item))
+        }
+        guard let book else{return}
+        library.opened(book)
+        let words=[("Мыс","Участок суши, выступающий в море."),("Отлив","Периодическое понижение уровня воды в море."),("Астролябия","Старинный прибор для измерения высоты светил над горизонтом.")]
+        for (term,definition) in words {
+            Vocabulary.shared.collect(Note(key:term,text:term,question:ReadingAction.explain.rawValue,answer:definition),book:book)
+        }
+        var life=ReadingLife()
+        var records = [UUID:ReadingRecord]()
+        for j in 0..<32 where j%7 != 5 {
+            let d=Date().addingTimeInterval(-Double(j)*86400)
+            let n=12+(j*19+6)%37
+            let b=library.books[j%library.books.count]
+            life.add(d,seconds:Double(n*58),pages:n,words:n*174,session:true)
+            var rec=records[b.id] ?? ReadingRecord()
+            for _ in 0..<n {
+                rec.recordTime(58,day:ReadingLife.key(d))
+                rec.pace(units:1000,duration:58,forward:true)
             }
-        } catch { print("Menu capture failed",error) }
+            records[b.id]=rec
+        }
+        _=life.unlock(Date())
+        try? StudioDisk.save(life,to:StudioDisk.root.appendingPathComponent("activity.json"))
+        ReadingActivity.shared.reload()
+        for (i,b) in library.books.enumerated() {
+            if let rec=records[b.id] {try? StudioDisk.save(rec,to:b.recordFile)}
+            let txt=(try? String(contentsOf:b.section(0),encoding:.utf8)) ?? ""
+            let opts=b.id == book.id ? ["из воды показалась старая мостовая","Лида нашла её на пути к маяку","имена звёзд"] : ["Лида снова увидела маяк","Смотритель молча раскрыл старую карту"]
+            let marks=Marks(b)
+            for (j,key) in opts.enumerated(){
+                let range=(txt as NSString).range(of:key)
+                if range.location==NSNotFound {continue}
+                var mark=Annotation(section:0,range:range,quote:key,tool:j == 0 ? .highlight:.underline,pigment:j == 0 ? .ochre:.indigo)
+                mark.comment = ["Море отступает","Дорога к маяку","Карта неба"][(i+j)%3]
+                mark.date=Date()
+                marks.save(mark)
+            }
+        }
+        let pads=["Дневник чтения","Цитаты","На полях","Морские истории"]
+        for (i,title) in pads.enumerated(){
+            var p=PadFile()
+            p.title=title;p.coverFinish=i;p.elastic=true
+            p.coverSeal=["book","quote.opening","pencil","sailboat"][i]
+            p.group="Личное"
+            var titleRow=PageElement(.title)
+            titleRow.cells=[["Смотритель приливов"]]
+            var body=PageElement(.quote)
+            body.cells=[["Не опоздай к приливу."]]
+            var table=PageElement(.table)
+            table.cells=[["Герой","Место","Находка"],["Лида","Мостовая","Астролябия"],["Смотритель","Маяк","Карта звёзд"]]
+            var todo=PageElement(.tasks)
+            todo.cells=[["Выписать слова"],["Нарисовать маяк"],["Найти параллели"]]
+            todo.done.insert(0)
+            p.pages[0].layout=PageLayout(elements:[titleRow,body,table,todo])
+            p.pages.append(PadPage(style:.lined))
+            p.pages.append(PadPage(style:.dots))
+            PadStore.shared.save(p)
+            if i==0 {example=p}
+        }
+        let wall=WallStore.shared
+        if library.books.count>2 {
+            wall.put(.book(library.books[1]))
+            wall.put(WallObject(caption:"Что скрывает море?",kind:"Мысль"))
+            wall.put(.book(library.books[2]))
+            wall.put(WallObject(caption:"Лида",kind:"Персонаж"))
+            wall.put(WallObject(caption:"Маяк на мысе",kind:"Стикер",stickerColor:1))
+            wall.update { board in
+                let list=board.items
+                guard list.count>=5 else{return}
+                for (a,b) in [(0,1),(0,3),(3,1),(1,4),(1,2),(4,2)] {
+                    board.threads.append(ThreadLink(from:list[a].id,to:list[b].id))
+                }
+            }
+        }
+        if let file=Bundle.main.url(forResource:"Sudoku",withExtension:"txt"),let data=try? Data(contentsOf:file),let pack=try? SudokuPack(data:data) {
+            puzzle=try? pack.puzzle(level:3,index:1)
+        }
+        var board=MergeGame()
+        for _ in 0..<16 {
+            for dir in [MergeGame.Direction.left,.up,.right,.down] {_=board.move(dir)}
+        }
+        playing=board
+        job.book=Book(title:"Морские истории",author:"Вера Озерова",format:"PDF",count:128)
+        await catalog.load()
+    }
+
+    @MainActor private func runFilm() async {
+        try? await Task.sleep(for:.milliseconds(850))
+        guard let scene = UIApplication.shared.connectedScenes.compactMap({$0 as? UIWindowScene}).first,
+              let window = scene.windows.first(where:{$0.isKeyWindow}) else{return}
+        func wait(_ ms:Int) async {try? await Task.sleep(for:.milliseconds(ms))}
+        func shot(_ name:String) {
+            let f=UIGraphicsImageRendererFormat();f.scale=1.5
+            let data=UIGraphicsImageRenderer(bounds:window.bounds,format:f).pngData{_ in
+                window.drawHierarchy(in:window.bounds,afterScreenUpdates:true)
+            }
+            try? data.write(to:URL.documentsDirectory.appendingPathComponent("film-"+name+".png"),options:.atomic)
+        }
+        func route(_ key:String,_ delay:Int=1100) async {
+            section=key
+            await wait(delay);shot(key)
+        }
+        await wait(1500)
+        scene.requestGeometryUpdate(.iOS(interfaceOrientations:.landscapeRight))
+        await populate()
+        await wait(2100);shot("library")
+        for (i,key) in ["shelf","calendar","notebooks","words","connections","cabinet","stats","games","prefs"].enumerated() {
+            NotificationCenter.default.post(name:Notification.Name("sim.section"),object:i)
+            await wait(i==5 ? 2100:1250)
+            shot(key)
+        }
+        await route("shelf")
+        NotificationCenter.default.post(name:Notification.Name("sim.section"),object:0)
+        await wait(720)
+        NotificationCenter.default.post(name:InkMode.toggle,object:nil)
+        await wait(1900);shot("eink")
+        if InkMode.active {InkMode.change()}
+        await wait(600)
+        await route("catalog",2200)
+        await route("convert")
+        await route("pad",1600)
+        await route("levels",1850)
+        await route("sudoku")
+        await route("merge")
+        await route("ai")
+        await route("sync")
+        await route("family")
+        await route("marks")
+        await route("xray",1800)
+        await route("sketch")
+        await route("read",740)
+        await wait(7300);shot("answer")
+        await route("shelf",650)
+        if !InkMode.active {InkMode.change()}
+        await route("paper",720)
+        await wait(6100);shot("type")
+        shot("done")
     }
 }
 

@@ -121,6 +121,11 @@ struct LibraryMenu: View {
         .background(LockInstaller())
         .background(ModeAnchor(view:anchor).allowsHitTesting(false))
         .allowsHitTesting(!switching)
+        #if INK_CHECK && targetEnvironment(simulator)
+        .onReceive(NotificationCenter.default.publisher(for:Notification.Name("sim.section"))) { event in
+            if let i=event.object as? Int, tabs.indices.contains(i) { selected=i }
+        }
+        #endif
         .onReceive(NotificationCenter.default.publisher(for:InkMode.toggle)) { _ in changeMode() }
         .overlay {
             if let curtain { PixelCurtain(image:curtain,start:started) }

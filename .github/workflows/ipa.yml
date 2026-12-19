@@ -169,23 +169,27 @@ jobs:
           set -euo pipefail
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" build/InkMind.app
-      - name: Capture the library toolbar and sidebar
+      - name: Record the simulator tour on a fresh iPad
         if: ${{ inputs.menu }}
-        timeout-minutes: 3
+        timeout-minutes: 5
         run: |
           set -euo pipefail
           mkdir -p build/frames
-          xcrun simctl launch --stdout="$PWD/build/stdout.log" --stderr="$PWD/build/stderr.log" "$device" app.inkmind.reader --check-menu
+          xcrun simctl io "$device" recordVideo --codec=h264 --force build/frames/tour.mp4 >build/record.log 2>&1 &
+          recorder=$!
+          sleep 2
+          xcrun simctl launch --stdout="$PWD/build/stdout.log" --stderr="$PWD/build/stderr.log" "$device" app.inkmind.reader --check-menu -AppleLanguages "(ru)" -AppleLocale ru_RU
           folder=$(xcrun simctl get_app_container "$device" app.inkmind.reader data)/Documents
-          for i in {1..60}; do
-            [ ! -s "$folder/menu-window.png" ] || break
+          for i in {1..165}; do
+            [ ! -s "$folder/film-done.png" ] || break
             sleep 1
           done
-          xcrun simctl io "$device" screenshot build/frames/menu-screen.png || true
-          for frame in portrait landscape window; do
-            test -s "$folder/menu-$frame.png" || { tail -30 build/stderr.log; exit 1; }
-            cp "$folder/menu-$frame.png" build/frames/
-          done
+          kill -INT "$recorder" || true
+          wait "$recorder" || true
+          cp "$folder"/*.png build/frames/ || true
+          ls -lh build/frames/
+          tail -10 build/record.log
+          if [ ! -s "$folder/film-done.png" ]; then tail -30 build/stderr.log; exit 1; fi
       - name: Check illustrations and inline ink in the Swift package on a simulated iPad
         if: ${{ !inputs.simulator_only && !inputs.menu }}
         timeout-minutes: 2
@@ -214,6 +218,7 @@ jobs:
         if: ${{ !cancelled() }}
         with:
           name: InkMind-test-frames
-          path: build/frames/*.png
+          compression-level: 0
+          path: build/frames/
           retention-days: 1
           if-no-files-found: warn
