@@ -47,7 +47,7 @@ struct MindFile: Codable, Hashable, Identifiable {
     var key: String { id.uuidString + "." + ext }
 }
 
-struct MindRevision: Codable, Identifiable {
+struct MindRevision: Codable, Identifiable, Equatable {
     var id = UUID()
     var date: Date
     var title: String
@@ -56,7 +56,7 @@ struct MindRevision: Codable, Identifiable {
     var files: [MindFile]
 }
 
-struct MindNote: Codable, Identifiable {
+struct MindNote: Codable, Identifiable, Equatable {
     var id = UUID()
     var title = ""
     var text = ""
@@ -312,6 +312,6 @@ struct MindCamera {
     }
     func move(_ from: SIMD3<Float>, by offset: SIMD2<Float>) -> SIMD3<Float> {
         let xy = offset / project(from).z
-        return from + SIMD3<Float>(xy.x*a - xy.y*d*b,xy.y*c,xy.x*b + xy.y*d*a)
+        return from + SIMD3<Float>(xy.x*a + xy.y*d*b,xy.y*c,xy.x*b - xy.y*d*a)
     }
 }
