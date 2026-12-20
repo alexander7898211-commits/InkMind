@@ -18,6 +18,9 @@ struct MindHeader: Codable, Identifiable {
     @Published var issue: String?
     @Published private(set) var generation = UUID()
     private(set) var index = MindIndex([])
+    // A visible docked editor may have a pending, debounced disk write.
+    var editor: (token: UUID, flush: () -> Bool)?
+    func flushEditor() -> Bool { editor?.flush() ?? true }
     private var unlocked = Set<UUID>()
     private var failed = false
     private let fm = FileManager.default
@@ -52,6 +55,7 @@ struct MindHeader: Codable, Identifiable {
     }
 
     func activate(_ header: MindHeader) {
+        guard flushEditor() else { return }
         do {
             let path = Self.root.appendingPathComponent(header.id.uuidString).appendingPathComponent("space.json")
             let next = try StudioDisk.load(MindSpace.self,from:path)
@@ -64,6 +68,7 @@ struct MindHeader: Codable, Identifiable {
         } catch { issue = error.localizedDescription }
     }
     func create(_ name: String) {
+        guard flushEditor() else { return }
         let clean = name.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !clean.isEmpty, !failed else { return }
         let new = MindSpace(name:clean)
@@ -75,6 +80,7 @@ struct MindHeader: Codable, Identifiable {
         } catch { issue = error.localizedDescription }
     }
     func secure() {
+        _ = flushEditor()
         unlocked.removeAll()
         if space.locked { closed = true; index = MindIndex([]); generation = UUID() }
     }

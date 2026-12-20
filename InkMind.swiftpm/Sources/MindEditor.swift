@@ -33,6 +33,20 @@ import UniformTypeIdentifiers
 struct MindEditor: View {
     @ObservedObject var store: MindStore
     let library: Library
+    let inline: Bool
+    private let origin: UUID
+    @State private var session = UUID()
+    @State private var addingURL = false
+    @State private var address = ""
+    @State private var caption = ""
+    private var foreground: Color { inline ? store.space.layout.textColor : paper.print }
+    private var webURL: URL? {
+        let typed = address.trimmingCharacters(in:.whitespacesAndNewlines)
+        guard !typed.isEmpty, !typed.contains(where:\.isWhitespace),
+              let url = URL(string:typed.contains("://") ? typed : "https://"+typed),
+              ["http","https"].contains(url.scheme?.lowercased() ?? ""), let host = url.host, !host.isEmpty else { return nil }
+        return url
+    }
     @State private var n: MindNote
     @State private var saved: MindNote
     let locate: (UUID)->Void
@@ -61,21 +75,42 @@ struct MindEditor: View {
     private var kind: MindKind { store.space.kind(n.kind) }
     private var hasContent: Bool { !n.title.isEmpty || !n.text.isEmpty || !n.files.isEmpty || !n.fields.isEmpty }
     private var index: MindIndex { store.index }
-    init(store: MindStore, library: Library, item: MindNote, locate: @escaping (UUID)->Void) {
+    init(store: MindStore, library: Library, item: MindNote, inline: Bool = false, locate: @escaping (UUID)->Void) {
+        self.origin = store.space.id; self.inline = inline
         self.store = store; self.library = library; self.locate = locate
         _n = State(initialValue:item); _saved = State(initialValue:item)
     }
     @discardableResult private func save() -> Bool {
+        guard origin == store.space.id, !store.closed else { return false }
         guard hasContent || store.space.notes.contains(where:{$0.id == n.id}) else { return true }
         guard saved != n || !store.space.notes.contains(where:{$0.id == n.id}) else { return true }
+        if inline, let latest = store.space.notes.first(where:{ $0.id == n.id }) {
+            guard latest.live else { return true }
+            merge(latest)
+        }
         guard store.put(n,snapshot:checkpoint) else { issue = store.issue ?? "Пространство закрыто"; return false }
         if n.title != saved.title || n.text != saved.text || n.files != saved.files || n.links != saved.links { checkpoint = false }
         saved = n
         return true
     }
+    // A pin, link or folder can change in the other pane while this draft has focus.
+    private func merge(_ latest: MindNote) {
+        if n.folderID == saved.folderID { n.folderID = latest.folderID }
+        if n.favorite == saved.favorite { n.favorite = latest.favorite }
+        if n.links == saved.links { n.links = latest.links }
+        n.pin = latest.pin
+        n.branchOf = latest.branchOf
+    }
+    private func flush() -> Bool {
+        guard origin == store.space.id, !store.closed else { return true }
+        if working { issue = "Дождись сохранения вложения."; return false }
+        finishVoice()
+        return save()
+    }
     private func move(_ target: MindNote, back: Bool = false) {
         finishVoice()
         guard save() else { return }
+        if inline { locate(target.id); return }
         if !back { stack.append(n.id) }
         n = target; saved = target; checkpoint = true; section = target.text.isEmpty ? 0 : 1
     }
@@ -87,6 +122,7 @@ struct MindEditor: View {
         focused = true
     }
     private func attach(_ bytes: Data, _ name: String) {
+        guard store.space.id == origin, !store.closed else { return }
         let asset = MindFile(name:name)
         do {
             try StudioDisk.write(bytes,to:store.file(asset)); n.files.append(asset)
@@ -109,7 +145,9 @@ struct MindEditor: View {
                         try FileManager.default.copyItem(at:url,to:destination)
                         try FileManager.default.setAttributes([.protectionKey:FileProtectionType.complete],ofItemAtPath:destination.path)
                     }.value
+                    guard store.space.id == origin, !store.closed else { return }
                     n.files.append(file)
+                    if inline { save() }
                 } catch { issue = error.localizedDescription }
             }
         }
@@ -125,20 +163,21 @@ struct MindEditor: View {
     private var toolStrip: some View {
         ScrollView(.horizontal,showsIndicators:false) {
             HStack(spacing:16) {
+                Button("Сайт",systemImage:"link") { address = ""; caption = ""; addingURL = true }
+                Button("Заметка",systemImage:"link.badge.plus") { chooser = "Ссылка" }
+                Button("Файл",systemImage:"paperclip") { filePicker = true }
                 Button("От руки",systemImage:"pencil.tip") { writing = true }
                 Button("Рисунок",systemImage:"scribble") { drawing = true }
                 Button(mic.recording ? "Остановить" : "Голос",systemImage:mic.recording ? "stop.circle.fill" : "mic") {
                     if mic.recording { finishVoice() }
                     else { Task { do { try await mic.start(folder:store.assets) } catch { issue = error.localizedDescription } } }
-                }.foregroundStyle(mic.recording ? Color.red : paper.print)
-                Button("Файл",systemImage:"paperclip") { filePicker = true }
+                }.foregroundStyle(mic.recording ? Color.red : foreground)
                 PhotosPicker(selection:$photo,matching:.any(of:[.images,.videos])) { Label("Фото",systemImage:"photo") }
                 Menu("Вставка",systemImage:"textformat") {
                     ForEach(MindMarkup.commands,id:\.name) { command in Button(command.name) { insert(command.mark) } }
                 }
-                Button("[[ ]]") { chooser = "Ссылка" }
                 Button("![[ ]]") { chooser = "Вставка" }
-            }.font(.subheadline.weight(.medium)).frame(height:42)
+            }.font(.subheadline.weight(.medium)).frame(height:40).buttonStyle(.plain)
         }
     }
     @ViewBuilder private var attachments: some View {
@@ -152,7 +191,7 @@ struct MindEditor: View {
                                 Label(file.name,systemImage:"paperclip").lineLimit(1).frame(maxWidth:200)
                             }
                             Button { n.files.removeAll { $0.id == file.id } } label: { Image(systemName:"xmark.circle") }
-                        }.font(.caption).padding(9).background(paper.print.opacity(0.08),in:Capsule())
+                        }.font(.caption).padding(9).background(foreground.opacity(0.08),in:Capsule())
                     }
                 }
             }.padding(.vertical,6)
@@ -166,7 +205,7 @@ struct MindEditor: View {
                     HStack { ForEach(MindMarkup.commands,id:\.name) { c in Button(c.name) { n.text.removeLast(); insert(c.mark) } } }.buttonStyle(.bordered)
                 }
             }
-            TextEditor(text:$n.text).font(.system(size:18,design:.serif)).scrollContentBackground(.hidden)
+            TextEditor(text:$n.text).font(.system(size:inline ? 17 : 18,design:inline ? .default : .serif)).scrollContentBackground(.hidden)
                 .focused($focused).lineSpacing(6)
                 .overlay(alignment:.topLeading) {
                     if n.text.isEmpty {
@@ -196,6 +235,8 @@ struct MindEditor: View {
                 }
             }
             Section("Организация") {
+                MindDestinationMenu(space:store.space,current:n.folderID) { id in n.folderID = id }
+                Text(store.space.folderName(n.folderID)).font(.caption).foregroundStyle(.secondary)
                 Button { chooser = "Родитель" } label: {
                     LabeledContent("В составе",value:n.parent.flatMap { index.nodes[$0]?.display } ?? "Выбрать")
                 }
@@ -291,6 +332,65 @@ struct MindEditor: View {
             }
         }.scrollContentBackground(.hidden)
     }
+    @ViewBuilder private var contents: some View {
+        switch section {
+        case 1:
+            MindPreview(note:$n,index:index,open:{move($0)})
+            attachments
+        case 2: properties
+        case 3: connections
+        case 4: history
+        default: editor
+        }
+    }
+    @ViewBuilder private var actions: some View {
+        ShareLink(item:MindMarkup.markdown(n,notes:index.nodes)) { Label("Поделиться текстом",systemImage:"square.and.arrow.up") }
+        if !store.space.locked {
+            Button("Файл Markdown",systemImage:"doc") {
+                if let url = MindMarkup.export(n,notes:index.nodes) { exported = ExportSheet(item:url) }
+                else { issue = "Не удалось создать файл Markdown." }
+            }
+        }
+        Button("В корзину",systemImage:"trash",role:.destructive) { remove = true }
+    }
+    private var docked: some View {
+        VStack(spacing:4) {
+            HStack(spacing:5) {
+                Image(systemName:"folder").font(.caption)
+                Text(store.space.folderName(n.folderID))
+                    .truncationMode(.head).font(.caption).lineLimit(1).opacity(0.78)
+                Spacer(minLength:0)
+                Button { n.favorite.toggle() } label: { Image(systemName:n.favorite ? "bookmark.fill" : "bookmark").frame(width:30,height:38) }
+                    .accessibilityLabel("Избранное")
+                Button { section = section == 0 ? 1 : 0 } label: {
+                    Image(systemName:section == 0 ? "book" : "square.and.pencil").frame(width:32,height:38)
+                }.accessibilityLabel(section == 0 ? "Просмотр и ссылки" : "Редактировать")
+                Menu {
+                    Button("Текст",systemImage:"pencil") { section = 0 }
+                    Button("Просмотр",systemImage:"book") { section = 1 }
+                    Button("Свойства",systemImage:"slider.horizontal.3") { section = 2 }
+                    Button("Связи",systemImage:"link") { section = 3 }
+                    Button("История",systemImage:"clock.arrow.circlepath") { section = 4 }
+                    MindDestinationMenu(space:store.space,current:n.folderID) { id in n.folderID = id; save() }
+                    Divider()
+                    actions
+                } label: { Image(systemName:"ellipsis").frame(width:32,height:38) }.accessibilityLabel("Меню заметки")
+            }.font(.system(size:16)).buttonStyle(.plain)
+            TextField("Название",text:$n.title,axis:.vertical).textFieldStyle(.plain).lineLimit(1...3)
+                .font(.system(size:26,weight:.bold)).padding(.top,8).padding(.leading,4)
+            if n.book != nil { Button("К источнику в книге",systemImage:"book") { openBook() }.font(.caption) }
+            contents
+        }.padding(.horizontal,17).padding(.bottom,10).frame(maxWidth:780,maxHeight:.infinity,alignment:.top)
+            .frame(maxWidth:.infinity).foregroundStyle(foreground)
+            .background(store.space.layout.surface).tint(store.space.layout.accent)
+            .onAppear { store.editor = (session,flush) }
+            .onDisappear { if store.editor?.token == session { store.editor = nil } }
+            .onChange(of:store.generation) { _,_ in
+                guard store.space.id == origin, let latest = store.index.nodes[n.id] else { return }
+                if saved == n { n = latest; saved = latest }
+                else { merge(latest) }
+            }
+    }
     private var shell: some View {
         NavigationStack {
             VStack(spacing:10) {
@@ -303,15 +403,7 @@ struct MindEditor: View {
                     Text("Текст").tag(0); Text("Вид").tag(1); Text("Поля").tag(2); Text("Связи").tag(3); Text("История").tag(4)
                 }.pickerStyle(.segmented)
                 if n.book != nil { Button("К источнику в книге",systemImage:"book") { openBook() }.font(.caption) }
-                switch section {
-                case 1:
-                    MindPreview(note:$n,index:index,open:{move($0)})
-                    attachments
-                case 2: properties
-                case 3: connections
-                case 4: history
-                default: editor
-                }
+                contents
             }.padding(.horizontal,20).padding(.bottom,12).background(paper.color)
                 .navigationTitle(n.template ? "Шаблон" : n.kind).navigationBarTitleDisplayMode(.inline)
                 .toolbar {
@@ -326,14 +418,7 @@ struct MindEditor: View {
                     ToolbarItem(placement:.topBarTrailing) {
                         HStack {
                             Menu {
-                                ShareLink(item:MindMarkup.markdown(n,notes:index.nodes)) { Label("Поделиться текстом",systemImage:"square.and.arrow.up") }
-                                if !store.space.locked {
-                                    Button("Файл Markdown",systemImage:"doc") {
-                                        if let url = MindMarkup.export(n,notes:index.nodes) { exported = ExportSheet(item:url) }
-                                        else { issue = "Не удалось создать файл Markdown." }
-                                    }
-                                }
-                                Button("В корзину",systemImage:"trash",role:.destructive) { remove = true }
+                                actions
                             } label: { Image(systemName:"ellipsis.circle") }
                             Button("Готово") { finishVoice(); if save() { dismiss() } }.disabled(working)
                         }
@@ -342,8 +427,22 @@ struct MindEditor: View {
         }.tint(paper.print).foregroundStyle(paper.print)
     }
     var body: some View {
-        shell
-            .interactiveDismissDisabled(working || mic.recording || saved != n)
+        Group {
+            if inline { docked }
+            else { shell.interactiveDismissDisabled(working || mic.recording || saved != n) }
+        }
+            .alert("Ссылка на сайт",isPresented:$addingURL) {
+                TextField("Адрес сайта",text:$address).keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                TextField("Подпись",text:$caption)
+                Button("Добавить") {
+                    if let url = webURL {
+                        let label = (caption.isEmpty ? url.host ?? "Сайт" : caption).replacingOccurrences(of:"]",with:"\\]").replacingOccurrences(of:"[",with:"\\[")
+                        let target = url.absoluteString.replacingOccurrences(of:"(",with:"%28").replacingOccurrences(of:")",with:"%29")
+                        insert("[\(label)](\(target))")
+                    }
+                }.disabled(webURL == nil)
+                Button("Отмена",role:.cancel) {}
+            } message: { Text("В режиме просмотра по ссылке можно перейти на сайт.") }
             .sheet(isPresented:$writing) { WriteText(context:PenContext(preceding:n.text)) { insert($0) } }
             .sheet(isPresented:Binding(get:{!chooser.isEmpty},set:{ if !$0 { chooser = "" } })) { picker }
             .fullScreenCover(isPresented:$drawing) {
@@ -366,6 +465,7 @@ struct MindEditor: View {
                         if let bytes = try await picked.loadTransferable(type:Data.self) {
                             let ext = picked.supportedContentTypes.first?.preferredFilenameExtension ?? "jpg"
                             attach(bytes,"Медиа."+ext)
+                            if inline { save() }
                         }
                     } catch { issue = error.localizedDescription }
                 }
@@ -379,7 +479,7 @@ struct MindEditor: View {
             .onChange(of:phase) { _,p in if p != .active { finishVoice(); save() } }
             .onDisappear { finishVoice(); save() }
             .confirmationDialog("Переместить запись в корзину?",isPresented:$remove,titleVisibility:.visible) {
-                Button("В корзину",role:.destructive) { n.deleted = true; if save() { dismiss() } }
+                Button("В корзину",role:.destructive) { n.deleted = true; if save() && !inline { dismiss() } }
             }
             .alert("Запись",isPresented:Binding(get:{issue != nil},set:{if !$0 {issue = nil}})) { Button("Закрыть") {} } message: { Text(issue ?? "") }
     }

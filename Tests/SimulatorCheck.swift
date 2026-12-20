@@ -23,7 +23,7 @@ struct SimulatorMenuCheck:View {
             guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
                   let window = scene.windows.first(where:{ $0.isKeyWindow }) else { return }
             let layouts:[(String,UIInterfaceOrientationMask)] = [
-                ("portrait",.portrait),("landscape",.landscapeRight),("window",.landscapeRight),("map",.landscapeRight),("ink",.portrait)
+                ("portrait",.portrait),("landscape",.landscapeRight),("window",.landscapeRight),("map",.landscapeRight),("split",.landscapeRight),("swapped",.landscapeRight),("ink",.portrait)
             ]
             for (name,mask) in layouts {
                 windowed = name == "window"
@@ -49,7 +49,15 @@ struct SimulatorMenuCheck:View {
                         let child = MindNote(title:title,kind:sample.kinds[i].name,branchOf:sample.notes[head].id)
                         sample.notes.append(child)
                     }
-                    precondition(store.change { space in space.notes = sample.notes })
+                    let trip = MindDirectory(name:"Путешествия")
+                    let sea = MindDirectory(name:"Побережье",parent:trip.id)
+                    let journal = MindDirectory(name:"Дневник")
+                    precondition(sample.setFolder(trip) && sample.setFolder(sea) && sample.setFolder(journal))
+                    for i in sample.notes.indices {
+                        sample.notes[i].folderID = i == 17 || i == 26 || i == 15 ? sea.id : (i % 3 == 0 ? trip.id : journal.id)
+                    }
+                    sample.notes[17].text = "Выйти к воде до рассвета, пока над морем держится туман.\n\nВзять штатив и проверить, откуда виден маяк.\n\n[Карта берега](https://example.org/)"
+                    precondition(store.change { space in space.notes = sample.notes; space.folders = sample.folders })
                     store.reload()
                     precondition(store.index.nodes.count == sample.notes.count)
                     precondition(store.index.links.count == sample.notes.count-1+7)
@@ -72,6 +80,15 @@ struct SimulatorMenuCheck:View {
                     precondition(check == pc && round.notes.count == sample.notes.count+1)
                     print("Mind: legacy migration, space restore and PC edit round trip passed")
                     mind = true
+                }
+                if name == "split" {
+                    let note = MindStore.shared.space.notes[17]
+                    precondition(MindStore.shared.space.path(to:note.folderID).count == 2)
+                    NotificationCenter.default.post(name:Notification.Name("MindTestOpen"),object:note.id)
+                }
+                if name == "swapped" {
+                    precondition(MindStore.shared.editor != nil && MindStore.shared.flushEditor())
+                    NotificationCenter.default.post(name:Notification.Name("MindTestSwap"),object:nil)
                 }
                 if name == "ink" && !InkMode.active { InkMode.change() }
                 scene.requestGeometryUpdate(.iOS(interfaceOrientations:mask))

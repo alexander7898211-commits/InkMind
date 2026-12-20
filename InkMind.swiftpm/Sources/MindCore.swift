@@ -85,6 +85,7 @@ struct MindNote: Codable, Identifiable, Equatable {
     var source: String?
     var parent: UUID?
     var branchOf: UUID?
+    var folderID: UUID?
     var display: String {
         let t = title.trimmingCharacters(in:.whitespacesAndNewlines)
         if !t.isEmpty { return t }
@@ -120,8 +121,72 @@ struct MindNote: Codable, Identifiable, Equatable {
 }
 
 struct MindLayout: Codable, Equatable {
-    var labels = true, arrows = false, forces = true, isolated = true, stars = true
+    var labels = true, arrows = false, forces = true, isolated = true, stars = false // legacy key for 0.6.0 readers
     var size = 1.0, width = 1.0, attraction = 0.6
+    var backgroundRGB: Int?
+    static let graphite = 0x1D1D1D
+    var background: Int {
+        guard let value = backgroundRGB, (0...0xFFFFFF).contains(value) else { return Self.graphite }
+        return value
+    }
+    var dark: Bool {
+        func linear(_ byte: Int) -> Double {
+            let v = Double(byte & 255) / 255
+            return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+        }
+        let rgb = background
+        return 0.2126*linear(rgb >> 16) + 0.7152*linear(rgb >> 8) + 0.0722*linear(rgb) < 0.179
+    }
+}
+
+struct MindDirectory: Codable, Identifiable, Equatable {
+    var id = UUID()
+    var name: String
+    var parent: UUID?
+}
+
+extension MindSpace {
+    var directories: [MindDirectory] { folders ?? [] }
+    func path(to folder: UUID?) -> [MindDirectory] {
+        var seen = Set<UUID>(), path = [MindDirectory](), cursor = folder
+        while let id = cursor {
+            guard seen.insert(id).inserted, let item = directories.first(where:{ $0.id == id }) else { return [] }
+            path.append(item)
+            cursor = item.parent
+        }
+        return path.reversed()
+    }
+    func folderName(_ folder: UUID?) -> String {
+        ([name] + path(to:folder).map(\.name)).joined(separator:" / ")
+    }
+    mutating func setFolder(_ folder: MindDirectory) -> Bool {
+        var updated = folder
+        updated.name = updated.name.trimmingCharacters(in:.whitespacesAndNewlines)
+        let ancestors = path(to:updated.parent)
+        guard !updated.name.isEmpty, !updated.name.contains("/"), !updated.name.contains("\\"),
+              updated.parent == nil || !ancestors.isEmpty, !ancestors.contains(where:{ $0.id == updated.id }),
+              !directories.contains(where:{ $0.id != updated.id && $0.parent == updated.parent && Self.canonical($0.name) == Self.canonical(updated.name) })
+        else { return false }
+        folders = directories.filter { $0.id != updated.id } + [updated]
+        return true
+    }
+    // Promote the contents, preserving identities, even for notes currently in the trash.
+    mutating func dissolveFolder(_ id: UUID) {
+        guard let item = directories.first(where:{ $0.id == id }) else { return }
+        var rest = directories.filter { $0.id != id }
+        var taken = Set(rest.filter { $0.parent == item.parent }.map { Self.canonical($0.name) })
+        for i in rest.indices where rest[i].parent == id {
+            rest[i].parent = item.parent
+            let name = rest[i].name
+            var number = 2
+            while !taken.insert(Self.canonical(rest[i].name)).inserted {
+                rest[i].name = name + " " + String(number)
+                number += 1
+            }
+        }
+        folders = rest
+        for i in notes.indices where notes[i].folderID == id { notes[i].folderID = item.parent }
+    }
 }
 struct MindXY: Codable { var x: Double, y: Double }
 struct MindSurface: Codable, Identifiable {
@@ -141,6 +206,7 @@ struct MindSpace: Codable, Identifiable {
     var surfaces = [MindSurface()]
     var layout = MindLayout()
     var imported = Set<UUID>()
+    var folders: [MindDirectory]?
     func kind(_ name: String) -> MindKind { kinds.first { $0.name == name } ?? .init(name:name,symbol:"circle",tint:0) }
     static func canonical(_ s: String) -> String {
         s.trimmingCharacters(in:.whitespacesAndNewlines).lowercased()

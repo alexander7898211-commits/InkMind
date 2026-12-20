@@ -34,10 +34,11 @@ struct MindHome: View {
     @State private var creating = false
     @State private var name = ""
     @State private var listMode = 0
+    @State private var searching = false
     @State private var privacy = false
-    private var night: Bool { panel == .graph && !InkMode.active }
-    private var fg: Color { night ? .white : paper.print }
-    private var bg: Color { night ? MindPalette.night : paper.color }
+    private var night: Bool { panel == .graph && store.space.layout.dark && !InkMode.active }
+    private var fg: Color { panel == .graph ? store.space.layout.textColor : paper.print }
+    private var bg: Color { panel == .graph ? store.space.layout.surface : paper.color }
     private var shown: [MindNote] {
         store.space.notes.filter { item in
             item.live && (kind.isEmpty || item.kind == kind) && (tag.isEmpty || store.index.tags[item.id]?.contains(tag) == true) && item.matches(query)
@@ -71,7 +72,7 @@ struct MindHome: View {
                 ScrollView(.horizontal,showsIndicators:false) {
                     HStack(spacing:3) {
                         ForEach(MindPanel.allCases) { mode in
-                            Button { panel = mode } label: {
+                            Button { if store.flushEditor() { panel = mode } } label: {
                                 Label(mode.rawValue,systemImage:mode.symbol)
                                     .font(.system(size:14,weight:.medium))
                                     .padding(.horizontal,11).frame(height:36)
@@ -81,7 +82,13 @@ struct MindHome: View {
                         }
                     }
                 }
-                Button { settings = true } label: { Image(systemName:"slider.horizontal.3").frame(width:36,height:42) }
+                if panel == .graph {
+                    Button { searching = true } label: {
+                        Image(systemName:tag.isEmpty && kind.isEmpty && query.isEmpty ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill").frame(width:32,height:42)
+                    }.accessibilityLabel("Фильтры карты")
+                        .popover(isPresented:$searching) { filters.padding(.top,10).frame(width:480) }
+                }
+                Button { if store.flushEditor() { settings = true } } label: { Image(systemName:"slider.horizontal.3").frame(width:36,height:42) }
                     .accessibilityLabel("Настройки пространства и обмен")
                 Menu {
                     Button("Новая запись",systemImage:"square.and.pencil") { note = MindNote() }
@@ -134,11 +141,11 @@ struct MindHome: View {
             Button("Разблокировать") { Task { await store.authenticate() } }.buttonStyle(.borderedProminent).padding()
             Spacer()
         } else {
-            if panel != .boards && panel != .insights { filters }
+            if panel == .notes || panel == .tasks { filters }
             Divider().overlay(fg.opacity(0.1))
             switch panel {
             case .graph:
-                MindUniverse(store:store,items:shown,selection:$focus,open:{note = $0},importing:{ source = true },resetFilters:clear)
+                MindWorkspace(store:store,library:library,items:shown,selection:$focus,importing:{ source = true },resetFilters:clear).id(store.space.id)
             case .notes,.tasks:
                 MindBase(store:store,items:shown,tasks:panel == .tasks,mode:$listMode,open:{ note = $0 },locate:show)
             case .boards:
@@ -153,8 +160,8 @@ struct MindHome: View {
             header
             content
         }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
-            .foregroundStyle(fg).background(bg).tint(night ? Color(red:0.65,green:0.79,blue:1) : paper.print)
-            .environment(\.colorScheme,night ? .dark : paper.scheme)
+            .foregroundStyle(fg).background(bg).tint(panel == .graph ? store.space.layout.accent : paper.print)
+            .environment(\.colorScheme,night ? .dark : (panel == .graph ? .light : paper.scheme))
             .overlay { if privacy { bg.ignoresSafeArea() } }
             .sheet(item:$note) { item in
                 MindEditor(store:store,library:library,item:item,locate:show).environment(\.colorScheme,paper.scheme)
@@ -194,7 +201,7 @@ private struct MindSceneKey: Equatable {
     var generation: UUID, ids: [UUID], local: UUID?, depth: Int, forces: Bool, attraction: Double, isolated: Bool
 }
 
-private struct MindUniverse: View {
+struct MindUniverse: View {
     @ObservedObject var store: MindStore
     let items: [MindNote]
     @Binding var selection: UUID?
@@ -216,8 +223,8 @@ private struct MindUniverse: View {
     @State private var linkType = "Связано"
     @State private var autoscale = false
     private var ink: Bool { InkMode.active }
-    private var fg: Color { ink ? .black : .white }
-    private var card: Color { ink ? .white : Color(red:0.077,green:0.103,blue:0.19) }
+    private var fg: Color { config.textColor }
+    private var card: Color { config.surface }
     private var current: MindNote? { selection.flatMap { store.index.nodes[$0] } }
     private var config: MindLayout { store.space.layout }
     private var key: MindSceneKey { MindSceneKey(generation:store.generation,ids:items.map(\.id),local:depth > 0 ? selection : nil,depth:depth,
@@ -250,6 +257,7 @@ private struct MindUniverse: View {
         n.pin = point; store.put(n)
     }
     private func pick(_ id: UUID?) {
+        guard store.flushEditor() else { return }
         if let old = path, let next = id, next != old, var n = store.index.nodes[old] {
             let arc = MindArc(target:next,label:linkType)
             if !n.links.contains(arc) { n.links.append(arc); store.put(n) }
@@ -257,9 +265,10 @@ private struct MindUniverse: View {
         }
         selection = id
         if id == nil { depth = 0; path = nil }
+        else if let id, let n = store.index.nodes[id] { open(n) }
     }
     @ViewBuilder private var controls: some View {
-        HStack(spacing:16) {
+        HStack(spacing:10) {
             Label("\(count)",systemImage:"circle.grid.3x3")
             Label("\(geometry.lines.count)",systemImage:"point.3.connected.trianglepath.dotted")
             Spacer()
@@ -268,28 +277,28 @@ private struct MindUniverse: View {
                     VStack(alignment:.leading,spacing:14) {
                         Text("Навигация").font(.headline)
                         Text("Один палец вращает карту. Два перемещают её и меняют масштаб.")
-                        Text("Коснись звезды, чтобы увидеть связи. Двойное касание открывает запись. Зажми звезду и перетащи, чтобы закрепить её в пространстве.")
-                        Text("Двойное касание фона возвращает общий вид. Для связи выбери запись, нажми цепочку, затем вторую звезду. Для маленьких шариков нажми «Добавить ветку».")
+                        Text("Коснись планеты, чтобы открыть запись. Удерживай и перетаскивай планету, чтобы закрепить её. Меняй ширину вкладок, двигая разделитель.")
+                        Text("Двойное касание фона возвращает общий вид. Для связи выбери запись, нажми цепочку, затем вторую планету. Кнопка ветки добавит маленькие планеты.")
                     }.padding(24).frame(width:330)
                 }
             Button { timeline.toggle(); playing = false; progress = 1 } label: { Image(systemName:"clock.arrow.circlepath") }.accessibilityLabel("Рост карты")
             Button { reset += 1 } label: { Image(systemName:"scope") }.accessibilityLabel("В центр")
             Button { options = true } label: { Image(systemName:"switch.2") }.accessibilityLabel("Вид и физика")
                 .popover(isPresented:$options) {
-                    VStack(alignment:.leading,spacing:12) {
+                    ScrollView { VStack(alignment:.leading,spacing:12) {
                         Text("Вид карты").font(.headline)
                         Toggle("Подписи",isOn:setting(\.labels))
                         Toggle("Стрелки",isOn:setting(\.arrows))
                         Toggle("Без связей",isOn:setting(\.isolated))
-                        if !ink { Toggle("Звёздный фон",isOn:setting(\.stars)) }
+                        if !ink { MindBackground(value:setting(\.backgroundRGB)) }
                         Toggle("Притяжение и отталкивание",isOn:setting(\.forces))
                         if config.forces { Text("Сила притяжения").font(.caption); Slider(value:setting(\.attraction),in:0.1...1,step:0.1) }
                         Text("Размер точек").font(.caption); Slider(value:setting(\.size),in:0.6...2,step:0.1)
                         Text("Толщина связей").font(.caption); Slider(value:setting(\.width),in:0.5...3,step:0.25)
-                    }.padding(22).frame(width:320)
+                    }.padding(22) }.frame(width:326,height:530)
                 }
         }.font(.system(size:16,weight:.medium)).monospacedDigit().buttonStyle(.plain)
-            .padding(.horizontal,16).frame(height:43).background(card.opacity(0.9),in:Capsule())
+            .padding(.horizontal,14).frame(height:42)
     }
     private var timebar: some View {
         HStack {
@@ -311,81 +320,50 @@ private struct MindUniverse: View {
         }
     }
     private func inspector(_ n: MindNote) -> some View {
-        let k = store.space.kind(n.kind)
-        let edges = (store.index.incoming[n.id] ?? []) + (store.index.outgoing[n.id] ?? [])
-        return VStack(alignment:.leading,spacing:12) {
-            HStack {
-                Label(k.name,systemImage:k.symbol).font(.caption.bold()).foregroundStyle(ink ? .black : MindPalette.swatch(k.tint))
-                Spacer()
-                Button { pick(nil) } label: { Image(systemName:"xmark.circle") }
-            }
-            Text(n.display).font(.system(.title2,design:.serif,weight:.medium)).lineLimit(2)
-            if !n.text.isEmpty { Text(n.text).font(.subheadline).opacity(0.8).lineLimit(3) }
-            HStack {
-                Button("Открыть") { open(n) }.buttonStyle(.bordered)
-                Spacer()
-                Menu {
-                    ForEach(MindArc.choices,id:\.self) { label in
-                        Button(label) { linkType = label; path = n.id; depth = 0 }
-                    }
-                } label: { Image(systemName:"link.badge.plus").frame(width:34,height:34) }
-                if n.branchOf == nil { Button { pin(n.id,n.pin == nil ? geometry.points.first(where:{$0.id == n.id})?.p : nil) } label: {
-                    Image(systemName:n.pin == nil ? "pin" : "pin.slash").frame(width:34,height:34)
-                } }
-            }
-            Button {
-                branches = n
-            } label: {
-                Label("Добавить ветку",systemImage:"point.3.connected.trianglepath.dotted")
-                    .font(.subheadline.weight(.semibold)).frame(maxWidth:.infinity).padding(.vertical,10)
-                    .background(fg.opacity(0.10),in:RoundedRectangle(cornerRadius:10))
-            }.buttonStyle(.plain)
-            if let parent = n.branchOf {
-                HStack {
-                    if store.index.nodes[parent] != nil {
-                        Button("К основе") { selection = parent; reset += 1 }
-                    }
-                    Spacer()
+        HStack(spacing:12) {
+            Button { branches = n } label: {
+                Label("Ветки",systemImage:"point.3.connected.trianglepath.dotted")
+            }.accessibilityLabel("Добавить ветку")
+            Menu {
+                ForEach(MindArc.choices,id:\.self) { label in
+                    Button(label) { linkType = label; path = n.id; depth = 0 }
+                }
+            } label: { Image(systemName:"link.badge.plus").frame(width:30,height:36) }.accessibilityLabel("Связать")
+            Spacer(minLength:0)
+            Menu {
+                Picker("Глубина",selection:$depth) {
+                    Text("Вся карта").tag(0)
+                    ForEach(1...3,id:\.self) { Text("+\($0)").tag($0) }
+                }
+                if let parent = n.branchOf {
+                    Button("К основе") { pick(parent); reset += 1 }
                     Button("Отсоединить") { if store.branch(n,under:nil) { autoscale = true } }
-                }.font(.caption)
-            }
-            Picker("Глубина",selection:$depth) {
-                Text("Все").tag(0)
-                ForEach(1...3,id:\.self) { Text("+\($0)").tag($0) }
-            }.pickerStyle(.segmented)
-            if !edges.isEmpty {
-                Text("СВЯЗИ  \(edges.count)").font(.caption2.weight(.semibold)).tracking(1.7).opacity(0.66)
-                ScrollView {
-                    LazyVStack(alignment:.leading,spacing:11) {
-                        ForEach(edges.prefix(120)) { e in
-                            let target = e.from == n.id ? e.to : e.from
-                            Button { selection = target; reset += 1 } label: {
-                                VStack(alignment:.leading,spacing:3) {
-                                    Text((e.from == n.id ? "→ " : "← ") + e.label).font(.caption).opacity(0.67)
-                                    Text(store.index.nodes[target]?.display ?? "").lineLimit(1).font(.subheadline)
-                                }
-                            }.buttonStyle(.plain)
-                        }
+                } else {
+                    Button(n.pin == nil ? "Закрепить" : "Открепить") { pin(n.id,n.pin == nil ? geometry.points.first(where:{$0.id == n.id})?.p : nil) }
+                }
+                Section("Связи") {
+                    ForEach((store.index.incoming[n.id] ?? []) + (store.index.outgoing[n.id] ?? [])) { edge in
+                        let id = edge.from == n.id ? edge.to : edge.from
+                        Button(edge.label+" · "+(store.index.nodes[id]?.display ?? "")) { pick(id); reset += 1 }
                     }
-                }.frame(maxHeight:150)
-            }
-        }.padding(18).frame(width:268).background(card,in:RoundedRectangle(cornerRadius:19))
-            .overlay(RoundedRectangle(cornerRadius:19).stroke(fg.opacity(0.17)))
+                }
+            } label: { Label(depth == 0 ? "Связи" : "+\(depth)",systemImage:"ellipsis.circle").frame(height:36) }
+        }.buttonStyle(.plain).font(.subheadline).padding(.horizontal,16).background(fg.opacity(0.04))
     }
     private func add() {
         let text = quick.trimmingCharacters(in:.whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         var n = MindNote(title:String(text.prefix(74)),text:text)
-        if let id = selection { n.links = [.init(target:id,label:"Связано")] }
-        if store.put(n) { quick = ""; resetFilters(); selection = n.id; autoscale = true; progress = 1 }
+        if let id = selection { n.folderID = current?.folderID; n.links = [.init(target:id,label:"Связано")] }
+        if store.put(n) { quick = ""; resetFilters(); pick(n.id); autoscale = true; progress = 1 }
     }
     private var composer: some View {
         HStack(spacing:12) {
             Button { open(MindNote()) } label: { Image(systemName:"square.and.pencil") }.accessibilityLabel("Редактор")
-            TextField(selection == nil ? "Быстрая мысль…" : "Добавить связанную мысль…",text:$quick)
+            TextField(selection == nil ? "Быстрая мысль…" : "Связанная мысль…",text:$quick)
                 .textFieldStyle(.plain).submitLabel(.send).onSubmit(add)
             Button(action:add) { Image(systemName:"arrow.up.circle.fill").font(.title2) }.disabled(quick.isEmpty)
-        }.padding(.horizontal,17).frame(maxWidth:510,minHeight:52).background(card,in:Capsule())
+        }.padding(.horizontal,17).frame(maxWidth:510,minHeight:44).background(fg.opacity(0.035),in:Capsule())
             .overlay(Capsule().stroke(fg.opacity(0.22))).buttonStyle(.plain)
     }
     private var empty: some View {
@@ -402,29 +380,32 @@ private struct MindUniverse: View {
         }.padding()
     }
     var body: some View {
-        ZStack {
-            MindMap(cloud:geometry,revision:revision,options:config,selected:selection,count:count,reset:reset,ink:ink,choose:pick,edit:{ id in
-                if let n = store.index.nodes[id] { open(n) }
-            },pin:{ pin($0,$1) })
-            if geometry.points.isEmpty { empty }
-            VStack(spacing:9) {
-                controls
-                if timeline { timebar }
-                if path != nil { Button("\(linkType) · выбери вторую звезду   ×") { path = nil }.padding(10).background(card,in:Capsule()) }
-                if let n = current, path == nil, !timeline {
-                    HStack { Spacer(); ScrollView(showsIndicators:false) { inspector(n) }.frame(width:270) }
+        VStack(spacing:0) {
+            controls
+            if timeline { timebar }
+            if path != nil { Button("\(linkType) · выбери вторую планету   ×") { path = nil }.padding(9) }
+            ZStack {
+                MindMap(cloud:geometry,revision:revision,options:config,selected:selection,count:count,reset:reset,ink:ink,choose:pick,edit:{ pick($0) },pin:{ pin($0,$1) })
+                if geometry.points.isEmpty {
+                    if items.isEmpty || !config.isolated { empty } else { ProgressView() }
                 }
-                Spacer(minLength:0)
-                composer
-            }.padding(16)
+            }.frame(maxWidth:.infinity,maxHeight:.infinity).clipped()
+            if let n = current, path == nil, !timeline { inspector(n) }
+            composer.padding(.horizontal,12).padding(.vertical,9)
         }.clipped().foregroundStyle(fg)
+            #if INK_CHECK
+            .onReceive(NotificationCenter.default.publisher(for:Notification.Name("MindTestOpen"))) { message in
+                if let id = message.object as? UUID { pick(id) }
+            }
+            #endif
             .sheet(item:$branches) { n in
                 MindBranches(store:store,host:n) { id in
-                    resetFilters(); selection = id; depth = 0; progress = 1; reset += 1
+                    resetFilters(); pick(id); depth = 0; progress = 1; reset += 1
                 }
             }
             .onChange(of:store.closed) { _,closed in if closed { branches = nil } }
             .task(id:key) { await arrange() }
+            .onChange(of:selection) { _,id in if id == nil { depth = 0; path = nil } }
             .onChange(of:ink) { _,_ in playing = false }
     }
 }

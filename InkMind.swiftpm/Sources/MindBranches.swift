@@ -20,13 +20,13 @@ struct MindBranches: View {
     private func create() {
         guard !clean.isEmpty else { return }
         let title = String(clean.prefix(70))
-        let child = MindNote(title:title,text:clean.count > 70 ? clean : "",kind:kind,inbox:false)
+        let child = MindNote(title:title,text:clean.count > 70 ? clean : "",kind:kind,inbox:false,folderID:host.folderID)
         if store.branch(child,under:host.id) { entry = ""; focus = true }
     }
     private func row(_ n: MindNote) -> some View {
         let k = store.space.kind(n.kind)
         return HStack(spacing:12) {
-            Circle().fill(MindPalette.swatch(k.tint)).frame(width:10,height:10)
+            Circle().fill(.primary.opacity(0.7)).frame(width:10,height:10)
             Button { dismiss(); select(n.id) } label: {
                 VStack(alignment:.leading,spacing:4) {
                     Text(n.display).lineLimit(2)
@@ -71,7 +71,7 @@ struct MindBranches: View {
                 } header: {
                     Text("Ветки · \(children.count)")
                 } footer: {
-                    Text("Нажми на название, чтобы перейти к ветке. «Отсоединить» вернёт её на карту отдельной звездой вместе с ответвлениями.")
+                    Text("Нажми на название, чтобы перейти к ветке. «Отсоединить» вернёт её на карту отдельной планетой вместе с ответвлениями.")
                 }
             }.navigationTitle("Ветки").navigationBarTitleDisplayMode(.inline)
                 .toolbar { Button("Готово") { dismiss(); select(host.id) } }

@@ -57,6 +57,7 @@ enum MindFolder {
                         var copy = MindNote(title:n.display+" · правка с ПК",text:text,kind:"Заметка")
                         copy.links = [.init(target:n.id,label:"Версия")]
                         copy.files = n.files
+                        copy.folderID = n.folderID
                         result.notes.append(copy)
                         if prior[id] != local { conflicts += 1 }
                         imported += 1

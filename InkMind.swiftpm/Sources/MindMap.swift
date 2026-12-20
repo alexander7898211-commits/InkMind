@@ -11,7 +11,19 @@ enum MindPalette {
     }
     static func color(_ n: Int) -> UIColor { colors[colors.indices.contains(n) ? n : 0] }
     static func swatch(_ n: Int) -> Color { InkMode.active ? .primary : Color(uiColor:color(n)) }
-    static let night = Color(red:0.034,green:0.052,blue:0.109)
+}
+
+extension MindLayout {
+    var canvas: UIColor {
+        let v = background
+        return UIColor(red:CGFloat(v >> 16)/255, green:CGFloat((v >> 8) & 255)/255, blue:CGFloat(v & 255)/255, alpha:1)
+    }
+    var surface: Color { InkMode.active ? Color(white:0.958) : Color(uiColor:canvas) }
+    var textColor: Color { dark && !InkMode.active ? .white : .black }
+    var accent: Color {
+        if InkMode.active { return .black }
+        return dark ? Color(red:0.72,green:0.62,blue:1) : Color(red:0.33,green:0.21,blue:0.66)
+    }
 }
 
 struct MindMap: UIViewRepresentable {
@@ -41,8 +53,6 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
     private var selected = -1
     private var moving: Int?
     private var last = CGPoint.zero
-    private var sky: UIImage?
-    private var skySize = CGSize.zero
     private var unit: Float { max(1,Float(min(bounds.width,bounds.height))*0.405) }
     private var activeCount: Int { min(cloud.points.count,scene?.count ?? 0) }
     private var simplified = false
@@ -80,9 +90,10 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
             camera = MindCamera()
             if selected >= 0 { camera.focus = cloud.points[selected].p }
         }
-        if useInk != state.ink || state.options.stars != scene?.options.stars { sky = nil }
+        let redraw = changed || scene?.selected != state.selected || scene?.options != state.options ||
+            scene?.count != state.count || scene?.reset != state.reset || scene?.ink != state.ink
         scene = state
-        setNeedsDisplay()
+        if redraw { setNeedsDisplay() }
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
@@ -143,53 +154,12 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
         camera.zoom = zoom; g.scale = 1; simplified = g.state == .changed
         setNeedsDisplay()
     }
-    private func aura(_ ctx: CGContext, _ p: CGPoint, _ color: UIColor, _ r: CGFloat, _ opacity: CGFloat) {
-        let list = [color.withAlphaComponent(opacity).cgColor,color.withAlphaComponent(0).cgColor] as CFArray
-        if let gradient = CGGradient(colorsSpace:CGColorSpaceCreateDeviceRGB(),colors:list,locations:nil) {
-            ctx.drawRadialGradient(gradient,startCenter:p,startRadius:0,endCenter:p,endRadius:r,options:[])
-        }
-    }
-    private func makeSky() -> UIImage {
-        let format = UIGraphicsImageRendererFormat(); format.scale = 1; format.opaque = true
-        return UIGraphicsImageRenderer(bounds:bounds,format:format).image { renderer in
-            let ctx = renderer.cgContext
-            UIColor(red:0.025,green:0.036,blue:0.086,alpha:1).setFill(); ctx.fill(bounds)
-            let w = bounds.width, h = bounds.height
-            aura(ctx,CGPoint(x:w*0.25,y:h*0.64),.systemIndigo,w*0.62,0.22)
-            aura(ctx,CGPoint(x:w*0.78,y:h*0.25),.systemTeal,w*0.49,0.14)
-            guard scene?.options.stars == true else { return }
-            var seed: UInt64 = 667
-            func star() -> CGFloat {
-                seed = seed &* 6364136223846793005 &+ 1
-                return CGFloat(seed >> 40)/16777216
-            }
-            for i in 0..<Int(w*h/690) {
-                let x = w*star(), y = h*star(), r = i%37 == 0 ? 1.65 : 0.54+star()
-                ctx.setFillColor(UIColor.white.withAlphaComponent(star()*0.43+0.07).cgColor)
-                ctx.fillEllipse(in:CGRect(x:x,y:y,width:r,height:r))
-            }
-        }
-    }
     override func draw(_ rect: CGRect) {
         guard let ctx = UIGraphicsGetCurrentContext(), let scene, !bounds.isEmpty else { return }
-        if useInk { UIColor(white:0.958,alpha:1).setFill(); ctx.fill(bounds) }
-        else {
-            if sky == nil || skySize != bounds.size { sky = makeSky(); skySize = bounds.size }
-            sky?.draw(in:bounds)
-            if scene.options.stars {
-                let w = bounds.width, h = bounds.height
-                let dust = CGMutablePath()
-                for i in 1...96 {
-                    let speed = CGFloat(i%4+1)*0.014
-                    let x = w * (CGFloat(i)*0.618034 + speed*CGFloat(camera.yaw)).truncatingRemainder(dividingBy:1)
-                    let y = h * (CGFloat(i)*0.414214 + speed*CGFloat(camera.pitch)).truncatingRemainder(dividingBy:1)
-                    let r = CGFloat(i%3)*0.36+0.9
-                    dust.addEllipse(in:CGRect(x:x,y:y,width:r,height:r))
-                }
-                ctx.setFillColor(UIColor.white.withAlphaComponent(0.39).cgColor)
-                ctx.addPath(dust); ctx.fillPath()
-            }
-        }
+        let canvas = useInk ? UIColor(white:0.958,alpha:1) : scene.options.canvas
+        let base: UIColor = useInk || !scene.options.dark ? .black : .white
+        canvas.setFill()
+        ctx.fill(bounds)
         let n = activeCount
         drawn.removeAll(keepingCapacity:true)
         guard n > 0 else { return }
@@ -238,29 +208,28 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
                 }
             }
         }
-        let base: UIColor = useInk ? .black : UIColor(red:0.65,green:0.81,blue:1,alpha:1)
         ctx.setLineWidth(CGFloat(scene.options.width)*(useInk ? 1.1 : 0.86))
-        ctx.setStrokeColor(base.withAlphaComponent(selected < 0 ? 0.38 : 0.13).cgColor)
+        ctx.setStrokeColor(base.withAlphaComponent(useInk ? 0.45 : (selected < 0 ? 0.22 : 0.115)).cgColor)
         ctx.addPath(regular); ctx.strokePath()
-        ctx.setStrokeColor(base.withAlphaComponent(0.93).cgColor)
-        ctx.setLineWidth(CGFloat(scene.options.width)*1.5)
+        ctx.setStrokeColor(base.withAlphaComponent(0.56).cgColor)
+        ctx.setLineWidth(CGFloat(scene.options.width)*1.05)
         ctx.addPath(active); ctx.strokePath()
-        ctx.setLineWidth(CGFloat(scene.options.width)*1.75)
-        ctx.setStrokeColor(base.withAlphaComponent(0.8).cgColor)
+        ctx.setLineWidth(CGFloat(scene.options.width)*1.15)
+        ctx.setStrokeColor(base.withAlphaComponent(0.47).cgColor)
         ctx.addPath(stems); ctx.strokePath()
 
         var labels = [(Int,CGFloat)]()
-        // Reserve the projected star centres before placing any labels. Keep queries
+        // Reserve the projected node centres before placing any labels. Keep queries
         // local even if many thousands of points are present in world space.
         let cell: CGFloat = 48
         let columns = max(1,Int(bounds.width / cell)+2)
-        var stars = [Int:[CGRect]]()
+        var discs = [Int:[CGRect]]()
         func bucket(_ p: CGPoint) -> Int { Int(p.y/cell)*columns + Int(p.x/cell) }
-        func coversStar(_ frame: CGRect) -> Bool {
+        func coversNode(_ frame: CGRect) -> Bool {
             let span = frame.insetBy(dx:-19,dy:-19)
             for row in Int(span.minY / cell)...Int(span.maxY / cell) {
                 for col in Int(span.minX / cell)...Int(span.maxX / cell) {
-                    if stars[row*columns+col]?.contains(where:{ $0.intersects(frame) }) == true { return true }
+                    if discs[row*columns+col]?.contains(where:{ $0.intersects(frame) }) == true { return true }
                 }
             }
             return false
@@ -277,31 +246,28 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
             drawn.append(i)
             let size = CGFloat(scene.options.size)*min(1.7,max(0.52,CGFloat(locations[i].z).squareRoot()))
             let satellite = v.host.map { $0 < n } ?? false
-            let baseRadius: CGFloat = (compact && n > 350 ? 2 : 4.1) + min(6,sqrt(CGFloat(v.degree)))
+            let baseRadius: CGFloat = (compact && n > 350 ? 2.3 : 6.4) + min(6,sqrt(CGFloat(v.degree)))
             let mainRadius: CGFloat = v.children > 0 ? (highlight ? 12 : 9.5) : (highlight ? 8.5 : baseRadius)
-            let r = (satellite ? (highlight ? 5.7 : 3.8) : mainRadius)*size
-            let color: UIColor = useInk ? .black : MindPalette.color(v.tint)
+            let r = (satellite ? (highlight ? 5.7 : 4.0) : mainRadius)*size
             let area = CGRect(x:p.x-r,y:p.y-r,width:2*r,height:2*r)
-            if scene.options.labels || selected >= 0 { stars[bucket(p),default:[]].append(area.insetBy(dx:-2,dy:-2)) }
+            if scene.options.labels || selected >= 0 { discs[bucket(p),default:[]].append(area.insetBy(dx:-2,dy:-2)) }
             let faded = selected >= 0 && !highlight && !near
-            if !useInk && (highlight || (!compact && !faded && n < 180)) {
-                aura(ctx,p,color,r*(highlight ? 5.5 : 3.8),highlight ? 0.65 : 0.3)
-            }
-            ctx.setFillColor(color.withAlphaComponent(faded ? 0.36 : 1).cgColor)
+            // Opaque discs mask the links passing through the node.
+            let intensity: CGFloat = highlight ? 1 : (faded ? 0.36 : (useInk ? 1 : 0.69))
+            ctx.setFillColor(canvas.cgColor)
             ctx.fillEllipse(in:area)
-            if !compact && !useInk && !faded {
-                ctx.setFillColor(UIColor.white.withAlphaComponent(0.87).cgColor)
-                ctx.fillEllipse(in:area.insetBy(dx:r*0.55,dy:r*0.55))
-            }
-            if highlight || (v.fixed && !satellite) {
-                ctx.setStrokeColor(color.cgColor); ctx.setLineWidth(highlight ? 1.5 : 0.7)
-                ctx.strokeEllipse(in:area.insetBy(dx:-4,dy:-4))
+            ctx.setFillColor(base.withAlphaComponent(intensity).cgColor)
+            ctx.fillEllipse(in:area)
+            if v.fixed && !satellite {
+                ctx.setStrokeColor(base.withAlphaComponent(0.7).cgColor)
+                ctx.setLineWidth(0.8)
+                ctx.strokeEllipse(in:area.insetBy(dx:-3,dy:-3))
             }
             if satellite && !sameTree && camera.zoom < 1.65 { continue }
             if highlight || (scene.options.labels && !faded && labels.count < 150) { labels.append((i,r)) }
         }
         var used = [CGRect]()
-        let safe = bounds.insetBy(dx:12,dy:80)
+        let safe = bounds.insetBy(dx:12,dy:12)
         let priority = labels.sorted { a,b in
             if a.0 == selected { return b.0 != selected }
             return b.0 != selected && a.1 > b.1
@@ -310,8 +276,8 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
             if used.count >= (compact ? 14 : 42) && i != selected { continue }
             let p = point(i)
             let title = cloud.points[i].name as NSString
-            let attrs: [NSAttributedString.Key:Any] = [.font:UIFont.systemFont(ofSize:i == selected ? 15 : 12,weight:i == selected ? .bold : .medium),
-                .foregroundColor:useInk ? UIColor.black : UIColor(white:0.96,alpha:0.98)]
+            let attrs: [NSAttributedString.Key:Any] = [.font:UIFont.systemFont(ofSize:i == selected ? 15 : 13,weight:i == selected ? .semibold : .regular),
+                .foregroundColor:base.withAlphaComponent(i == selected || useInk ? 1 : 0.87)]
             let sz = title.size(withAttributes:attrs)
             let dy = r + 8, dx = r + 11
             let origins = [
@@ -324,14 +290,14 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
             for origin in origins {
                 let box = CGRect(origin:origin,size:sz)
                 let margin = box.insetBy(dx:-6,dy:-3)
-                if safe.contains(margin) && !used.contains(where:{$0.intersects(margin)}) && !coversStar(margin) {
+                if safe.contains(margin) && !used.contains(where:{$0.intersects(margin)}) && !coversNode(margin) {
                     chosen = box
                     break
                 }
             }
             guard let box = chosen else { continue }
             let pill = box.insetBy(dx:-5,dy:-2)
-            (useInk ? UIColor(white:0.958,alpha:0.88) : UIColor(red:0.05,green:0.07,blue:0.14,alpha:0.74)).setFill()
+            canvas.setFill()
             UIBezierPath(roundedRect:pill,cornerRadius:5).fill()
             title.draw(at:box.origin,withAttributes:attrs); used.append(pill)
         }
