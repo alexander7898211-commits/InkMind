@@ -121,11 +121,12 @@ struct MindLayout: Codable, Equatable {
     var labels = true, arrows = false, forces = true, isolated = true, stars = true
     var size = 1.0, width = 1.0, attraction = 0.6
 }
+struct MindXY: Codable { var x: Double, y: Double }
 struct MindSurface: Codable, Identifiable {
     var id = UUID()
     var title = "Холст"
     var style = 0
-    var positions = [UUID:CGPoint]()
+    var positions = [UUID:MindXY]()
     var order = [UUID]()
     var ink: Data?
 }
