@@ -233,6 +233,21 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
         ctx.addPath(active); ctx.strokePath()
 
         var labels = [(Int,CGFloat)]()
+        // Reserve the projected star centres before placing any labels. Keep queries
+        // local even if many thousands of points are present in world space.
+        let cell: CGFloat = 48
+        let columns = max(1,Int(bounds.width / cell)+2)
+        var stars = [Int:[CGRect]]()
+        func bucket(_ p: CGPoint) -> Int { Int(p.y/cell)*columns + Int(p.x/cell) }
+        func coversStar(_ frame: CGRect) -> Bool {
+            let span = frame.insetBy(dx:-19,dy:-19)
+            for row in Int(span.minY / cell)...Int(span.maxY / cell) {
+                for col in Int(span.minX / cell)...Int(span.maxX / cell) {
+                    if stars[row*columns+col]?.contains(where:{ $0.intersects(frame) }) == true { return true }
+                }
+            }
+            return false
+        }
         let visible = bounds.insetBy(dx:-10,dy:-10)
         for i in 0..<n {
             let highlight = i == selected || moving == i
@@ -246,6 +261,7 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
             let r = (highlight ? 8.5 : (compact && n > 350 ? 2 : 4.1) + min(6,sqrt(CGFloat(v.degree))))*size
             let color: UIColor = useInk ? .black : MindPalette.color(v.tint)
             let area = CGRect(x:p.x-r,y:p.y-r,width:2*r,height:2*r)
+            if scene.options.labels || selected >= 0 { stars[bucket(p),default:[]].append(area.insetBy(dx:-2,dy:-2)) }
             let faded = selected >= 0 && !highlight && !near
             if !useInk && (highlight || (!compact && !faded && n < 180)) {
                 aura(ctx,p,color,r*(highlight ? 5.5 : 3.8),highlight ? 0.65 : 0.3)
@@ -263,15 +279,35 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
             if highlight || (scene.options.labels && !faded && labels.count < 150) { labels.append((i,r)) }
         }
         var used = [CGRect]()
-        for (i,r) in labels.sorted(by:{$0.1 > $1.1}) {
+        let safe = bounds.insetBy(dx:12,dy:80)
+        let priority = labels.sorted { a,b in
+            if a.0 == selected { return b.0 != selected }
+            return b.0 != selected && a.1 > b.1
+        }
+        for (i,r) in priority {
             if used.count >= (compact ? 14 : 42) && i != selected { continue }
             let p = point(i)
             let title = cloud.points[i].name as NSString
             let attrs: [NSAttributedString.Key:Any] = [.font:UIFont.systemFont(ofSize:i == selected ? 15 : 12,weight:i == selected ? .bold : .medium),
                 .foregroundColor:useInk ? UIColor.black : UIColor(white:0.96,alpha:0.98)]
             let sz = title.size(withAttributes:attrs)
-            let box = CGRect(x:p.x-sz.width/2,y:p.y+r+7,width:sz.width,height:sz.height)
-            if i != selected && (used.contains(where:{$0.intersects(box)}) || !bounds.contains(box)) { continue }
+            let dy = r + 8, dx = r + 11
+            let origins = [
+                CGPoint(x:p.x-sz.width/2,y:p.y+dy),
+                CGPoint(x:p.x-sz.width/2,y:p.y-dy-sz.height),
+                CGPoint(x:p.x+dx,y:p.y-sz.height/2),
+                CGPoint(x:p.x-dx-sz.width,y:p.y-sz.height/2)
+            ]
+            var chosen: CGRect?
+            for origin in origins {
+                let box = CGRect(origin:origin,size:sz)
+                let margin = box.insetBy(dx:-6,dy:-3)
+                if safe.contains(margin) && !used.contains(where:{$0.intersects(margin)}) && !coversStar(margin) {
+                    chosen = box
+                    break
+                }
+            }
+            guard let box = chosen else { continue }
             let pill = box.insetBy(dx:-5,dy:-2)
             (useInk ? UIColor(white:0.958,alpha:0.88) : UIColor(red:0.05,green:0.07,blue:0.14,alpha:0.74)).setFill()
             UIBezierPath(roundedRect:pill,cornerRadius:5).fill()

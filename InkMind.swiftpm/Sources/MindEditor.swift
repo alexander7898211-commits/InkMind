@@ -45,6 +45,7 @@ struct MindEditor: View {
     @State private var filePicker = false
     @State private var photo: PhotosPickerItem?
     @State private var preview: URL?
+    @State private var exported: ExportSheet?
     @State private var reader: Book?
     @State private var chooser = ""
     @State private var query = ""
@@ -326,8 +327,11 @@ struct MindEditor: View {
                         HStack {
                             Menu {
                                 ShareLink(item:MindMarkup.markdown(n,notes:index.nodes)) { Label("Поделиться текстом",systemImage:"square.and.arrow.up") }
-                                if !store.space.locked, let out = MindMarkup.export(n,notes:index.nodes) {
-                                    ShareLink(item:out) { Label("Файл Markdown",systemImage:"doc") }
+                                if !store.space.locked {
+                                    Button("Файл Markdown",systemImage:"doc") {
+                                        if let url = MindMarkup.export(n,notes:index.nodes) { exported = ExportSheet(item:url) }
+                                        else { issue = "Не удалось создать файл Markdown." }
+                                    }
                                 }
                                 Button("В корзину",systemImage:"trash",role:.destructive) { remove = true }
                             } label: { Image(systemName:"ellipsis.circle") }
@@ -348,6 +352,7 @@ struct MindEditor: View {
                 } remove: {}
             }
             .fullScreenCover(item:$reader) { Reader(book:$0) }
+            .sheet(item:$exported) { out in SystemShare(item:out.item) }
             .quickLookPreview($preview)
             .fileImporter(isPresented:$filePicker,allowedContentTypes:[.data],allowsMultipleSelection:true) { result in
                 do { addFiles(try result.get()) } catch { issue = error.localizedDescription }

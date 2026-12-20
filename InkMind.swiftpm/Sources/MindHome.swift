@@ -181,6 +181,7 @@ struct MindHome: View {
                 Button("Понятно") { store.issue = nil }
             } message: { Text(store.issue ?? "") }
             .onChange(of:store.space.id) { _,_ in clear(); focus = nil; panel = .graph; listMode = 0 }
+            .onChange(of:store.closed) { _,locked in if locked { clear(); focus = nil; panel = .graph; listMode = 0 } }
             .onChange(of:phase) { _,next in
                 privacy = next != .active && store.space.locked
                 if next == .background && store.space.locked { note = nil; source = false; ai = false; settings = false; legacy = false }
@@ -240,7 +241,7 @@ private struct MindUniverse: View {
         let first = geometry.points.isEmpty
         geometry = cloud; revision = UUID()
         if first && selection != nil { reset += 1 }
-        if let id = selection, !cloud.points.contains(where:{ $0.id == id }) { selection = nil; depth = 0 }
+        if let id = selection, !cloud.points.contains(where:{ $0.id == id }) { selection = nil; depth = 0; path = nil; reset += 1 }
         if autoscale || local != nil { reset += 1; autoscale = false }
     }
     private func pin(_ id: UUID, _ point: SIMD3<Float>?) {

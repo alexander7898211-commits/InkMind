@@ -6,6 +6,7 @@ struct MindBoard: View {
     let open: (MindNote) -> Void
     let legacy: () -> Void
     @State private var surface = MindSurface()
+    @State private var owner: UUID?
     @State private var past = [MindSurface]()
     @State private var selection = Set<UUID>()
     @State private var offset = CGSize.zero
@@ -45,6 +46,7 @@ struct MindBoard: View {
         surface = value; selection = []; past = []; zoom = 1; offset = .zero; refreshDrawing()
     }
     private func write(_ value: MindSurface,undo: Bool = false) {
+        guard owner == store.space.id, !store.closed else { return }
         if store.change(reindex:false,{ space in
             if let i = space.surfaces.firstIndex(where:{ $0.id == value.id }) { space.surfaces[i] = value }
             else { space.surfaces.append(value) }
@@ -276,7 +278,7 @@ struct MindBoard: View {
                     .onChange(of:geo.size,initial:true) { _,size in finishInk(); viewport = size; refreshDrawing() }
             }
         }
-        .onAppear { if let first = store.space.surfaces.first { load(first) } }
+        .onAppear { owner = store.space.id; if let first = store.space.surfaces.first { load(first) } }
         .onDisappear { finishInk() }
         .onChange(of:phase) { _,state in if state == .inactive { finishInk() } }
         .sheet(isPresented:$adding) { chooser }
