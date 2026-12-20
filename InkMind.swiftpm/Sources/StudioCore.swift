@@ -262,7 +262,7 @@ struct ThreadLink: Identifiable,Codable {
 }
 struct Investigation: Identifiable,Codable {
     var id = UUID()
-    var title = "Кабинет"
+    var title = "Стена"
     var items = [WallObject]()
     var threads = [ThreadLink]()
     mutating func remove(_ id:UUID) {

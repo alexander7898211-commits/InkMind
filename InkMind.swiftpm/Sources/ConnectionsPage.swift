@@ -1,6 +1,6 @@
 import SwiftUI
 
-private struct PassageCard: Identifiable {
+struct PassageCard: Identifiable {
     let book: Book
     let uuid: UUID
     let kind: IdeaKind
@@ -436,7 +436,7 @@ struct ConnectionsPage: View {
             }.pickerStyle(.segmented)
             TextField("Что связывает эти записи?",text:$note,axis:.vertical).lineLimit(2...7).textFieldStyle(.roundedBorder)
             Button {pin(a,b,pair.caption)} label: {
-                Label(saved ? "Сохранено в «Кабинете»":"Сохранить в «Кабинет»",systemImage:saved ? "checkmark":"pin")
+                Label(saved ? "На стене «Разума»":"На стену «Разума»",systemImage:saved ? "checkmark":"pin")
             }.buttonStyle(.bordered).disabled(saved)
             if !notice.isEmpty {Text(notice).font(.footnote)}
         }

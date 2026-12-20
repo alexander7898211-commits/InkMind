@@ -2,8 +2,12 @@ import SwiftUI
 import UIKit
 
 enum MindPalette {
-    static let colors = [0x94BCFF,0xCEACFF,0xF5C788,0x7FE2D9,0xFA9BB2,0xAEDD92,0xFFE6A5,0xFAAA82].map { n in
-        UIColor(red:CGFloat(n >> 16)/255, green:CGFloat((n >> 8) & 255)/255,blue:CGFloat(n & 255)/255,alpha:1)
+    private static let rgb: [Int] = [0x94BCFF,0xCEACFF,0xF5C788,0x7FE2D9,0xFA9BB2,0xAEDD92,0xFFE6A5,0xFAAA82]
+    static let colors: [UIColor] = rgb.map { (n: Int) -> UIColor in
+        let red = CGFloat(n >> 16) / 255.0
+        let green = CGFloat((n >> 8) & 255) / 255.0
+        let blue = CGFloat(n & 255) / 255.0
+        return UIColor(red:red, green:green,blue:blue,alpha:1)
     }
     static func color(_ n: Int) -> UIColor { colors[colors.indices.contains(n) ? n : 0] }
     static func swatch(_ n: Int) -> Color { InkMode.active ? .primary : Color(uiColor:color(n)) }

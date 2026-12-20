@@ -71,7 +71,7 @@ struct Cabinet:View {
         }.printed(on:paper,shade:shade)
         .alert("Новая стена",isPresented:$adding){
             TextField("Название",text:$name)
-            Button("Создать"){store.create(name.isEmpty ? "Кабинет" : name)}
+            Button("Создать"){store.create(name.isEmpty ? "Стена" : name)}
             Button("Отмена",role:.cancel){}
         }
         .confirmationDialog("Удалить эту стену вместе с нитями?",isPresented:$removing,titleVisibility:.visible){
@@ -99,7 +99,7 @@ struct Cabinet:View {
                 photo=nil
             }
         }
-        .alert("Кабинет",isPresented:Binding(get:{issue != nil || store.issue != nil},set:{if !$0 {issue=nil;store.issue=nil}})){
+        .alert("Стена",isPresented:Binding(get:{issue != nil || store.issue != nil},set:{if !$0 {issue=nil;store.issue=nil}})){
             Button("Закрыть"){}
         } message:{Text(issue ?? store.issue ?? "")}
     }

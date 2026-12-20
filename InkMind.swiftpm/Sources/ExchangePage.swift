@@ -129,7 +129,7 @@ struct ExchangePage:View {
         let stage=FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString,isDirectory:true)
         Task {
             let fm=FileManager.default
-            defer {busy=false;try? fm.removeItem(at:stage);PadStore.shared.reload();WallStore.shared.reload();SketchStore.shared.reload();Vocabulary.shared.reload()}
+            defer {busy=false;try? fm.removeItem(at:stage);PadStore.shared.reload();WallStore.shared.reload();SketchStore.shared.reload();Vocabulary.shared.reload();MindStore.shared.reload()}
             do {
                 let incoming=try await Task.detached{
                     try InkBackup.unpack(file,into:stage,code:key)
@@ -154,6 +154,19 @@ struct ExchangePage:View {
                     }
                 }
                 var skipped=[String]()
+                let mind = stage.appendingPathComponent("Mind")
+                if fm.fileExists(atPath:mind.path) {
+                    let local = StudioDisk.folder("Mind")
+                    try fm.createDirectory(at:local,withIntermediateDirectories:true)
+                    for dir in try fm.contentsOfDirectory(at:mind,includingPropertiesForKeys:nil) {
+                        guard let id = UUID(uuidString:dir.lastPathComponent) else { continue }
+                        let dest = local.appendingPathComponent(id.uuidString)
+                        if fm.fileExists(atPath:dest.path) { skipped.append("Разум"); continue }
+                        let info = try StudioDisk.load(MindSpace.self,from:dir.appendingPathComponent("space.json"))
+                        guard info.id == id else { throw CocoaError(.fileReadCorruptFile) }
+                        try fm.moveItem(at:dir,to:dest)
+                    }
+                }
                 for name in ["Cards","walls.json","Sketches","Sudoku","Games","Calendar","words.json","activity.json"]{
                     let src=stage.appendingPathComponent(name),dest=StudioDisk.root.appendingPathComponent(name)
                     guard fm.fileExists(atPath:src.path) else{continue}

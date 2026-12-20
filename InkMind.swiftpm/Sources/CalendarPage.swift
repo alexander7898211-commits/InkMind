@@ -198,6 +198,7 @@ struct CalendarPage: View {
 
     private var agenda: some View {
         VStack(alignment:.leading,spacing:16) {
+            MindCalendarTasks(date:date)
             HStack {
                 Text(date,format:.dateTime.day().month(.wide).weekday(.wide)).font(.system(.title2,design:.serif))
                 Spacer()
