@@ -21,6 +21,7 @@ final class FlibustaDiscovery: ObservableObject {
         var visited = Set<URL>()
     }
 
+    @Published private(set) var showingSnapshot = false
     @Published private(set) var shelves = [PathEntry]()
     @Published private(set) var busy = false
     @Published private(set) var message: String?
@@ -88,6 +89,7 @@ final class FlibustaDiscovery: ObservableObject {
 
     private func cancel() {
         running?.cancel()
+        showingSnapshot = false
         busy = false
         message = nil
     }
@@ -95,6 +97,9 @@ final class FlibustaDiscovery: ObservableObject {
     private func loadGenres(refresh:Bool = false) {
         genreTask?.cancel()
         genreTask = Task { [weak self] in
+            if !refresh, let previous = await FlibustaClient.preview(Flibusta.genres), !Task.isCancelled {
+                self?.previews = previous.sections
+            }
             if let feed = try? await FlibustaClient.page(Flibusta.genres,refresh:refresh), !Task.isCancelled {
                 self?.previews = feed.sections
             }
@@ -113,6 +118,14 @@ final class FlibustaDiscovery: ObservableObject {
         busy = true
         running = Task { [weak self] in
             do {
+                // Keep the live request independent of the snapshot. Replace, don't
+                // append to, the old first page when the new response arrives.
+                if !refresh, entry.visited.isEmpty, let old = await FlibustaClient.preview(url),
+                   !Task.isCancelled, let self, self.current?.root == entry.root {
+                    self.shelves[self.shelves.count-1].page = old
+                    self.showingSnapshot = true
+                }
+                try Task.checkCancellation()
                 let more = try await FlibustaClient.page(url,refresh:refresh)
                 try Task.checkCancellation()
                 guard let self, self.current?.root == entry.root else { return }
@@ -120,6 +133,7 @@ final class FlibustaDiscovery: ObservableObject {
                 entry.page.append(more)
                 if let next = entry.page.next, entry.visited.contains(next) { entry.page.next = nil }
                 self.shelves[self.shelves.count-1] = entry
+                self.showingSnapshot = false
                 if url == Flibusta.newBooks { self.featured = entry.page }
                 if entry.root == Flibusta.genres { self.previews = entry.page.sections }
                 self.busy = false

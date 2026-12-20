@@ -61,14 +61,14 @@ enum OPDSFormat: String, CaseIterable, Codable {
     }
 }
 
-struct OPDSAuthor: Identifiable {
+struct OPDSAuthor: Identifiable, Codable {
     let id: String
     let name: String
     let count: String
     var books: URL { Flibusta.base.appendingPathComponent("a/\(id)").appending(queryItems:[URLQueryItem(name:"order",value:"a")]) }
 }
 
-struct OPDSSection: Identifiable, Hashable {
+struct OPDSSection: Identifiable, Hashable, Codable {
     let title: String
     let count: String
     let url: URL
@@ -207,7 +207,7 @@ struct IllustrationProbe {
     }
 }
 
-struct OPDSPage {
+struct OPDSPage: Codable {
     var authors = [OPDSAuthor]()
     var books = [OPDSBook]()
     var next: URL?

@@ -21,6 +21,7 @@ struct MindTree: View {
     let open: (MindNote) -> Void
     let create: (UUID?) -> Void
     @State private var collapsed = Set<UUID>()
+    @State private var initialized = false
     @State private var location: UUID?
     @State private var pending: MindDirectory?
     @State private var removal: MindDirectory?
@@ -183,6 +184,10 @@ struct MindTree: View {
                 }.padding(.horizontal,6).padding(.vertical,4)
             }
             .onChange(of:selected,initial:true) { _,id in
+                if !initialized {
+                    if space.notes.count > 25 { collapsed = Set(space.directories.map(\.id)) }
+                    initialized = true
+                }
                 guard let id else { return }
                 reveal(current?.folderID)
                 DispatchQueue.main.async { reader.scrollTo(id) }

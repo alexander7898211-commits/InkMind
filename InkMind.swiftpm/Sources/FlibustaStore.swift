@@ -23,7 +23,6 @@ enum OPDSArtwork {
         if let image = cached(url) { return image }
         // Hits on disk never queue behind slow requests to the catalogue.
         if let image = await disk.read(url) { return image }
-        do { try await Task.sleep(nanoseconds:80_000_000) } catch { return nil }
         return await downloads.image(url)
     }
 
@@ -146,7 +145,7 @@ enum OPDSArtwork {
         }
 
         private func pump() {
-            while running < 4, !pending.isEmpty {
+            while running < 2, !pending.isEmpty {
                 let url = pending.removeFirst()
                 guard let job = jobs[url] else { continue }
                 let id = job.id
@@ -157,11 +156,11 @@ enum OPDSArtwork {
                         image = autoreleasepool { OPDSArtwork.decode(data) }
                     }
                     let accepted = await self.publish(url,id,image)
+                    await self.finished()
                     if accepted, let image,
                        let jpeg = autoreleasepool(invoking:{ image.jpegData(compressionQuality:0.86) }) {
                         await OPDSArtwork.disk.write(jpeg,for:url)
                     }
-                    await self.finished()
                 }
             }
         }
@@ -219,6 +218,7 @@ final class FlibustaStore: ObservableObject {
     @Published private(set) var searchTerm = ""
     @Published private(set) var author: OPDSAuthor?
     @Published private(set) var page = OPDSPage()
+    @Published private(set) var provisional = false
     @Published private(set) var busy = false
     @Published private(set) var issue: String?
     @Published private(set) var pageID = UUID()
@@ -275,6 +275,7 @@ final class FlibustaStore: ObservableObject {
 
     private func clearPage() {
         visited.removeAll()
+        provisional = false
         page = OPDSPage()
         pageID = UUID()
     }
@@ -292,7 +293,7 @@ final class FlibustaStore: ObservableObject {
     }
 
     func select(_ choice: OPDSAuthor) {
-        authorResults = page
+        authorResults = provisional ? nil : page
         author = choice
         clearPage()
         load()
@@ -304,6 +305,7 @@ final class FlibustaStore: ObservableObject {
         reset()
         searchTerm = term
         page = previous ?? OPDSPage()
+        if previous == nil { load() }
     }
 
     func load() {
@@ -319,10 +321,16 @@ final class FlibustaStore: ObservableObject {
                 } else if let selected {
                     more = try await FlibustaClient.page(selected.books)
                 } else {
+                    if let matches = await FlibustaClient.suggestions(term,scope:mode) {
+                        try Task.checkCancellation()
+                        page = matches
+                        provisional = true
+                    }
                     more = try await FlibustaClient.search(term,scope:mode)
                 }
                 try Task.checkCancellation()
                 if let next { visited.insert(next) }
+                if provisional { page = OPDSPage(); provisional = false }
                 page.append(more)
                 if let link = page.next, visited.contains(link) { page.next = nil }
             } catch {
@@ -354,7 +362,7 @@ final class FlibustaStore: ObservableObject {
                 try Task.checkCancellation()
                 guard attempt == 1, OPDSResponseError.canRetry(error) else { throw error }
                 phase = "Связь прервалась. Повторяю загрузку"
-                try await Task.sleep(for:.milliseconds(850))
+                try await Task.sleep(for:.milliseconds(300))
             }
         }
         throw OPDSFailure.unavailable

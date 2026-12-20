@@ -38,6 +38,9 @@ struct MindWorkspace: View {
         name = ""
         creating = true
     }
+    private func endWriting() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder),to:nil,from:nil,for:nil)
+    }
     private func closeNote() {
         guard store.flushEditor() else { return }
         opened = nil
@@ -47,7 +50,10 @@ struct MindWorkspace: View {
     private func tab(_ title: String, _ symbol: String, _ target: Pane) -> some View {
         let active = item == nil || pane == target || pane == .both
         return Button {
-            if item != nil { pane = target }
+            if item != nil, store.flushEditor() {
+                if target == .map { endWriting() }
+                pane = target
+            }
         } label: {
             HStack(spacing:6) {
                 Image(systemName:symbol).font(.system(size:14))

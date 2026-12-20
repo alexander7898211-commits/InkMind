@@ -124,8 +124,8 @@ private final class OPDSResponse {
     }
 }
 
-// Keep reusable connections per kind of work. A burst of thumbnails cannot occupy
-// the catalogue's task slots, and small responses do not need a temporary file.
+// One connection pool for direct catalogue links, edition pages, covers and files.
+// Admission is bounded by the artwork and edition queues before reaching URLSession.
 final class OPDSChannel: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let lock = NSLock()
     private var requests = [Int:OPDSResponse]()
@@ -150,11 +150,12 @@ final class OPDSChannel: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     func invalidate() { session.invalidateAndCancel() }
 
     func load(_ request:URLRequest, limit:Int, to file:URL? = nil,
+              priority:Float = URLSessionTask.defaultPriority,
               progress:(@Sendable (OPDSProgress)->Void)? = nil) async throws -> Data {
         guard let url = request.url, Flibusta.trusted(url), limit > 0 else { throw OPDSFailure.unavailable }
         try Task.checkCancellation()
         let task = session.dataTask(with:request)
-        task.priority = file != nil ? URLSessionTask.highPriority : URLSessionTask.defaultPriority
+        task.priority = file != nil ? URLSessionTask.highPriority : priority
         let data:Data = try await withTaskCancellationHandler(operation:{
             try await withCheckedThrowingContinuation { continuation in
                 let response = OPDSResponse(limit:limit,file:file,report:progress,continuation:continuation)
@@ -212,7 +213,76 @@ final class OPDSChannel: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     }
 }
 
-// Parsed results live only in memory. Filter author names on a copy so a cached
+// Only the two public front pages and parsed edition metadata are eligible for
+// disk caching. No search terms, HTML, review bodies or book files are persisted.
+actor FlibustaSnapshots {
+    private let directory: URL?
+    private var written: [URL:Date]?
+    init(directory: URL? = FileManager.default.urls(for:.cachesDirectory,in:.userDomainMask)
+        .first?.appendingPathComponent("InkMind-Catalog-1",isDirectory:true)) {
+        self.directory = directory
+    }
+
+    private func key(_ url: URL) -> String? {
+        if url == Flibusta.newBooks { return "arrivals" }
+        if url == Flibusta.genres { return "genres" }
+        return nil
+    }
+    private func read<T:Decodable>(_ type:T.Type, _ name:String, age:TimeInterval) -> T? {
+        guard let file = directory?.appendingPathComponent(name+".json"),
+              let info = try? file.resourceValues(forKeys:[.contentModificationDateKey,.fileSizeKey,.isRegularFileKey]),
+              info.isRegularFile == true, let size = info.fileSize, size <= 512_000,
+              let date = info.contentModificationDate, (0...age).contains(-date.timeIntervalSinceNow),
+              let data = try? Data(contentsOf:file) else { return nil }
+        return try? JSONDecoder().decode(type,from:data)
+    }
+    private func write<T:Encodable>(_ value:T, _ name:String) {
+        guard let directory, let bytes = try? JSONEncoder().encode(value), bytes.count <= 512_000,
+              !name.hasPrefix("edition-") || bytes.count <= 32_768 else { return }
+        let file = directory.appendingPathComponent(name+".json")
+        let manager = FileManager.default
+        do {
+            try manager.createDirectory(at:directory,withIntermediateDirectories:true)
+            try bytes.write(to:file,options:.atomic)
+            if !name.hasPrefix("edition-") { return }
+            if written == nil {
+                let paths = try manager.contentsOfDirectory(at:directory,includingPropertiesForKeys:[.contentModificationDateKey])
+                written = [:]
+                for url in paths where url.lastPathComponent.hasPrefix("edition-") && url.pathExtension == "json" {
+                    written?[url] = (try? url.resourceValues(forKeys:[.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                }
+            }
+            written?[file] = Date()
+            while let count = written?.count, count > 384, let oldest = written?.min(by:{ $0.value < $1.value })?.key {
+                written?[oldest] = nil
+                try? manager.removeItem(at:oldest)
+            }
+        } catch { /* Missing cache entries always fall back to the catalogue. */ }
+    }
+    func remember(_ page:OPDSPage, for url:URL) {
+        guard let name = key(url), !page.books.isEmpty || !page.sections.isEmpty else { return }
+        write(page,name)
+    }
+    func snapshot(_ url:URL) -> OPDSPage? {
+        guard let name = key(url), let p = read(OPDSPage.self,name,age:86_400),
+              p.next.map(Flibusta.trusted) ?? true,
+              p.sections.allSatisfy({ Flibusta.trusted($0.url) }),
+              p.books.allSatisfy({ Flibusta.validID($0.id) }) else { return nil }
+        var result = p
+        result.books = p.books.map(\.directEdition)
+        return result
+    }
+    func remember(_ item:OPDSBook) {
+        if Flibusta.validID(item.id), !item.needsDetails { write(item,"edition-"+item.id) }
+    }
+    func edition(_ id:String) -> OPDSBook? {
+        guard Flibusta.validID(id), let item = read(OPDSBook.self,"edition-"+id,age:21_600),
+              item.id == id, !item.directEdition.needsDetails else { return nil }
+        return item.directEdition
+    }
+}
+
+// Search results live only in memory. Filter author names on a copy so a cached
 // surname query cannot hide matches for another name.
 actor OPDSPageCache {
     private var entries = [URL:(time:TimeInterval,page:OPDSPage)]()
@@ -225,8 +295,25 @@ actor OPDSPageCache {
         return entry.page
     }
 
+    func suggestions(_ query:String, scope:Flibusta.Scope, now:TimeInterval = ProcessInfo.processInfo.systemUptime) -> OPDSPage {
+        let term = Flibusta.normalized(query)
+        var result = OPDSPage()
+        guard term.count >= 2 else { return result }
+        for entry in entries.values.sorted(by:{ $0.time > $1.time }) where now-entry.time < 240 {
+            var partial = OPDSPage()
+            if scope == .books {
+                partial.books = entry.page.books.filter { Flibusta.normalized($0.title).contains(term) }
+            } else {
+                partial.authors = entry.page.authors.filter { Flibusta.normalized($0.name).contains(term) }
+            }
+            result.append(partial)
+            if result.books.count + result.authors.count >= 40 { break }
+        }
+        return result
+    }
+
     func put(_ page:OPDSPage, for url:URL, now:TimeInterval = ProcessInfo.processInfo.systemUptime) {
-        guard page.books.count <= 80, page.authors.count <= 200, page.sections.count <= 300,
+        guard page.books.count <= 120, page.authors.count <= 200, page.sections.count <= 300,
               !page.books.isEmpty || !page.authors.isEmpty || !page.sections.isEmpty else { return }
         if entries[url] == nil, entries.count >= capacity,
            let oldest = entries.min(by:{ $0.value.time < $1.value.time }) { entries[oldest.key] = nil }
@@ -235,7 +322,7 @@ actor OPDSPageCache {
 }
 
 // Coalesce repeated requests for a visible tile and its detail view. Reserve a
-// third network slot for a book the reader explicitly opens while scrolling.
+// separate network slot for a book the reader explicitly opens while scrolling.
 private actor EditionPages {
     private struct Entry {
         let bytes:Data
@@ -298,13 +385,13 @@ private actor EditionPages {
     }
 
     private func pump() {
-        while let id = queue.first, let job = jobs[id], running < (job.opened ? 3 : 2) {
+        while let id = queue.first, let job = jobs[id], running < (job.opened ? 4 : 3) {
             queue.removeFirst()
             running += 1
-            let key = job.id
+            let key = job.id, requested = job.opened
             job.task = Task { [item = job.item] in
                 do {
-                    let bytes = try await FlibustaClient.readEditionPage(item)
+                    let bytes = try await FlibustaClient.readEditionPage(item,opened:requested)
                     try Task.checkCancellation()
                     finish(id,key,.success(bytes))
                 } catch { finish(id,key,.failure(error)) }
@@ -338,12 +425,9 @@ enum FlibustaClient {
                         completionHandler: @escaping (URLRequest?) -> Void) { completionHandler(nil) }
     }
 
-    private static let catalog = OPDSChannel(connections:3,timeout:32)
-    private static let searchChannel = OPDSChannel(connections:2,timeout:25)
-    private static let covers = OPDSChannel(connections:4,timeout:18)
-    private static let books = OPDSChannel(connections:1,timeout:600)
+    private static let site = OPDSChannel(connections:6,timeout:600)
     private static let pages = OPDSPageCache()
-    private static let cards = OPDSChannel(connections:3,timeout:22)
+    private static let snapshots = FlibustaSnapshots()
     private static let editions = EditionPages()
     private static let previews:URLSession = {
         let config = URLSessionConfiguration.ephemeral
@@ -361,25 +445,24 @@ enum FlibustaClient {
     }
 
     static func artwork(_ url:URL) async throws -> Data {
-        try await covers.load(request(url,timeout:12),limit:4_000_000)
+        try await site.load(request(url,timeout:12),limit:4_000_000,priority:URLSessionTask.lowPriority)
     }
 
     private static func listHTML(_ url:URL, limit:Int = 1_000_000, timeout:Double = 16) async throws -> String {
-        let channel = url.path == "/booksearch" ? searchChannel : catalog
         var page = request(url,timeout:timeout)
         page.setValue("text/html",forHTTPHeaderField:"Accept")
-        let data = try await channel.load(page,limit:limit)
+        let data = try await site.load(page,limit:limit,priority:URLSessionTask.highPriority)
         try Task.checkCancellation()
         guard let html = String(data:data,encoding:.utf8) else { throw OPDSFailure.badFeed }
         return html
     }
 
-    fileprivate static func readEditionPage(_ item:OPDSBook) async throws -> Data {
+    fileprivate static func readEditionPage(_ item:OPDSBook, opened:Bool) async throws -> Data {
         guard Flibusta.validID(item.id) else { throw OPDSFailure.badFeed }
         let url = Flibusta.base.appendingPathComponent("b/\(item.id)")
         var page = request(url,timeout:15)
         page.setValue("text/html",forHTTPHeaderField:"Accept")
-        let data = try await cards.load(page,limit:FlibustaCommunity.maxBytes)
+        let data = try await site.load(page,limit:FlibustaCommunity.maxBytes,priority:opened ? URLSessionTask.highPriority : URLSessionTask.defaultPriority)
         guard let html = String(data:data,encoding:.utf8),
               CatalogDates.editionMarker(html,id:item.id) != nil else { throw OPDSFailure.badFeed }
         return data
@@ -392,10 +475,16 @@ enum FlibustaClient {
 
     private static func loadDetails(_ item:OPDSBook, opened:Bool) async throws -> OPDSBook {
         guard item.needsDetails else { return item }
+        if let hit = await snapshots.edition(item.id), item.formats.allSatisfy({ hit.directFile($0) == item.directFile($0) }) {
+            return hit
+        }
+        try Task.checkCancellation()
         let data = try await editions.data(item,opened:opened)
         try Task.checkCancellation()
         guard let html = String(data:data,encoding:.utf8) else { throw OPDSFailure.badFeed }
-        return try CatalogDates.details(html,for:item)
+        let edition = try CatalogDates.details(html,for:item)
+        await snapshots.remember(edition)
+        return edition
     }
 
     static func details(_ item:OPDSBook) async throws -> OPDSBook {
@@ -453,6 +542,17 @@ enum FlibustaClient {
         throw OPDSFailure.badFeed
     }
 
+    static func preview(_ url:URL) async -> OPDSPage? {
+        if let page = await pages.get(url) { return page }
+        return await snapshots.snapshot(url)
+    }
+
+    static func suggestions(_ query:String, scope:Flibusta.Scope) async -> OPDSPage? {
+        guard let url = Flibusta.search(query,scope:scope), await pages.get(url) == nil else { return nil }
+        let result = await pages.suggestions(query,scope:scope)
+        return result.books.isEmpty && result.authors.isEmpty ? nil : result
+    }
+
     static func page(_ url:URL, refresh:Bool = false) async throws -> OPDSPage {
         guard Flibusta.trusted(url) else { throw OPDSFailure.unavailable }
         try Task.checkCancellation()
@@ -460,6 +560,7 @@ enum FlibustaClient {
         let page = try await readPage(url)
         try Task.checkCancellation()
         await pages.put(page,for:url)
+        await snapshots.remember(page,for:url)
         return page
     }
 
@@ -475,7 +576,7 @@ enum FlibustaClient {
         defer { try? FileManager.default.removeItem(at:partial) }
         var fileRequest = request(url,timeout:40)
         fileRequest.setValue("identity",forHTTPHeaderField:"Accept-Encoding")
-        let data = try await books.load(fileRequest,limit:format.limit,to:partial,progress:progress)
+        let data = try await site.load(fileRequest,limit:format.limit,to:partial,progress:progress)
         try Task.checkCancellation()
         let file = try format.document(data)
         try Task.checkCancellation()

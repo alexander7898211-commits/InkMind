@@ -23,7 +23,7 @@ struct SimulatorMenuCheck:View {
             guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
                   let window = scene.windows.first(where:{ $0.isKeyWindow }) else { return }
             let layouts:[(String,UIInterfaceOrientationMask)] = [
-                ("portrait",.portrait),("landscape",.landscapeRight),("window",.landscapeRight),("map",.landscapeRight),("split",.landscapeRight),("swapped",.landscapeRight),("ink",.portrait)
+                ("portrait",.portrait),("landscape",.landscapeRight),("window",.landscapeRight),("map",.landscapeRight),("split",.landscapeRight),("swapped",.landscapeRight),("sand",.landscapeRight),("ink",.portrait)
             ]
             for (name,mask) in layouts {
                 windowed = name == "window"
@@ -88,7 +88,16 @@ struct SimulatorMenuCheck:View {
                 }
                 if name == "swapped" {
                     precondition(MindStore.shared.editor != nil && MindStore.shared.flushEditor())
+                    let note = MindStore.shared.space.notes[17]
+                    NotificationCenter.default.post(name:Notification.Name("MindTestEdit"),object:note.text+"\n\nСверить маршрут с [[Карта путешествия]].")
                     NotificationCenter.default.post(name:Notification.Name("MindTestSwap"),object:nil)
+                }
+                if name == "sand" {
+                    let store = MindStore.shared
+                    let note = store.space.notes[17]
+                    precondition(note.text.contains("[[Карта путешествия]]"))
+                    precondition(store.index.outgoing[note.id]?.contains { $0.to == store.space.notes[2].id } == true)
+                    precondition(store.change(reindex:false) { $0.layout.backgroundRGB = 0xEDE9DF })
                 }
                 if name == "ink" && !InkMode.active { InkMode.change() }
                 scene.requestGeometryUpdate(.iOS(interfaceOrientations:mask))

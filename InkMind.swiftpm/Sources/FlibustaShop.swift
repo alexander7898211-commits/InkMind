@@ -21,6 +21,13 @@ struct FlibustaShop: View {
                     Hairline()
                     ScrollView {
                         LazyVStack(alignment:.leading,spacing:20) {
+                            if !searching && discovery.showingSnapshot {
+                                HStack {
+                                    if discovery.busy { ProgressView().controlSize(.small) }
+                                    Text(discovery.busy ? "Сохранённая витрина · обновляю" : "Сохранённая витрина · не удалось обновить")
+                                    if !discovery.busy { Button("Повторить") { discovery.load(refresh:true) }.foregroundStyle(accent) }
+                                }.font(.caption).foregroundStyle(.secondary)
+                            }
                             if searching { results } else { catalog }
                         }.frame(maxWidth:1080,alignment:.leading).padding(22).frame(maxWidth:.infinity)
                     }.id(searching ? store.pageID : discovery.screen).scrollDismissesKeyboard(.interactively)
@@ -312,7 +319,7 @@ struct FlibustaShop: View {
 
     private func tile(_ item: OPDSBook) -> some View {
         EditionTile(item:item,paper:paper,accent:accent,library:library,store:store,discovery:discovery,
-                    canLoad:selected == nil && !forum && store.export == nil,
+                    canLoad:(selected == nil || selected?.id == item.id) && !forum && store.export == nil && store.active == nil && !store.provisional,
                     show:{ edition in focused = false; selected = edition },read:read)
     }
 
@@ -324,6 +331,9 @@ struct FlibustaShop: View {
             Text(author.name).font(.system(.title2,design:.serif).bold())
         } else {
             Text("«\(store.searchTerm)»").font(.system(.title2,design:.serif).bold()).lineLimit(2)
+        }
+        if store.provisional {
+            Text("Совпадения из уже открытых страниц").font(.footnote).foregroundStyle(.secondary)
         }
         if !store.page.authors.isEmpty {
             LazyVStack(spacing:0) {

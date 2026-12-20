@@ -170,7 +170,6 @@ struct EditionTile: View {
         // Only fetch details for tiles that stay onscreen after a scroll.
         .task(id:canLoad && item.needsDetails ? item.id : nil,priority:.utility) {
             guard canLoad, edition.needsDetails else { return }
-            try? await Task.sleep(for:.milliseconds(140))
             guard !Task.isCancelled,
                   let result = try? await FlibustaClient.tileDetails(item),
                   !Task.isCancelled, result.id == item.id else { return }
@@ -228,8 +227,8 @@ struct FlibustaEdition: View {
                 }.frame(maxWidth:860,alignment:.leading).padding(24).frame(maxWidth:.infinity)
             }
         }
-        .task(id:attempt) {
-            guard item.needsDetails else { return }
+        .task(id:store.active == nil ? attempt : nil) {
+            guard store.active == nil, book.needsDetails else { return }
             failure = nil
             do {
                 let more = try await FlibustaClient.details(item)
@@ -238,9 +237,9 @@ struct FlibustaEdition: View {
                 if !Task.isCancelled { failure = FlibustaStore.message(error) }
             }
         }
-        .task(id:PictureRequest(needsDetails:book.needsDetails, retry:previewAttempt)) {
+        .task(id:PictureRequest(needsDetails:book.needsDetails, retry:previewAttempt, paused:store.active != nil)) {
             let edition = book
-            guard !edition.needsDetails else { return }
+            guard !edition.needsDetails, store.active == nil else { checking = false; return }
             previewFailed = false
             checking = store.pictureStatus(edition) == .unknown &&
                 (edition.links[.fb2] != nil || edition.links[.epub] != nil)
@@ -253,6 +252,7 @@ struct FlibustaEdition: View {
     private struct PictureRequest: Equatable {
         let needsDetails: Bool
         let retry: Int
+        let paused: Bool
     }
 
     private var illustrationInfo: some View {
@@ -278,7 +278,7 @@ struct FlibustaEdition: View {
         }.font(.subheadline)
     }
 
-    private var cover: some View { EditionCover(item:book,paper:paper,accent:accent) }
+    private var cover: some View { EditionCover(item:book,paper:paper,accent:accent,canLoad:store.active == nil) }
 
     private var information: some View {
         VStack(alignment:.leading,spacing:14) {

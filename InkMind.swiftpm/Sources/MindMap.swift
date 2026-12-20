@@ -173,6 +173,22 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
             v.x = v.x*factor + center.x; v.y = v.y*factor + center.y
             locations[i] = v
         }
+        // Keep the selected disc clear of unrelated points in a narrow split.
+        if selected >= 0, selected < n, moving == nil {
+            let root = cloud.points[selected].root
+            let center = locations[root]
+            let radius = (cloud.points[root].children > 0 ? Float(55) : Float(30)) * Float(scene.options.size)
+            for i in 0..<n where i != root && cloud.points[i].host == nil && !cloud.points[i].fixed {
+                let x = locations[i].x - center.x, y = locations[i].y - center.y
+                let d = hypot(x,y)
+                if d < radius {
+                    let delta = (radius-d) * (1 - 0.3*d/radius)
+                    let angle = atan2(y,x)
+                    locations[i].x += delta*cos(angle)
+                    locations[i].y += delta*sin(angle)
+                }
+            }
+        }
         // Screen-space minimum spacing keeps short branches tappable at any
         // camera angle. Children follow the root through rotation and pinning.
         for i in cloud.branches where i < n {
@@ -275,17 +291,32 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
         for (i,r) in priority {
             if used.count >= (compact ? 14 : 42) && i != selected { continue }
             let p = point(i)
-            let title = cloud.points[i].name as NSString
+            var title = cloud.points[i].name as NSString
             let attrs: [NSAttributedString.Key:Any] = [.font:UIFont.systemFont(ofSize:i == selected ? 15 : 13,weight:i == selected ? .semibold : .regular),
                 .foregroundColor:base.withAlphaComponent(i == selected || useInk ? 1 : 0.87)]
+            if i == selected, title.size(withAttributes:attrs).width > safe.width-16 {
+                var prefix = cloud.points[i].name
+                repeat {
+                    prefix.removeLast()
+                    title = (prefix+"…") as NSString
+                } while !prefix.isEmpty && title.size(withAttributes:attrs).width > safe.width-16
+            }
             let sz = title.size(withAttributes:attrs)
             let dy = r + 8, dx = r + 11
-            let origins = [
+            var origins = [
                 CGPoint(x:p.x-sz.width/2,y:p.y+dy),
                 CGPoint(x:p.x-sz.width/2,y:p.y-dy-sz.height),
                 CGPoint(x:p.x+dx,y:p.y-sz.height/2),
                 CGPoint(x:p.x-dx-sz.width,y:p.y-sz.height/2)
             ]
+            if i == selected {
+                let x = max(safe.minX+7,min(safe.maxX-sz.width-7,p.x-sz.width/2))
+                for step in [0,14,30,46,62,78] {
+                    let offset = dy+CGFloat(step)
+                    origins.append(CGPoint(x:x,y:p.y+offset))
+                    origins.append(CGPoint(x:x,y:p.y-offset-sz.height))
+                }
+            }
             var chosen: CGRect?
             for origin in origins {
                 let box = CGRect(origin:origin,size:sz)
@@ -294,6 +325,10 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
                     chosen = box
                     break
                 }
+            }
+            if i == selected, chosen == nil, safe.width > sz.width+15, safe.height > sz.height*3 {
+                let y = p.y < safe.midY ? safe.maxY-sz.height-6 : safe.minY+6
+                chosen = CGRect(x:safe.midX-sz.width/2,y:y,width:sz.width,height:sz.height)
             }
             guard let box = chosen else { continue }
             let pill = box.insetBy(dx:-5,dy:-2)

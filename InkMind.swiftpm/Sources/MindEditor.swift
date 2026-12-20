@@ -176,8 +176,8 @@ struct MindEditor: View {
                 Menu("Вставка",systemImage:"textformat") {
                     ForEach(MindMarkup.commands,id:\.name) { command in Button(command.name) { insert(command.mark) } }
                 }
-                Button("![[ ]]") { chooser = "Вставка" }
-            }.font(.subheadline.weight(.medium)).frame(height:40).buttonStyle(.plain)
+                Button("Вложить заметку",systemImage:"text.insert") { chooser = "Вставка" }
+            }.font(inline ? .system(size:16) : .subheadline.weight(.medium)).frame(height:40).buttonStyle(.plain)
         }
     }
     @ViewBuilder private var attachments: some View {
@@ -199,7 +199,7 @@ struct MindEditor: View {
     }
     private var editor: some View {
         VStack(spacing:5) {
-            toolStrip
+            if inline { toolStrip.labelStyle(.iconOnly).font(.body) } else { toolStrip }
             if n.text.hasSuffix("/") {
                 ScrollView(.horizontal,showsIndicators:false) {
                     HStack { ForEach(MindMarkup.commands,id:\.name) { c in Button(c.name) { n.text.removeLast(); insert(c.mark) } } }.buttonStyle(.bordered)
@@ -384,6 +384,11 @@ struct MindEditor: View {
             .frame(maxWidth:.infinity).foregroundStyle(foreground)
             .background(store.space.layout.surface).tint(store.space.layout.accent)
             .onAppear { store.editor = (session,flush) }
+            #if INK_CHECK
+            .onReceive(NotificationCenter.default.publisher(for:Notification.Name("MindTestEdit"))) { message in
+                if let text = message.object as? String { n.text = text }
+            }
+            #endif
             .onDisappear { if store.editor?.token == session { store.editor = nil } }
             .onChange(of:store.generation) { _,_ in
                 guard store.space.id == origin, let latest = store.index.nodes[n.id] else { return }
