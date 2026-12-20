@@ -21,6 +21,7 @@ struct MindBoard: View {
     @State private var showLinks = true
     @State private var showInk = true
     @State private var share: ExportSheet?
+    @Environment(\.scenePhase) private var phase
     @State private var viewport = CGSize.zero
     @State private var underlay: UIImage?
     @State private var search = ""
@@ -259,7 +260,7 @@ struct MindBoard: View {
                             zoom = min(4,max(0.08,zoom*value)); refreshDrawing()
                         })
                     if sketching {
-                        DrawingCanvas(document:doc,brush:brush,color:InkMode.active ? .black : MindPalette.color(tint),width:3)
+                        DrawingCanvas(document:doc,brush:brush,color:InkMode.active ? .black : MindPalette.color(tint),width:3,fitContent:false)
                     } else {
                         if surface.order.isEmpty && surface.ink == nil { Text("Добавь запись на холст или начни рисовать").allowsHitTesting(false) }
                         VStack {
@@ -277,6 +278,7 @@ struct MindBoard: View {
         }
         .onAppear { if let first = store.space.surfaces.first { load(first) } }
         .onDisappear { finishInk() }
+        .onChange(of:phase) { _,state in if state == .inactive { finishInk() } }
         .sheet(isPresented:$adding) { chooser }
         .sheet(item:$share) { SystemShare(item:$0.item) }
         .alert("Новый холст",isPresented:$creating) {

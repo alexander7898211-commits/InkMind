@@ -6,6 +6,7 @@ import CryptoKit
 // book server as a default destination for personal notes.
 enum MindFolder {
     static func run(_ parent: URL, space: MindSpace, assets: URL) throws -> (MindSpace,String,MindFolderReceipt) {
+        guard !space.locked else { throw CocoaError(.fileReadNoPermission) }
         let access = parent.startAccessingSecurityScopedResource()
         defer { if access { parent.stopAccessingSecurityScopedResource() } }
         let fm = FileManager.default
@@ -30,11 +31,18 @@ enum MindFolder {
                 guard try files.resourceValues(forKeys:[.isSymbolicLinkKey]).isSymbolicLink != true else { throw BookError.invalid }
                 let existing = try fm.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil,options:.skipsHiddenFiles)
                 var known = Set<String>()
+                var byUUID = [String:URL]()
+                for url in existing where url.pathExtension == "md" {
+                    let stem = url.deletingPathExtension().lastPathComponent
+                    if stem.count >= 40, let id = UUID(uuidString:String(stem.suffix(36))),stem.hasSuffix(" -- "+id.uuidString) {
+                        byUUID[id.uuidString] = url
+                    }
+                }
                 for i in space.notes.indices {
                     let n = space.notes[i]
                     let id = n.id.uuidString
                     let suffix = " -- "+id+".md"
-                    let url = existing.first(where:{$0.lastPathComponent.hasSuffix(suffix)}) ?? folder.appendingPathComponent(MindMarkup.filename(n)+suffix)
+                    let url = byUUID[id] ?? folder.appendingPathComponent(MindMarkup.filename(n)+suffix)
                     known.insert(url.lastPathComponent)
                     guard n.live else { continue }
                     let markdown = MindMarkup.markdown(n,notes:index.nodes)
@@ -44,23 +52,23 @@ enum MindFolder {
                         let dest = files.appendingPathComponent(f.key)
                         if !fm.fileExists(atPath:dest.path) { try fm.copyItem(at:assets.appendingPathComponent(f.key),to:dest) }
                     }
-                    switch PadSync.choose(local,remote,prior[id]) {
-                    case .conflict,.download:
-                        if let text {
-                            var copy = MindNote(title:n.display+" · правка с ПК",text:text,kind:"Заметка")
-                            copy.links = [.init(target:n.id,label:"Версия")]
-                            copy.files = n.files
-                            result.notes.append(copy)
-                            if prior[id] != local { conflicts += 1 }
-                            imported += 1
-                            prior[id] = remote
-                        }
-                    case .upload:
-                        try Data(markdown.utf8).write(to:url,options:.atomic)
-                        prior[id] = local
-                        exported += 1
-                    case .same: prior[id] = local
+                    let receivedKey = "received."+id
+                    if let text, remote != local, remote != prior[receivedKey] {
+                        var copy = MindNote(title:n.display+" · правка с ПК",text:text,kind:"Заметка")
+                        copy.links = [.init(target:n.id,label:"Версия")]
+                        copy.files = n.files
+                        result.notes.append(copy)
+                        if prior[id] != local { conflicts += 1 }
+                        imported += 1
                     }
+                    // Store the two baselines independently. Reading an edit from
+                    // the PC must never immediately overwrite it on the next sync.
+                    if text == nil || (local != prior[id] && remote == prior[receivedKey] && remote != local) {
+                        try Data(markdown.utf8).write(to:url,options:.atomic)
+                        prior[receivedKey] = local
+                        exported += 1
+                    } else { prior[receivedKey] = remote }
+                    prior[id] = local
                 }
                 for url in existing where url.pathExtension.lowercased() == "md" && !known.contains(url.lastPathComponent) {
                     let text = try raw(url)
@@ -97,7 +105,6 @@ struct MindSettings: View {
     @State private var name = ""
     @State private var template = ""
     @State private var bodyText = ""
-    @State private var share: ExportSheet?
     @State private var confirm = false
     private let symbols = ["sparkles","doc","person","house","calendar","heart","leaf","gift","briefcase","flag","building.columns","bolt","graduationcap","photo","film","music.note","book","mappin","moon","globe","camera","lightbulb","cup.and.saucer","puzzlepiece"]
     private func pick(_ action: String) { operation = action; picker = true }
@@ -144,6 +151,35 @@ struct MindSettings: View {
             Button("Сохранить тип") { saveKind() }
         }
     }
+    private func exportVault(_ url: URL) async {
+        let local = store.space, dir = store.assets
+        guard !local.locked else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let count = try await Task.detached {
+                let access = url.startAccessingSecurityScopedResource()
+                defer { if access { url.stopAccessingSecurityScopedResource() } }
+                let fm = FileManager.default
+                let folder = url.appendingPathComponent("InkMind-"+String(UUID().uuidString.prefix(8)),isDirectory:true)
+                let files = folder.appendingPathComponent("Files",isDirectory:true)
+                try fm.createDirectory(at:files,withIntermediateDirectories:true)
+                let index = MindIndex(local.notes)
+                for n in local.notes where n.live {
+                    var path = folder.appendingPathComponent(MindMarkup.filename(n)+".md")
+                    if fm.fileExists(atPath:path.path) { path = folder.appendingPathComponent(MindMarkup.filename(n)+"-"+n.id.uuidString+".md") }
+                    let data = Data(MindMarkup.markdown(n,notes:index.nodes).utf8)
+                    try data.write(to:path,options:.withoutOverwriting)
+                    for item in n.files {
+                        let dest = files.appendingPathComponent(item.key)
+                        if !fm.fileExists(atPath:dest.path) { try fm.copyItem(at:dir.appendingPathComponent(item.key),to:dest) }
+                    }
+                }
+                return index.nodes.count
+            }.value
+            status = "В новой папке сохранено записей — "+String(count)
+        } catch { status = error.localizedDescription }
+    }
     private func exchange(_ url: URL) async {
         let space = store.space, dir = store.assets
         busy = true
@@ -168,6 +204,7 @@ struct MindSettings: View {
                 }
                 Section("Файлы и обмен") {
                     Button("Импорт Markdown и TXT",systemImage:"doc.badge.plus") { pick("import") }
+                    Button("Экспорт для Obsidian с вложениями",systemImage:"folder.badge.plus") { pick("export") }.disabled(store.space.locked)
                     Button("Обмен с папкой на ПК по Wi-Fi",systemImage:"folder") { confirm = true }.disabled(store.space.locked)
                     Text("Выбери личную папку сетевого диска через «Файлы». Внутри появится InkMind-Mind с текстами и вложениями. Изменённые на ПК тексты вернутся отдельными версиями во «Входящие». Удаление не синхронизируется. Для разных пространств используй разные папки.").font(.footnote)
                     Text("Полная защищённая копия всех пространств доступна в «Параметры → Обмен».").font(.footnote)
@@ -190,12 +227,13 @@ struct MindSettings: View {
                 .confirmationDialog("Экспортировать активные записи и вложения без шифрования в выбранную папку? Используй только личную папку.",isPresented:$confirm,titleVisibility:.visible) {
                     Button("Выбрать личную папку") { pick("folder") }
                 }
-                .fileImporter(isPresented:$picker,allowedContentTypes:operation == "folder" ? [.folder] : [.plainText,UTType(filenameExtension:"md") ?? .text],allowsMultipleSelection:operation != "folder") { result in
+                .fileImporter(isPresented:$picker,allowedContentTypes:operation != "import" ? [.folder] : [.plainText,UTType(filenameExtension:"md") ?? .text],allowsMultipleSelection:operation == "import") { result in
                     do {
                         let urls = try result.get()
                         guard let first = urls.first else { return }
                         Task {
                             if operation == "folder" { await exchange(first) }
+                            else if operation == "export" { await exportVault(first) }
                             else { await store.importDocuments(urls); status = "Импорт завершён. Открой «База → Входящие»." }
                         }
                     } catch { status = error.localizedDescription }

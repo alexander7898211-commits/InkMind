@@ -154,10 +154,10 @@ struct MindHome: View {
             content
         }.frame(maxWidth:.infinity,maxHeight:.infinity,alignment:.top)
             .foregroundStyle(fg).background(bg).tint(night ? Color(red:0.65,green:0.79,blue:1) : paper.print)
-            .environment(\.colorScheme,night || paper == .night ? .dark : .light)
+            .environment(\.colorScheme,night ? .dark : paper.scheme)
             .overlay { if privacy { bg.ignoresSafeArea() } }
             .sheet(item:$note) { item in
-                MindEditor(store:store,library:library,item:item,locate:show)
+                MindEditor(store:store,library:library,item:item,locate:show).environment(\.colorScheme,paper.scheme)
             }
             .sheet(isPresented:$source) { MindSources(library:library,store:store) }
             .sheet(isPresented:$settings) { MindSettings(store:store) }
@@ -211,7 +211,6 @@ private struct MindUniverse: View {
     @State private var guide = false
     @State private var quick = ""
     @State private var path: UUID?
-    @State private var linking = false
     @State private var linkType = "Связано"
     @State private var autoscale = false
     private var ink: Bool { InkMode.active }
@@ -238,7 +237,9 @@ private struct MindUniverse: View {
         }
         let cloud = await withTaskCancellationHandler(operation:{await job.value},onCancel:{job.cancel()})
         guard !Task.isCancelled else { return }
+        let first = geometry.points.isEmpty
         geometry = cloud; revision = UUID()
+        if first && selection != nil { reset += 1 }
         if let id = selection, !cloud.points.contains(where:{ $0.id == id }) { selection = nil; depth = 0 }
         if autoscale || local != nil { reset += 1; autoscale = false }
     }

@@ -77,6 +77,7 @@ struct MindNote: Codable, Identifiable, Equatable {
     var deleted = false
     var template = false
     var history = [MindRevision]()
+    var aliases: [String]?
     var pin: SIMD3<Float>?
     var book: UUID?
     var section: Int?
@@ -111,7 +112,7 @@ struct MindNote: Codable, Identifiable, Equatable {
     func duplicate() -> MindNote {
         var copy = self
         copy.id = UUID(); copy.title = ""; copy.template = false; copy.history = []; copy.inbox = true
-        copy.source = nil; copy.pin = nil; copy.created = Date(); copy.modified = copy.created
+        copy.source = nil; copy.pin = nil; copy.aliases = nil; copy.created = Date(); copy.modified = copy.created
         copy.text = text.replacingOccurrences(of:"{{date}}",with:Date().formatted(date:.numeric,time:.omitted))
         return copy
     }
@@ -149,6 +150,10 @@ struct MindSpace: Codable, Identifiable {
         if let i = notes.firstIndex(where:{ $0.id == note.id }) {
             let old = notes[i]
             note.history = old.history
+            note.aliases = old.aliases
+            if snapshot, !old.title.isEmpty, Self.canonical(old.title) != Self.canonical(note.title) {
+                note.aliases = Array(Set((old.aliases ?? []) + [old.title])).sorted()
+            }
             if snapshot && (old.title != note.title || old.text != note.text || old.links != note.links || old.files != note.files) {
                 note.history.insert(old.revision,at:0)
                 note.history = Array(note.history.prefix(20))
@@ -186,6 +191,15 @@ struct MindIndex {
             let key = MindSpace.canonical(note.display)
             if let other = names[key], other != note.id { ambiguous.insert(key) }
             names[key] = note.id
+        }
+        let titles = Set(names.keys)
+        for note in notes where note.live {
+            for alias in note.aliases ?? [] {
+                let key = MindSpace.canonical(alias)
+                if titles.contains(key) { continue }
+                if let other = names[key], other != note.id { ambiguous.insert(key) }
+                names[key] = note.id
+            }
         }
         for key in ambiguous { names[key] = nil }
         var unique = Set<Path>()

@@ -22,6 +22,12 @@ import Foundation
         let json = try JSONEncoder().encode(s)
         let round = try JSONDecoder().decode(MindSpace.self,from:json)
         verify(round.notes[1].history.first?.text == "Берег")
+        var renamed = s
+        var next = b; next.title = "Огонь на скале"
+        renamed.upsert(next)
+        verify(MindIndex(renamed.notes).degree(b.id) == 2)
+        renamed.upsert(MindNote(title:"Маяк"))
+        verify(MindIndex(renamed.notes).degree(b.id) == 1)
         var task = MindNote(title:"Пишу",due:Date().addingTimeInterval(-172800),recurrence:1)
         task.complete()
         verify(task.due! > Date() && task.status == 0)

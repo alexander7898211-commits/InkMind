@@ -10,6 +10,7 @@ import UniformTypeIdentifiers
     private var recorder: AVAudioRecorder?
     private var file: MindFile?
     func start(folder: URL) async throws {
+        guard Bundle.main.object(forInfoDictionaryKey:"NSMicrophoneUsageDescription") != nil else { throw CocoaError(.featureUnsupported) }
         guard await AVAudioApplication.requestRecordPermission() else { throw CocoaError(.fileWriteNoPermission) }
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord,mode:.default,options:[.defaultToSpeaker])
@@ -325,7 +326,7 @@ struct MindEditor: View {
                         HStack {
                             Menu {
                                 ShareLink(item:MindMarkup.markdown(n,notes:index.nodes)) { Label("Поделиться текстом",systemImage:"square.and.arrow.up") }
-                                if let out = MindMarkup.export(n,notes:index.nodes) {
+                                if !store.space.locked, let out = MindMarkup.export(n,notes:index.nodes) {
                                     ShareLink(item:out) { Label("Файл Markdown",systemImage:"doc") }
                                 }
                                 Button("В корзину",systemImage:"trash",role:.destructive) { remove = true }

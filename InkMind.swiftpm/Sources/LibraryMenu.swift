@@ -11,6 +11,10 @@ struct LibraryMenu: View {
     @State private var started = Date()
     @State private var switching=false
     @State private var selected = 0
+    init(library: Library, initialTab: Int = 0) {
+        self.library = library
+        _selected = State(initialValue:initialTab)
+    }
     @State private var records = [UUID: ReadingRecord]()
     @AppStorage("shade") private var shade = 0.0
     private let tabs = [("Библиотека","books.vertical"), ("Календарь","calendar"),

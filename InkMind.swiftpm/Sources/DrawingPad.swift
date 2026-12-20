@@ -156,10 +156,11 @@ struct DrawingCanvas: View {
     let brush: Brush
     let color: UIColor
     let width: CGFloat
+    var fitContent = true
     var body: some View {
         GeometryReader { geo in
             PencilSurface(document:document,brush:brush,color:color,width:width,erase:erase)
-                .onChange(of:geo.size, initial:true) { _, size in document.fit(size) }
+                .onChange(of:geo.size, initial:true) { _, size in if fitContent { document.fit(size) } }
         }.id(ObjectIdentifier(document.canvas))
     }
 }

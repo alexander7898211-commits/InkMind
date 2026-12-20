@@ -10,10 +10,7 @@ struct SimulatorMenuCheck:View {
     @State private var mind = false
 
     var body:some View {
-        ZStack {
-            LibraryMenu(library:library)
-            if mind { MindHome(library:library).padding(.leading,88) }
-        }
+        Group { LibraryMenu(library:library,initialTab:mind ? 5 : 0).id(mind) }
             .environment(\.locale,Locale(identifier:"ru_RU"))
             .padding(.top,windowed ? 36:0)
             .background(PaperStock(paper:.paper).ignoresSafeArea())
@@ -32,6 +29,12 @@ struct SimulatorMenuCheck:View {
                 windowed = name == "window"
                 if name == "map" {
                     let store = MindStore.shared
+                    let wall = WallObject(caption:"Бумажный корабль")
+                    precondition(WallStore.shared.put(wall))
+                    store.addWalls()
+                    store.addWalls()
+                    precondition(store.space.notes.filter { $0.id == wall.id }.count == 1)
+                    precondition(WallStore.shared.current.items.contains { $0.id == wall.id })
                     var sample = MindSpace()
                     let titles = ["Северный свет","Фотография","Карта путешествия","Архитектура","Звёздный атлас","Дом у моря","Школа дизайна","Атлас облаков","Физика света","Библиотека","Открытия","Книжный клуб","Космос","Дневник","Астрономия","Эскиз маяка","Океан","Съёмка на рассвете","Весна","Экспедиция","Наблюдения","Спектр","Телескоп","План на лето","Волны","Горизонт","Старинный порт","Поездка","Побережье","Путеводитель","Созвездия","Мастерская","Туман"]
                     for (i,title) in titles.enumerated() {
@@ -45,6 +48,24 @@ struct SimulatorMenuCheck:View {
                     store.reload()
                     precondition(store.index.nodes.count == titles.count)
                     precondition(store.index.links.count == titles.count-1+7)
+                    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mind-test")
+                    let assets = store.assets
+                    func sync(_ space: MindSpace) async throws -> MindSpace {
+                        let result = try await Task.detached { try MindFolder.run(dir,space:space,assets:assets) }.value
+                        UserDefaults.standard.set(result.2.prior,forKey:result.2.key)
+                        return result.0
+                    }
+                    var round = try await sync(sample)
+                    let folder = dir.appendingPathComponent("InkMind-Mind")
+                    let doc = try FileManager.default.contentsOfDirectory(at:folder,includingPropertiesForKeys:nil).first { $0.pathExtension == "md" }!
+                    let pc = "Новая версия с ПК"
+                    try pc.write(to:doc,atomically:true,encoding:.utf8)
+                    round = try await sync(round)
+                    precondition(round.notes.count == titles.count+1)
+                    round = try await sync(round)
+                    let check = try String(contentsOf:doc,encoding:.utf8)
+                    precondition(check == pc && round.notes.count == titles.count+1)
+                    print("Mind: legacy migration, space restore and PC edit round trip passed")
                     mind = true
                 }
                 if name == "ink" && !InkMode.active { InkMode.change() }

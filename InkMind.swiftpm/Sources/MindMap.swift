@@ -37,6 +37,7 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
     private var cloud = MindCloud()
     private var camera = MindCamera()
     private var locations = [SIMD3<Float>]()
+    private var drawn = [Int]()
     private var selected = -1
     private var moving: Int?
     private var last = CGPoint.zero
@@ -70,6 +71,7 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
         if changed {
             cloud = state.cloud
             locations = Array(repeating:.zero,count:cloud.points.count)
+            drawn.removeAll(keepingCapacity:true)
         }
         if changed || state.selected != scene?.selected {
             selected = cloud.points.firstIndex { $0.id == state.selected } ?? -1
@@ -92,7 +94,7 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
     }
     private func hit(_ p: CGPoint) -> Int? {
         var best: Int?, threshold: CGFloat = 24
-        for i in 0..<activeCount {
+        for i in drawn where i < activeCount {
             let r = distance(p,i)
             if r < threshold { best = i; threshold = r }
         }
@@ -174,11 +176,26 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
         else {
             if sky == nil || skySize != bounds.size { sky = makeSky(); skySize = bounds.size }
             sky?.draw(in:bounds)
+            if scene.options.stars {
+                let w = bounds.width, h = bounds.height
+                let dust = CGMutablePath()
+                for i in 1...96 {
+                    let speed = CGFloat(i%4+1)*0.014
+                    let x = w * (CGFloat(i)*0.618034 + speed*CGFloat(camera.yaw)).truncatingRemainder(dividingBy:1)
+                    let y = h * (CGFloat(i)*0.414214 + speed*CGFloat(camera.pitch)).truncatingRemainder(dividingBy:1)
+                    let r = CGFloat(i%3)*0.36+0.9
+                    dust.addEllipse(in:CGRect(x:x,y:y,width:r,height:r))
+                }
+                ctx.setFillColor(UIColor.white.withAlphaComponent(0.39).cgColor)
+                ctx.addPath(dust); ctx.fillPath()
+            }
         }
         let n = activeCount
+        drawn.removeAll(keepingCapacity:true)
         guard n > 0 else { return }
-        let compact = n > (lowPower ? 320 : 750) || simplified
-        let stride = compact ? max(1,n/(lowPower ? 750 : 1500)) : 1
+        let compact = n > (lowPower ? 320 : 750) || (simplified && n > 100)
+        let density = max(1,Int(min(12,camera.zoom * camera.zoom)))
+        let stride = compact ? max(1,n/((lowPower ? 750 : 1500)*density)) : 1
         let center = SIMD2<Float>(Float(bounds.midX),Float(bounds.midY))
         let factor = unit
         for i in 0..<n {
@@ -223,6 +240,7 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
             if !highlight && !near && i%stride != 0 { continue }
             let p = point(i)
             if !visible.contains(p) { continue }
+            drawn.append(i)
             let v = cloud.points[i]
             let size = CGFloat(scene.options.size)*min(1.7,max(0.52,CGFloat(locations[i].z).squareRoot()))
             let r = (highlight ? 8.5 : (compact && n > 350 ? 2 : 4.1) + min(6,sqrt(CGFloat(v.degree))))*size
