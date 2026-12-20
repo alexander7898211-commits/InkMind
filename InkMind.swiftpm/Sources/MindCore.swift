@@ -84,6 +84,7 @@ struct MindNote: Codable, Identifiable, Equatable {
     var offset = 0
     var source: String?
     var parent: UUID?
+    var branchOf: UUID?
     var display: String {
         let t = title.trimmingCharacters(in:.whitespacesAndNewlines)
         if !t.isEmpty { return t }
@@ -112,7 +113,7 @@ struct MindNote: Codable, Identifiable, Equatable {
     func duplicate() -> MindNote {
         var copy = self
         copy.id = UUID(); copy.title = ""; copy.template = false; copy.history = []; copy.inbox = true
-        copy.source = nil; copy.pin = nil; copy.aliases = nil; copy.created = Date(); copy.modified = copy.created
+        copy.source = nil; copy.pin = nil; copy.aliases = nil; copy.branchOf = nil; copy.created = Date(); copy.modified = copy.created
         copy.text = text.replacingOccurrences(of:"{{date}}",with:Date().formatted(date:.numeric,time:.omitted))
         return copy
     }
@@ -213,6 +214,10 @@ struct MindIndex {
             for arc in note.links where nodes[arc.target] != nil {
                 if let path = connect(arc.target,arc.label) { paths.append(path) }
             }
+            if let host = note.branchOf, host != note.id, nodes[host] != nil {
+                let edge = Path(from:host,to:note.id,label:"Ветка")
+                if unique.insert(edge).inserted { links.append(edge); outgoing[host,default:[]].append(edge); incoming[note.id,default:[]].append(edge) }
+            }
             if let parent = note.parent, nodes[parent] != nil, let path = connect(parent,"Часть") { paths.append(path) }
             var labels = note.tags.split { $0 == "," || $0.isWhitespace }.map { $0.hasPrefix("#") ? String($0) : "#" + $0 }
             let s = note.text as NSString
@@ -249,6 +254,16 @@ struct MindIndex {
         }
         return seen
     }
+    func canBranch(_ child: UUID, under host: UUID) -> Bool {
+        guard nodes[host] != nil else { return false }
+        var seen = Set([child])
+        var next: UUID? = host
+        while let key = next {
+            guard seen.insert(key).inserted else { return false }
+            next = nodes[key]?.branchOf
+        }
+        return true
+    }
     func degree(_ id: UUID) -> Int { (incoming[id]?.count ?? 0) + (outgoing[id]?.count ?? 0) }
 }
 
@@ -257,7 +272,13 @@ struct MindCloud {
     struct Point {
         let id: UUID, name: String, tint: Int, degree: Int, fixed: Bool
         var p: SIMD3<Float>
+        var host: Int?
+        var root = 0
+        var angle: Float = 0
+        var reach: Float = 0
+        var children = 0
     }
+    var branches = [Int]()
     var points = [Point]()
     var lines = [SIMD2<Int>]()
     init() {}
@@ -281,24 +302,69 @@ struct MindCloud {
         for edge in index.links {
             if let i = byID[edge.from], let j = byID[edge.to] { lines.append(.init(i,j)) }
         }
-        guard space.layout.forces, points.count > 1 else { return }
+        // Only explicit user-made branches become satellites. Project them in
+        // parent-first order, independent of creation order or filtered parents.
+        var groups = [Int:[Int]]()
+        var roots = [Int]()
+        for (i,note) in notes.enumerated() {
+            points[i].root = i
+            if let id = note.branchOf, let j = byID[id], j != i {
+                groups[j,default:[]].append(i)
+            } else { roots.append(i) }
+        }
+        var queue = roots, cursor = 0
+        while cursor < queue.count {
+            let parent = queue[cursor]; cursor += 1
+            guard let kids = groups[parent] else { continue }
+            let host = points[parent]
+            points[parent].children = kids.count
+            for (slot,i) in kids.enumerated() {
+                let nested = host.host != nil
+                let width = nested ? 5 : 10
+                let layer = slot/width
+                let count = min(width,kids.count-layer*width)
+                let fraction = (Float(slot%width)+0.5)/Float(count)
+                let angle = nested ? host.angle+(fraction-0.5)*2.34 : fraction*2*Float.pi + Float(layer)*0.45 - 3.95
+                points[i].host = parent; points[i].root = host.root
+                points[i].angle = angle
+                points[i].reach = (nested ? 17 : 22) + Float(layer)*15
+                branches.append(i)
+                queue.append(i)
+            }
+        }
+        if queue.count != points.count {
+            // A malformed imported cycle is displayed as ordinary stand-alone notes.
+            let visited = Set(queue)
+            roots.append(contentsOf:points.indices.filter { !visited.contains($0) })
+        }
+        defer {
+            for i in branches {
+                let root = points[i].root
+                let anchor = points[root].p
+                points[i].p = anchor
+            }
+        }
+        if roots.count == 1, let root = roots.first, !points[root].fixed { points[root].p = .zero }
+        guard space.layout.forces, roots.count > 1 else { return }
         let weight = Float(space.layout.attraction)
-        let n = points.count
+        let n = roots.count
         let samples = min(24,n-1)
         // Bounded repulsion samples avoid an all-pairs pass. Never run this in the draw loop.
         for round in 0..<(n < 500 ? 18 : 7) {
             if Task.isCancelled { return }
-            var delta = [SIMD3<Float>](repeating:.zero,count:n)
+            var delta = [SIMD3<Float>](repeating:.zero,count:points.count)
             for pair in lines {
-                let d = points[pair.y].p - points[pair.x].p
+                let from = points[pair.x].root, to = points[pair.y].root
+                if from == to { continue }
+                let d = points[to].p - points[from].p
                 let r = max(0.01,sqrt((d*d).sum()))
                 let force = d * ((r-0.42)/r * weight * 0.13)
-                delta[pair.x] += force; delta[pair.y] -= force
+                delta[from] += force; delta[to] -= force
             }
-            for i in points.indices where !points[i].fixed {
+            for (idx,i) in roots.enumerated() where !points[i].fixed {
                 let p = points[i].p
                 for k in 1...samples {
-                    let j = (i+k+round*samples)%n
+                    let j = roots[(idx+k+round*samples)%n]
                     let d = p - points[j].p
                     let q = (d*d).sum() + 0.006
                     delta[i] += d * (0.00052/(q*sqrt(q)))

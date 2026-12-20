@@ -110,7 +110,7 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
     @objc private func hold(_ g: UILongPressGestureRecognizer) {
         let p = g.location(in:self)
         if g.state == .began {
-            moving = hit(p); last = p
+            moving = hit(p).map { cloud.points[$0].root }; last = p
             if moving != nil { UISelectionFeedbackGenerator().selectionChanged() }
         }
         guard let i = moving, i < activeCount else { moving = nil; return }
@@ -203,9 +203,22 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
             v.x = v.x*factor + center.x; v.y = v.y*factor + center.y
             locations[i] = v
         }
+        // Screen-space minimum spacing keeps short branches tappable at any
+        // camera angle. Children follow the root through rotation and pinning.
+        for i in cloud.branches where i < n {
+            let item = cloud.points[i]
+            guard let parent = item.host, parent < n else { continue }
+            let anchor = locations[parent]
+            let angle = item.angle + 0.24*sin(camera.yaw) + 0.11*sin(camera.pitch)
+            let focused = selected >= 0 && item.root == cloud.points[selected].root
+            let sizeFactor = max(0.9,min(2.4,sqrt(anchor.z)*Float(scene.options.size)))
+            let span = item.reach*sizeFactor + (focused ? 15 : 0)
+            locations[i] = SIMD3<Float>(anchor.x + span*cos(angle),anchor.y + span*sin(angle),anchor.z)
+        }
         func point(_ i: Int) -> CGPoint { .init(x:CGFloat(locations[i].x),y:CGFloat(locations[i].y)) }
         let regular = CGMutablePath(), active = CGMutablePath()
         var neighbors = Set<Int>()
+        let stems = CGMutablePath()
         var budget = compact ? (lowPower ? 1450 : 3100) : 4800
         for pair in cloud.lines where pair.x < n && pair.y < n {
             let near = pair.x == selected || pair.y == selected
@@ -214,9 +227,10 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
             let a = point(pair.x), b = point(pair.y)
             if !bounds.intersects(CGRect(x:min(a.x,b.x),y:min(a.y,b.y),width:abs(b.x-a.x)+1,height:abs(b.y-a.y)+1)) { continue }
             budget -= 1
-            let path = near ? active : regular
+            let branch = cloud.points[pair.y].host == pair.x
+            let path = branch ? stems : (near ? active : regular)
             path.move(to:a); path.addLine(to:b)
-            if scene.options.arrows && (near || !compact) {
+            if scene.options.arrows && !branch && (near || !compact) {
                 let angle = atan2(b.y-a.y,b.x-a.x)
                 let end = CGPoint(x:b.x-cos(angle)*12,y:b.y-sin(angle)*12)
                 for t in [angle-0.48,angle+0.48] {
@@ -231,6 +245,9 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
         ctx.setStrokeColor(base.withAlphaComponent(0.93).cgColor)
         ctx.setLineWidth(CGFloat(scene.options.width)*1.5)
         ctx.addPath(active); ctx.strokePath()
+        ctx.setLineWidth(CGFloat(scene.options.width)*1.75)
+        ctx.setStrokeColor(base.withAlphaComponent(0.8).cgColor)
+        ctx.addPath(stems); ctx.strokePath()
 
         var labels = [(Int,CGFloat)]()
         // Reserve the projected star centres before placing any labels. Keep queries
@@ -251,14 +268,18 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
         let visible = bounds.insetBy(dx:-10,dy:-10)
         for i in 0..<n {
             let highlight = i == selected || moving == i
-            let near = neighbors.contains(i)
+            let v = cloud.points[i]
+            let sameTree = selected >= 0 && v.root == cloud.points[selected].root
+            let near = neighbors.contains(i) || sameTree
             if !highlight && !near && i%stride != 0 { continue }
             let p = point(i)
             if !visible.contains(p) { continue }
             drawn.append(i)
-            let v = cloud.points[i]
             let size = CGFloat(scene.options.size)*min(1.7,max(0.52,CGFloat(locations[i].z).squareRoot()))
-            let r = (highlight ? 8.5 : (compact && n > 350 ? 2 : 4.1) + min(6,sqrt(CGFloat(v.degree))))*size
+            let satellite = v.host.map { $0 < n } ?? false
+            let baseRadius: CGFloat = (compact && n > 350 ? 2 : 4.1) + min(6,sqrt(CGFloat(v.degree)))
+            let mainRadius: CGFloat = v.children > 0 ? (highlight ? 12 : 9.5) : (highlight ? 8.5 : baseRadius)
+            let r = (satellite ? (highlight ? 5.7 : 3.8) : mainRadius)*size
             let color: UIColor = useInk ? .black : MindPalette.color(v.tint)
             let area = CGRect(x:p.x-r,y:p.y-r,width:2*r,height:2*r)
             if scene.options.labels || selected >= 0 { stars[bucket(p),default:[]].append(area.insetBy(dx:-2,dy:-2)) }
@@ -272,10 +293,11 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
                 ctx.setFillColor(UIColor.white.withAlphaComponent(0.87).cgColor)
                 ctx.fillEllipse(in:area.insetBy(dx:r*0.55,dy:r*0.55))
             }
-            if highlight || v.fixed {
+            if highlight || (v.fixed && !satellite) {
                 ctx.setStrokeColor(color.cgColor); ctx.setLineWidth(highlight ? 1.5 : 0.7)
                 ctx.strokeEllipse(in:area.insetBy(dx:-4,dy:-4))
             }
+            if satellite && !sameTree && camera.zoom < 1.65 { continue }
             if highlight || (scene.options.labels && !faded && labels.count < 150) { labels.append((i,r)) }
         }
         var used = [CGRect]()

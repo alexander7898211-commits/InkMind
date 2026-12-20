@@ -16,6 +16,7 @@ enum MindMarkup {
             if let other = notes[link.target] { lines.append("- \(link.label) → [[\(other.display)]]") }
         }
         if let id = n.parent, let parent = notes[id] { lines.append("- Часть → [[\(parent.display)]]") }
+        if let id = n.branchOf, let parent = notes[id] { lines.append("- Ветка → [[\(parent.display)]]") }
         for item in n.files { lines.append("![\(item.name)](Files/\(item.key))") }
         return lines.joined(separator:"\n")
     }

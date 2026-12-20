@@ -109,6 +109,15 @@ struct MindHeader: Codable, Identifiable {
         schedule(note)
         return true
     }
+    @discardableResult func branch(_ note: MindNote, under host: UUID?) -> Bool {
+        if let host, !index.canBranch(note.id,under:host) {
+            issue = "Нельзя прикрепить мысль к её собственной ветке."
+            return false
+        }
+        var child = note
+        child.branchOf = host
+        return put(child)
+    }
     func setStatus(_ item: MindNote, to value: Int) {
         var note = item
         if value == 2 { note.complete() } else { note.status = value }
@@ -177,6 +186,7 @@ struct MindHeader: Codable, Identifiable {
             for i in s.notes.indices {
                 s.notes[i].links.removeAll { $0.target == note.id }
                 if s.notes[i].parent == note.id { s.notes[i].parent = nil }
+                if s.notes[i].branchOf == note.id { s.notes[i].branchOf = nil }
             }
             for i in s.surfaces.indices {
                 s.surfaces[i].positions[note.id] = nil

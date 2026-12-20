@@ -212,6 +212,7 @@ private struct MindUniverse: View {
     @State private var guide = false
     @State private var quick = ""
     @State private var path: UUID?
+    @State private var branches: MindNote?
     @State private var linkType = "Связано"
     @State private var autoscale = false
     private var ink: Bool { InkMode.active }
@@ -268,7 +269,7 @@ private struct MindUniverse: View {
                         Text("Навигация").font(.headline)
                         Text("Один палец вращает карту. Два перемещают её и меняют масштаб.")
                         Text("Коснись звезды, чтобы увидеть связи. Двойное касание открывает запись. Зажми звезду и перетащи, чтобы закрепить её в пространстве.")
-                        Text("Двойное касание фона возвращает общий вид. Для связи выбери запись, нажми цепочку, затем вторую звезду.")
+                        Text("Двойное касание фона возвращает общий вид. Для связи выбери запись, нажми цепочку, затем вторую звезду. Для маленьких шариков нажми «Добавить ветку».")
                     }.padding(24).frame(width:330)
                 }
             Button { timeline.toggle(); playing = false; progress = 1 } label: { Image(systemName:"clock.arrow.circlepath") }.accessibilityLabel("Рост карты")
@@ -328,9 +329,25 @@ private struct MindUniverse: View {
                         Button(label) { linkType = label; path = n.id; depth = 0 }
                     }
                 } label: { Image(systemName:"link.badge.plus").frame(width:34,height:34) }
-                Button { pin(n.id,n.pin == nil ? geometry.points.first(where:{$0.id == n.id})?.p : nil) } label: {
+                if n.branchOf == nil { Button { pin(n.id,n.pin == nil ? geometry.points.first(where:{$0.id == n.id})?.p : nil) } label: {
                     Image(systemName:n.pin == nil ? "pin" : "pin.slash").frame(width:34,height:34)
-                }
+                } }
+            }
+            Button {
+                branches = n
+            } label: {
+                Label("Добавить ветку",systemImage:"point.3.connected.trianglepath.dotted")
+                    .font(.subheadline.weight(.semibold)).frame(maxWidth:.infinity).padding(.vertical,10)
+                    .background(fg.opacity(0.10),in:RoundedRectangle(cornerRadius:10))
+            }.buttonStyle(.plain)
+            if let parent = n.branchOf {
+                HStack {
+                    if store.index.nodes[parent] != nil {
+                        Button("К основе") { selection = parent; reset += 1 }
+                    }
+                    Spacer()
+                    Button("Отсоединить") { if store.branch(n,under:nil) { autoscale = true } }
+                }.font(.caption)
             }
             Picker("Глубина",selection:$depth) {
                 Text("Все").tag(0)
@@ -401,6 +418,12 @@ private struct MindUniverse: View {
                 composer
             }.padding(16)
         }.clipped().foregroundStyle(fg)
+            .sheet(item:$branches) { n in
+                MindBranches(store:store,host:n) { id in
+                    resetFilters(); selection = id; depth = 0; progress = 1; reset += 1
+                }
+            }
+            .onChange(of:store.closed) { _,closed in if closed { branches = nil } }
             .task(id:key) { await arrange() }
             .onChange(of:ink) { _,_ in playing = false }
     }

@@ -44,10 +44,15 @@ struct SimulatorMenuCheck:View {
                         if i > 6 && i%4 == 0 { note.links.append(MindArc(target:sample.notes[i-2].id,label:"Источник")) }
                         sample.notes.append(note)
                     }
+                    for (i,title) in ["Палитра","Время","Объектив","Компас","Погода","Фонарь","Свет","Тень"].enumerated() {
+                        let head = i < 3 ? 17 : i < 6 ? 26 : 15
+                        let child = MindNote(title:title,kind:sample.kinds[i].name,branchOf:sample.notes[head].id)
+                        sample.notes.append(child)
+                    }
                     precondition(store.change { space in space.notes = sample.notes })
                     store.reload()
-                    precondition(store.index.nodes.count == titles.count)
-                    precondition(store.index.links.count == titles.count-1+7)
+                    precondition(store.index.nodes.count == sample.notes.count)
+                    precondition(store.index.links.count == sample.notes.count-1+7)
                     let dir = FileManager.default.temporaryDirectory.appendingPathComponent("mind-test")
                     let assets = store.assets
                     func sync(_ space: MindSpace) async throws -> MindSpace {
@@ -61,10 +66,10 @@ struct SimulatorMenuCheck:View {
                     let pc = "Новая версия с ПК"
                     try pc.write(to:doc,atomically:true,encoding:.utf8)
                     round = try await sync(round)
-                    precondition(round.notes.count == titles.count+1)
+                    precondition(round.notes.count == sample.notes.count+1)
                     round = try await sync(round)
                     let check = try String(contentsOf:doc,encoding:.utf8)
-                    precondition(check == pc && round.notes.count == titles.count+1)
+                    precondition(check == pc && round.notes.count == sample.notes.count+1)
                     print("Mind: legacy migration, space restore and PC edit round trip passed")
                     mind = true
                 }
