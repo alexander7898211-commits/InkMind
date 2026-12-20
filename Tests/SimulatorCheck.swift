@@ -23,8 +23,15 @@ struct SimulatorMenuCheck:View {
             guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
                   let window = scene.windows.first(where:{ $0.isKeyWindow }) else { return }
             let layouts:[(String,UIInterfaceOrientationMask)] = [
-                ("portrait",.portrait),("landscape",.landscapeRight),("window",.landscapeRight),("map",.landscapeRight),("split",.landscapeRight),("swapped",.landscapeRight),("sand",.landscapeRight),("ink",.portrait)
+                ("portrait",.portrait),("landscape",.landscapeRight),("window",.landscapeRight),("map",.landscapeRight),("drag",.landscapeRight),("split",.landscapeRight),("swapped",.landscapeRight),("sand",.landscapeRight),("ink",.portrait)
             ]
+            func findMap(_ view: UIView) -> OrbitView? {
+                if let map = view as? OrbitView { return map }
+                for child in view.subviews {
+                    if let map = findMap(child) { return map }
+                }
+                return nil
+            }
             for (name,mask) in layouts {
                 windowed = name == "window"
                 if name == "map" {
@@ -81,7 +88,18 @@ struct SimulatorMenuCheck:View {
                     print("Mind: legacy migration, space restore and PC edit round trip passed")
                     mind = true
                 }
+                if name == "drag" {
+                    guard let map = findMap(window) else { preconditionFailure("Missing map") }
+                    try await map.checkDrag(MindStore.shared.space.notes[17].id)
+                }
                 if name == "split" {
+                    guard let map = findMap(window) else { preconditionFailure("Missing map after drag") }
+                    map.checkRelease()
+                    for _ in 0..<60 {
+                        if MindStore.shared.space.graphPositions != nil { break }
+                        try await Task.sleep(for:.milliseconds(100))
+                    }
+                    precondition(MindStore.shared.space.graphPositions?.count == 41)
                     let note = MindStore.shared.space.notes[17]
                     precondition(MindStore.shared.space.path(to:note.folderID).count == 2)
                     NotificationCenter.default.post(name:Notification.Name("MindTestOpen"),object:note.id)

@@ -198,7 +198,7 @@ struct MindHome: View {
 
 
 private struct MindSceneKey: Equatable {
-    var generation: UUID, ids: [UUID], local: UUID?, depth: Int, forces: Bool, attraction: Double, isolated: Bool
+    var generation: UUID, ids: [UUID], local: UUID?, depth: Int, isolated: Bool
 }
 
 struct MindUniverse: View {
@@ -209,6 +209,7 @@ struct MindUniverse: View {
     let importing: () -> Void
     let resetFilters: () -> Void
     @State private var geometry = MindCloud()
+    @State private var motion = MindDynamics()
     @State private var revision = UUID()
     @State private var depth = 0
     @State private var reset = 0
@@ -228,7 +229,7 @@ struct MindUniverse: View {
     private var current: MindNote? { selection.flatMap { store.index.nodes[$0] } }
     private var config: MindLayout { store.space.layout }
     private var key: MindSceneKey { MindSceneKey(generation:store.generation,ids:items.map(\.id),local:depth > 0 ? selection : nil,depth:depth,
-                                                    forces:config.forces,attraction:config.attraction,isolated:config.isolated) }
+                                                    isolated:config.isolated) }
     private var count: Int { min(geometry.points.count,Int(ceil(Double(geometry.points.count)*progress))) }
 
     private func setting<T>(_ key: WritableKeyPath<MindLayout,T>) -> Binding<T> {
@@ -254,7 +255,22 @@ struct MindUniverse: View {
     }
     private func pin(_ id: UUID, _ point: SIMD3<Float>?) {
         guard var n = store.index.nodes[id] else { return }
-        n.pin = point; store.put(n)
+        n.pin = point
+        store.change { space in
+            space.upsert(n,snapshot:false)
+            if let p = point ?? motion.position(id) {
+                if space.graphPositions == nil { space.graphPositions = [:] }
+                space.graphPositions?[id] = p
+            }
+        }
+    }
+    private func savePositions(_ id: UUID, _ points: [UUID:SIMD3<Float>]) {
+        guard store.space.id == id, !store.closed, !points.isEmpty else { return }
+        store.change(reindex:false) { space in
+            var saved = space.graphPositions ?? [:]
+            for (key,p) in points where store.index.nodes[key] != nil { saved[key] = p }
+            space.graphPositions = saved.filter { store.index.nodes[$0.key] != nil }
+        }
     }
     private func pick(_ id: UUID?) {
         guard store.flushEditor() else { return }
@@ -276,8 +292,8 @@ struct MindUniverse: View {
                 .popover(isPresented:$guide) {
                     VStack(alignment:.leading,spacing:14) {
                         Text("Навигация").font(.headline)
-                        Text("Один палец вращает карту. Два перемещают её и меняют масштаб.")
-                        Text("Коснись планеты, чтобы открыть запись. Удерживай и перетаскивай планету, чтобы закрепить её. Меняй ширину вкладок, двигая разделитель.")
+                        Text("Потяни точку или маленькую ветку, и связанные с ней точки последуют за ней. Потяни пустой фон, чтобы вращать карту. Два пальца перемещают её и меняют масштаб.")
+                        Text("Касание открывает запись. В «Связях» можно закрепить планету. Она останется на месте, пока ты сам её не передвинешь.")
                         Text("Двойное касание фона возвращает общий вид. Для связи выбери запись, нажми цепочку, затем вторую планету. Кнопка ветки добавит маленькие планеты.")
                     }.padding(24).frame(width:330)
                 }
@@ -292,7 +308,24 @@ struct MindUniverse: View {
                         Toggle("Без связей",isOn:setting(\.isolated))
                         if !ink { MindBackground(value:setting(\.backgroundRGB)) }
                         Toggle("Притяжение и отталкивание",isOn:setting(\.forces))
-                        if config.forces { Text("Сила притяжения").font(.caption); Slider(value:setting(\.attraction),in:0.1...1,step:0.1) }
+                        if config.forces {
+                            Text("Притяжение к центру").font(.caption)
+                            Slider(value:setting(\.gravity),in:0...1,step:0.05).accessibilityLabel("Притяжение к центру")
+                            Text("Отталкивание точек").font(.caption)
+                            Slider(value:setting(\.spread),in:0...1,step:0.05).accessibilityLabel("Отталкивание точек")
+                            Text("Сила связей").font(.caption)
+                            Slider(value:setting(\.attraction),in:0.1...1,step:0.1).accessibilityLabel("Сила связей")
+                            Text("Длина связей").font(.caption)
+                            Slider(value:setting(\.spacing),in:0.18...0.9,step:0.02).accessibilityLabel("Длина связей")
+                            Button("Вернуть обычную физику") {
+                                store.change(reindex:false) {
+                                    $0.layout.centering = nil
+                                    $0.layout.repulsion = nil
+                                    $0.layout.linkLength = nil
+                                    $0.layout.attraction = MindLayout().attraction
+                                }
+                            }.font(.subheadline)
+                        }
                         Text("Размер точек").font(.caption); Slider(value:setting(\.size),in:0.6...2,step:0.1)
                         Text("Толщина связей").font(.caption); Slider(value:setting(\.width),in:0.5...3,step:0.25)
                     }.padding(22) }.frame(width:326,height:530)
@@ -339,7 +372,7 @@ struct MindUniverse: View {
                     Button("К основе") { pick(parent); reset += 1 }
                     Button("Отсоединить") { if store.branch(n,under:nil) { autoscale = true } }
                 } else {
-                    Button(n.pin == nil ? "Закрепить" : "Открепить") { pin(n.id,n.pin == nil ? geometry.points.first(where:{$0.id == n.id})?.p : nil) }
+                    Button(n.pin == nil ? "Закрепить" : "Открепить") { pin(n.id,n.pin == nil ? motion.position(n.id) : nil) }
                 }
                 Section("Связи") {
                     ForEach((store.index.incoming[n.id] ?? []) + (store.index.outgoing[n.id] ?? [])) { edge in
@@ -385,7 +418,9 @@ struct MindUniverse: View {
             if timeline { timebar }
             if path != nil { Button("\(linkType) · выбери вторую планету   ×") { path = nil }.padding(9) }
             ZStack {
-                MindMap(cloud:geometry,revision:revision,options:config,selected:selection,count:count,reset:reset,ink:ink,choose:pick,edit:{ pick($0) },pin:{ pin($0,$1) })
+                MindMap(cloud:geometry,motion:motion,revision:revision,options:config,selected:selection,count:count,reset:reset,ink:ink,choose:pick,edit:{ pick($0) },pin:{ [spaceID = geometry.spaceID] id,p in
+                    if spaceID == store.space.id { pin(id,p) }
+                },save:savePositions)
                 if geometry.points.isEmpty {
                     if items.isEmpty || !config.isolated { empty } else { ProgressView() }
                 }

@@ -28,6 +28,7 @@ extension MindLayout {
 
 struct MindMap: UIViewRepresentable {
     let cloud: MindCloud
+    let motion: MindDynamics
     let revision: UUID
     let options: MindLayout
     let selected: UUID?
@@ -37,10 +38,21 @@ struct MindMap: UIViewRepresentable {
     var choose: (UUID?) -> Void
     var edit: (UUID) -> Void
     var pin: (UUID,SIMD3<Float>) -> Void
+    var save: (UUID,[UUID:SIMD3<Float>]) -> Void
+
+    static func dismantleUIView(_ ui: OrbitView, coordinator: ()) { ui.suspend() }
 
     func makeUIView(context: Context) -> OrbitView { OrbitView() }
     func updateUIView(_ ui: OrbitView, context: Context) {
         ui.receive(self)
+    }
+}
+
+@MainActor private final class OrbitClock: NSObject {
+    weak var owner: OrbitView?
+    @objc func advance(_ link: CADisplayLink) {
+        guard let owner else { link.invalidate(); return }
+        owner.advance(link)
     }
 }
 
@@ -51,8 +63,14 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
     private var locations = [SIMD3<Float>]()
     private var drawn = [Int]()
     private var selected = -1
-    private var moving: Int?
-    private var last = CGPoint.zero
+    private var moving: Int? { scene?.motion.held }
+    private var startTarget: UUID?
+    private var tapTarget: UUID?
+    private var multiTouch = false
+    private var displayLink: CADisplayLink?
+    private var timeCredit: Double = 0
+    private var dirty = false
+    private var pinMoved = false
     private var unit: Float { max(1,Float(min(bounds.width,bounds.height))*0.405) }
     private var activeCount: Int { min(cloud.points.count,scene?.count ?? 0) }
     private var simplified = false
@@ -66,20 +84,30 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
         let double = UITapGestureRecognizer(target:self,action:#selector(tap(_:)))
         double.numberOfTapsRequired = 2
         single.require(toFail:double)
-        let press = UILongPressGestureRecognizer(target:self,action:#selector(hold(_:)))
-        press.minimumPressDuration = 0.32
         let drag = UIPanGestureRecognizer(target:self,action:#selector(pan(_:)))
         let pinch = UIPinchGestureRecognizer(target:self,action:#selector(scale(_:)))
+        single.delegate = self
+        double.delegate = self
+        drag.delegate = self
+        single.require(toFail:drag)
+        double.require(toFail:drag)
         pinch.delegate = self
-        for g in [single,double,press,drag,pinch] as [UIGestureRecognizer] { addGestureRecognizer(g) }
+        for g in [single,double,drag,pinch] as [UIGestureRecognizer] { addGestureRecognizer(g) }
         accessibilityLabel = "Объёмная карта. Список записей доступен в разделе «База»."
     }
     required init?(coder: NSCoder) { fatalError() }
 
     func receive(_ state: MindMap) {
         let changed = state.revision != scene?.revision
+        let physics = scene.map {
+            $0.options.forces != state.options.forces || $0.options.attraction != state.options.attraction ||
+            $0.options.gravity != state.options.gravity || $0.options.spread != state.options.spread ||
+            $0.options.spacing != state.options.spacing
+        } ?? false
         if changed {
+            if cloud.spaceID != state.cloud.spaceID { suspend() }
             cloud = state.cloud
+            state.motion.install(cloud)
             locations = Array(repeating:.zero,count:cloud.points.count)
             drawn.removeAll(keepingCapacity:true)
         }
@@ -88,16 +116,81 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
         }
         if state.reset != scene?.reset {
             camera = MindCamera()
-            if selected >= 0 { camera.focus = cloud.points[selected].p }
+            if selected >= 0 { camera.focus = state.motion.positions[selected] }
         }
         let redraw = changed || scene?.selected != state.selected || scene?.options != state.options ||
             scene?.count != state.count || scene?.reset != state.reset || scene?.ink != state.ink
+        let countChanged = state.count != scene?.count
         scene = state
+        if let i = moving, i >= activeCount { endDrag() }
+        if physics || countChanged {
+            if physics && state.options.forces && activeCount > 0 {
+                state.motion.wake()
+                dirty = true
+                animate()
+            } else if !state.options.forces || countChanged {
+                state.motion.stop()
+                stopClock()
+                persist()
+            }
+        }
         if redraw { setNeedsDisplay() }
     }
 
+    private func persist() {
+        guard dirty, moving == nil, let scene, let id = cloud.spaceID else { return }
+        dirty = false
+        let snapshot = scene.motion.snapshot(), save = scene.save
+        DispatchQueue.main.async { save(id,snapshot) }
+    }
+    private func stopClock() {
+        displayLink?.invalidate()
+        displayLink = nil
+        timeCredit = 0
+    }
+    fileprivate func suspend() {
+        stopClock()
+        endDrag()
+        scene?.motion.stop()
+        persist()
+    }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { suspend() }
+    }
+    private func animate() {
+        guard displayLink == nil, window != nil, let scene, scene.motion.remaining > 0 else { return }
+        let target = OrbitClock()
+        target.owner = self
+        let link = CADisplayLink(target:target,selector:#selector(OrbitClock.advance(_:)))
+        link.preferredFramesPerSecond = useInk || activeCount > 1000 ? 30 : 60
+        link.add(to:.main,forMode:.common)
+        displayLink = link
+    }
+    fileprivate func advance(_ link: CADisplayLink) {
+        guard let scene else { stopClock(); return }
+        // Fixed steps keep the same damping on 60 Hz and ProMotion displays.
+        timeCredit += min(3,max(0,(link.targetTimestamp - link.timestamp)*60))
+        while timeCredit >= 0.999 && scene.motion.remaining > 0 {
+            timeCredit -= 1
+            scene.motion.tick(scene.options,camera:camera,count:activeCount)
+        }
+        if scene.motion.remaining == 0 { stopClock(); persist() }
+        setNeedsDisplay()
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if let pan = gestureRecognizer as? UIPanGestureRecognizer, pan.numberOfTouches == 0 {
+            // Hit-test before UIKit's pan threshold is crossed, even during settling.
+            startTarget = target(at:touch.location(in:self))
+        } else if gestureRecognizer is UITapGestureRecognizer {
+            tapTarget = target(at:touch.location(in:self))
+        }
+        return true
+    }
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        other is UIPanGestureRecognizer && gestureRecognizer is UIPinchGestureRecognizer
+        (other is UIPanGestureRecognizer && gestureRecognizer is UIPinchGestureRecognizer) ||
+        (gestureRecognizer is UIPanGestureRecognizer && other is UIPinchGestureRecognizer)
     }
     private func distance(_ point: CGPoint, _ i: Int) -> CGFloat {
         let v = locations[i]
@@ -111,42 +204,79 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
         }
         return best
     }
+    private func target(at point: CGPoint) -> UUID? {
+        hit(point).map { cloud.points[$0].id }
+    }
     @objc private func tap(_ g: UITapGestureRecognizer) {
-        if let i = hit(g.location(in:self)) {
-            let id = cloud.points[i].id
+        if let id = tapTarget, cloud.points.prefix(activeCount).contains(where:{ $0.id == id }) {
             if g.numberOfTapsRequired == 2 { scene?.edit(id) } else { scene?.choose(id) }
         } else if g.numberOfTapsRequired == 2 { camera = MindCamera(); setNeedsDisplay() }
         else { scene?.choose(nil) }
     }
-    @objc private func hold(_ g: UILongPressGestureRecognizer) {
-        let p = g.location(in:self)
-        if g.state == .began {
-            moving = hit(p).map { cloud.points[$0].root }; last = p
-            if moving != nil { UISelectionFeedbackGenerator().selectionChanged() }
+    private func beginDrag(_ id: UUID?) {
+        guard let id, let i = cloud.points.firstIndex(where:{ $0.id == id }), i < activeCount else { return }
+        scene?.motion.grab(i)
+        pinMoved = false
+    }
+    private func drag(by d: CGPoint) {
+        guard let scene, let i = moving, i < activeCount, d != .zero else { return }
+        let offset = SIMD2<Float>(Float(d.x),Float(d.y)) / unit
+        let target = camera.move(scene.motion.positions[i],by:offset)
+        scene.motion.drag(to:target,forces:scene.options.forces,count:activeCount)
+        pinMoved = cloud.points[i].fixed
+        dirty = true
+        animate()
+    }
+    private func endDrag() {
+        guard let scene, let i = moving else { return }
+        let id = cloud.points[i].id, point = scene.motion.positions[i]
+        scene.motion.release()
+        if pinMoved {
+            pinMoved = false
+            let savePin = scene.pin
+            DispatchQueue.main.async { savePin(id,point) }
         }
-        guard let i = moving, i < activeCount else { moving = nil; return }
-        if g.state == .changed {
-            let xy = SIMD2<Float>(Float(p.x-last.x),Float(p.y-last.y)) / unit
-            cloud.points[i].p = camera.move(cloud.points[i].p,by:xy); last = p
-        } else if g.state == .ended {
-            scene?.pin(cloud.points[i].id,cloud.points[i].p); moving = nil
-        } else if g.state == .cancelled || g.state == .failed {
-            if let state = scene { cloud = state.cloud }; moving = nil
+        if displayLink == nil { persist() }
+        setNeedsDisplay()
+    }
+    private func panStep(_ state: UIGestureRecognizer.State, touches: Int, by d: CGPoint) {
+        if state == .began {
+            multiTouch = touches > 1
+            if !multiTouch { beginDrag(startTarget) }
+        }
+        if touches > 1 {
+            multiTouch = true
+            endDrag()
+        }
+        simplified = state == .began || state == .changed
+        if simplified || state == .ended {
+            if multiTouch {
+                if touches >= 2 { camera.shift += SIMD2<Float>(Float(d.x),Float(d.y)) / unit }
+            } else if moving != nil {
+                drag(by:d)
+            } else {
+                camera.yaw += Float(d.x)*0.007
+                camera.pitch = max(-1.54,min(1.54,camera.pitch - Float(d.y)*0.007))
+            }
+        }
+        if !simplified {
+            endDrag()
+            startTarget = nil
+            multiTouch = false
         }
         setNeedsDisplay()
     }
     @objc private func pan(_ g: UIPanGestureRecognizer) {
-        guard moving == nil else { return }
-        let d = g.translation(in:self); g.setTranslation(.zero,in:self)
-        simplified = g.state == .changed
-        if g.numberOfTouches >= 2 { camera.shift += SIMD2<Float>(Float(d.x),Float(d.y)) / unit }
-        else if g.state == .changed {
-            camera.yaw += Float(d.x)*0.007
-            camera.pitch = max(-1.54,min(1.54,camera.pitch - Float(d.y)*0.007))
+        let d = g.translation(in:self)
+        if g.state == .began && startTarget == nil && g.numberOfTouches == 1 {
+            let p = g.location(in:self)
+            startTarget = target(at:CGPoint(x:p.x-d.x,y:p.y-d.y))
         }
-        setNeedsDisplay()
+        g.setTranslation(.zero,in:self)
+        panStep(g.state,touches:g.numberOfTouches,by:d)
     }
     @objc private func scale(_ g: UIPinchGestureRecognizer) {
+        if g.state == .began { multiTouch = true; endDrag() }
         let p = g.location(in:self)
         let anchor = SIMD2<Float>(Float(p.x-bounds.midX),Float(p.y-bounds.midY)) / unit
         let zoom = max(0.13,min(28,camera.zoom * Float(g.scale)))
@@ -161,45 +291,18 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
         canvas.setFill()
         ctx.fill(bounds)
         let n = activeCount
+        let selected = moving ?? self.selected
         drawn.removeAll(keepingCapacity:true)
         guard n > 0 else { return }
-        let compact = n > (lowPower ? 320 : 750) || (simplified && n > 100)
+        let compact = n > (lowPower ? 320 : 750) || ((simplified || displayLink != nil) && n > 100)
         let density = max(1,Int(min(12,camera.zoom * camera.zoom)))
         let stride = compact ? max(1,n/((lowPower ? 750 : 1500)*density)) : 1
         let center = SIMD2<Float>(Float(bounds.midX),Float(bounds.midY))
         let factor = unit
         for i in 0..<n {
-            var v = camera.project(cloud.points[i].p)
+            var v = camera.project(scene.motion.positions[i])
             v.x = v.x*factor + center.x; v.y = v.y*factor + center.y
             locations[i] = v
-        }
-        // Keep the selected disc clear of unrelated points in a narrow split.
-        if selected >= 0, selected < n, moving == nil {
-            let root = cloud.points[selected].root
-            let center = locations[root]
-            let radius = (cloud.points[root].children > 0 ? Float(55) : Float(30)) * Float(scene.options.size)
-            for i in 0..<n where i != root && cloud.points[i].host == nil && !cloud.points[i].fixed {
-                let x = locations[i].x - center.x, y = locations[i].y - center.y
-                let d = hypot(x,y)
-                if d < radius {
-                    let delta = (radius-d) * (1 - 0.3*d/radius)
-                    let angle = atan2(y,x)
-                    locations[i].x += delta*cos(angle)
-                    locations[i].y += delta*sin(angle)
-                }
-            }
-        }
-        // Screen-space minimum spacing keeps short branches tappable at any
-        // camera angle. Children follow the root through rotation and pinning.
-        for i in cloud.branches where i < n {
-            let item = cloud.points[i]
-            guard let parent = item.host, parent < n else { continue }
-            let anchor = locations[parent]
-            let angle = item.angle + 0.24*sin(camera.yaw) + 0.11*sin(camera.pitch)
-            let focused = selected >= 0 && item.root == cloud.points[selected].root
-            let sizeFactor = max(0.9,min(2.4,sqrt(anchor.z)*Float(scene.options.size)))
-            let span = item.reach*sizeFactor + (focused ? 15 : 0)
-            locations[i] = SIMD3<Float>(anchor.x + span*cos(angle),anchor.y + span*sin(angle),anchor.z)
         }
         func point(_ i: Int) -> CGPoint { .init(x:CGFloat(locations[i].x),y:CGFloat(locations[i].y)) }
         let regular = CGMutablePath(), active = CGMutablePath()
@@ -252,7 +355,7 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
         }
         let visible = bounds.insetBy(dx:-10,dy:-10)
         for i in 0..<n {
-            let highlight = i == selected || moving == i
+            let highlight = i == selected
             let v = cloud.points[i]
             let sameTree = selected >= 0 && v.root == cloud.points[selected].root
             let near = neighbors.contains(i) || sameTree
@@ -274,6 +377,11 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
             ctx.fillEllipse(in:area)
             ctx.setFillColor(base.withAlphaComponent(intensity).cgColor)
             ctx.fillEllipse(in:area)
+            if moving == i {
+                ctx.setStrokeColor(base.withAlphaComponent(0.55).cgColor)
+                ctx.setLineWidth(1.4)
+                ctx.strokeEllipse(in:area.insetBy(dx:-7,dy:-7))
+            }
             if v.fixed && !satellite {
                 ctx.setStrokeColor(base.withAlphaComponent(0.7).cgColor)
                 ctx.setLineWidth(0.8)
@@ -338,3 +446,34 @@ final class OrbitView: UIView, UIGestureRecognizerDelegate {
         }
     }
 }
+
+#if INK_CHECK && targetEnvironment(simulator)
+extension OrbitView {
+    // Drive the same hit-testing, pan states and display link as the live view.
+    func checkDrag(_ id: UUID) async throws {
+        guard let scene, let i = cloud.points.firstIndex(where:{ $0.id == id }),
+              let child = cloud.branches.first(where:{ cloud.points[$0].host == i }) else {
+            preconditionFailure("Missing test cluster")
+        }
+        let start = locations[i]
+        let origin = CGPoint(x:CGFloat(start.x),y:CGFloat(start.y))
+        let dx: CGFloat = origin.x < bounds.midX ? 116 : -116
+        let dy: CGFloat = origin.y < bounds.midY ? 63 : -63
+        startTarget = target(at:origin)
+        precondition(startTarget == id)
+        let before = scene.motion.positions[child]
+        let yaw = camera.yaw
+        panStep(.began,touches:1,by:CGPoint(x:dx*0.25,y:dy*0.25))
+        panStep(.changed,touches:1,by:CGPoint(x:dx*0.75,y:dy*0.75))
+        precondition(moving == i && camera.yaw == yaw)
+        let grabbed = scene.motion.positions[i]
+        try await Task.sleep(for:.milliseconds(500))
+        precondition(scene.motion.positions[child] != before && scene.motion.positions[i] == grabbed)
+        precondition(abs(CGFloat(locations[i].x)-origin.x-dx) < 1 && abs(CGFloat(locations[i].y)-origin.y-dy) < 1)
+    }
+    func checkRelease() {
+        panStep(.ended,touches:0,by:.zero)
+        precondition(moving == nil)
+    }
+}
+#endif

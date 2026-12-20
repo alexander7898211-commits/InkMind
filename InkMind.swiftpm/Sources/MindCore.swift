@@ -124,6 +124,20 @@ struct MindLayout: Codable, Equatable {
     var labels = true, arrows = false, forces = true, isolated = true, stars = false // legacy key for 0.6.0 readers
     var size = 1.0, width = 1.0, attraction = 0.6
     var backgroundRGB: Int?
+    // Optional so spaces written before 0.6.2 keep their layout.
+    var centering: Double?, repulsion: Double?, linkLength: Double?
+    var gravity: Double {
+        get { centering ?? 0.4 }
+        set { centering = newValue }
+    }
+    var spread: Double {
+        get { repulsion ?? 0.55 }
+        set { repulsion = newValue }
+    }
+    var spacing: Double {
+        get { linkLength ?? 0.42 }
+        set { linkLength = newValue }
+    }
     static let graphite = 0x1D1D1D
     var background: Int {
         guard let value = backgroundRGB, (0...0xFFFFFF).contains(value) else { return Self.graphite }
@@ -205,6 +219,8 @@ struct MindSpace: Codable, Identifiable {
     var notes = [MindNote]()
     var surfaces = [MindSurface()]
     var layout = MindLayout()
+    // Resting coordinates are distinct from explicit, immovable pins.
+    var graphPositions: [UUID:SIMD3<Float>]?
     var imported = Set<UUID>()
     var folders: [MindDirectory]?
     func kind(_ name: String) -> MindKind { kinds.first { $0.name == name } ?? .init(name:name,symbol:"circle",tint:0) }
@@ -216,6 +232,7 @@ struct MindSpace: Codable, Identifiable {
         note.modified = Date()
         if let i = notes.firstIndex(where:{ $0.id == note.id }) {
             let old = notes[i]
+            if old.branchOf != note.branchOf { graphPositions?[note.id] = nil }
             note.history = old.history
             note.aliases = old.aliases
             if snapshot, !old.title.isEmpty, Self.canonical(old.title) != Self.canonical(note.title) {
@@ -344,11 +361,13 @@ struct MindCloud {
         var reach: Float = 0
         var children = 0
     }
+    var spaceID: UUID?
     var branches = [Int]()
     var points = [Point]()
     var lines = [SIMD2<Int>]()
     init() {}
     init(_ notes: [MindNote], index: MindIndex, space: MindSpace) {
+        spaceID = space.id
         var byID = [UUID:Int]()
         for n in notes {
             var seed = UInt64(5381)
@@ -363,7 +382,7 @@ struct MindCloud {
             let p = SIMD3<Float>(radius*cos(phi),radius*sin(phi),z*0.86)
             byID[n.id] = points.count
             points.append(Point(id:n.id,name:String(n.display.prefix(38)),tint:space.kind(n.kind).tint,
-                                degree:index.degree(n.id),fixed:n.pin != nil,p:n.pin ?? (notes.count == 1 ? .zero : p)))
+                                degree:index.degree(n.id),fixed:n.pin != nil && n.branchOf == nil,p:n.pin ?? (notes.count == 1 ? .zero : p)))
         }
         for edge in index.links {
             if let i = byID[edge.from], let j = byID[edge.to] { lines.append(.init(i,j)) }
@@ -404,15 +423,23 @@ struct MindCloud {
             roots.append(contentsOf:points.indices.filter { !visited.contains($0) })
         }
         defer {
+            for i in roots where !points[i].fixed {
+                if let p = space.graphPositions?[points[i].id] { points[i].p = p }
+            }
             for i in branches {
-                let root = points[i].root
-                let anchor = points[root].p
-                points[i].p = anchor
+                let node = points[i]
+                guard let host = node.host else { continue }
+                let offset = SIMD3<Float>(cos(node.angle),sin(node.angle),0) * (node.reach * 0.006)
+                let anchor = points[host].p
+                points[i].p = space.graphPositions?[node.id] ?? (anchor + offset)
             }
         }
         if roots.count == 1, let root = roots.first, !points[root].fixed { points[root].p = .zero }
         guard space.layout.forces, roots.count > 1 else { return }
         let weight = Float(space.layout.attraction)
+        let rest = Float(space.layout.spacing)
+        let push = Float(space.layout.spread) * 0.00095
+        let retain = 1 - Float(space.layout.gravity) * 0.015
         let n = roots.count
         let samples = min(24,n-1)
         // Bounded repulsion samples avoid an all-pairs pass. Never run this in the draw loop.
@@ -424,7 +451,7 @@ struct MindCloud {
                 if from == to { continue }
                 let d = points[to].p - points[from].p
                 let r = max(0.01,sqrt((d*d).sum()))
-                let force = d * ((r-0.42)/r * weight * 0.13)
+                let force = d * ((r-rest)/r * weight * 0.13)
                 delta[from] += force; delta[to] -= force
             }
             for (idx,i) in roots.enumerated() where !points[i].fixed {
@@ -433,11 +460,11 @@ struct MindCloud {
                     let j = roots[(idx+k+round*samples)%n]
                     let d = p - points[j].p
                     let q = (d*d).sum() + 0.006
-                    delta[i] += d * (0.00052/(q*sqrt(q)))
+                    delta[i] += d * (push/(q*sqrt(q)))
                 }
                 let v = delta[i]
                 let step = max(1,sqrt((v*v).sum())*10)
-                points[i].p = p * 0.994 + v / step
+                points[i].p = p * retain + v / step
             }
         }
     }
@@ -459,5 +486,183 @@ struct MindCamera {
     func move(_ from: SIMD3<Float>, by offset: SIMD2<Float>) -> SIMD3<Float> {
         let xy = offset / project(from).z
         return from + SIMD3<Float>(xy.x*a + xy.y*d*b,xy.y*c,xy.x*b - xy.y*d*a)
+    }
+}
+
+/// Fixed-step spring simulation. Owned by the map, never published per frame.
+final class MindDynamics {
+    private struct Spring {
+        let a: Int, b: Int
+        let branchLength: Float
+    }
+    private var springs = [Spring]()
+    private var lookup = [UUID:Int]()
+    private var cloud = MindCloud()
+    private var velocity = [SIMD3<Float>]()
+    private var force = [SIMD3<Float>]()
+    private var response = [Float]()
+    private var projected = [SIMD2<Float>]()
+    private var push = [SIMD2<Float>]()
+    private var cells = [SIMD2<Int>:Int]()
+    private var next = [Int]()
+    private(set) var positions = [SIMD3<Float>]()
+    private(set) var held: Int?
+    private(set) var remaining = 0
+
+    func position(_ id: UUID) -> SIMD3<Float>? { lookup[id].map { positions[$0] } }
+
+    func install(_ graph: MindCloud) {
+        let sameSpace = cloud.spaceID == graph.spaceID
+        var fresh = graph.points.map(\.p)
+        let grabbed = held.map { cloud.points[$0].id }
+        // A title edit or a refresh of the links can reorder nodes even during a drag.
+        if sameSpace {
+            for (i,node) in graph.points.enumerated() {
+                guard let old = lookup[node.id], !node.fixed || node.id == grabbed else { continue }
+                let previous = cloud.points[old]
+                if previous.host.map({ cloud.points[$0].id }) == node.host.map({ graph.points[$0].id }) {
+                    fresh[i] = positions[old]
+                }
+            }
+        }
+        cloud = graph
+        positions = fresh
+        lookup.removeAll(keepingCapacity:true)
+        springs.removeAll(keepingCapacity:true)
+        let n = fresh.count
+        velocity = Array(repeating:.zero,count:n)
+        force = Array(repeating:.zero,count:n)
+        projected = Array(repeating:.zero,count:n)
+        push = Array(repeating:.zero,count:n)
+        next = Array(repeating:-1,count:n)
+        response = Array(repeating:1,count:n)
+        for (i,node) in graph.points.enumerated() { lookup[node.id] = i }
+        var seen = Set<SIMD2<Int>>()
+        for edge in graph.lines {
+            let a = min(edge.x,edge.y), b = max(edge.x,edge.y)
+            guard a != b, seen.insert(.init(a,b)).inserted else { continue }
+            let child = graph.points[a].host == b ? a : (graph.points[b].host == a ? b : nil)
+            let length = child.map { graph.points[$0].reach * 0.006 } ?? 0
+            springs.append(Spring(a:a,b:b,branchLength:length))
+            response[a] += 1
+            response[b] += 1
+        }
+        for i in 0..<n { response[i] = 1 / max(1,response[i]-1) }
+        held = sameSpace ? grabbed.flatMap { lookup[$0] } : nil
+        if !sameSpace { remaining = 0 }
+    }
+
+    func grab(_ i: Int) {
+        guard positions.indices.contains(i) else { return }
+        held = i
+        velocity[i] = .zero
+    }
+    func drag(to point: SIMD3<Float>, forces: Bool, count: Int) {
+        guard let i = held, i < count, point.x.isFinite, point.y.isFinite, point.z.isFinite else { return }
+        let offset = point - positions[i]
+        positions[i] = point
+        if forces { wake() }
+        else if cloud.points[i].children > 0 {
+            // In manual mode move the subtree as one unit.
+            var moved: Set<Int> = [i]
+            for j in cloud.branches where j < count {
+                if let parent = cloud.points[j].host, moved.contains(parent) {
+                    positions[j] += offset
+                    moved.insert(j)
+                }
+            }
+        }
+    }
+    func release() {
+        held = nil
+        if remaining > 0 { wake() }
+    }
+    func wake() { remaining = 84 }
+    func stop() {
+        remaining = 0
+        for i in velocity.indices { velocity[i] = .zero }
+    }
+    func snapshot() -> [UUID:SIMD3<Float>] {
+        var result = [UUID:SIMD3<Float>](minimumCapacity:positions.count)
+        for (i,node) in cloud.points.enumerated() where !node.fixed { result[node.id] = positions[i] }
+        return result
+    }
+
+    // Local repulsion acts in the camera plane so even nodes at different
+    // depths can separate. Bound each bucket walk for very dense graphs.
+    private func repel(_ n: Int, camera: MindCamera, strength: Float) {
+        guard strength > 0 else { return }
+        cells.removeAll(keepingCapacity:true)
+        let reach: Float = n > 300 ? 0.16 : 0.36
+        let limit = n > 300 ? 5 : 20
+        let scale = strength * (n > 300 ? 0.00005 : 0.00032)
+        for i in 0..<n {
+            let v = camera.project(positions[i])
+            let p = (SIMD2<Float>(v.x,v.y) - camera.shift) / camera.zoom
+            projected[i] = p
+            push[i] = .zero
+            let x = Int(max(-1e7,min(1e7,floor(p.x/reach))))
+            let y = Int(max(-1e7,min(1e7,floor(p.y/reach))))
+            for row in (y-1)...(y+1) {
+                for col in (x-1)...(x+1) {
+                    var j = cells[SIMD2<Int>(col,row)] ?? -1
+                    var budget = limit
+                    while j >= 0 && budget > 0 {
+                        var d = p - projected[j]
+                        let q = (d*d).sum()
+                        if q < reach*reach {
+                            if q < 0.000001 { d = i.isMultiple(of:2) ? .init(0.01,0) : .init(0,0.01) }
+                            let same = cloud.points[i].root == cloud.points[j].root
+                            let soft = q + 0.006
+                            let fade = 1 - q/(reach*reach)
+                            let impulse = d * (scale * fade * (same ? 0.22 : 1) / (soft*sqrt(soft)))
+                            push[i] += impulse
+                            push[j] -= impulse
+                        }
+                        budget -= 1
+                        j = next[j]
+                    }
+                }
+            }
+            next[i] = cells.updateValue(i,forKey:.init(x,y)) ?? -1
+        }
+        for i in 0..<n {
+            let xy = push[i] * camera.zoom
+            force[i] += camera.move(positions[i],by:xy) - positions[i]
+        }
+    }
+
+    func tick(_ options: MindLayout, camera: MindCamera, count: Int) {
+        guard remaining > 0 else { return }
+        let n = min(count,positions.count)
+        guard options.forces, n > 0 else { stop(); return }
+        let gravity = Float(options.gravity) * 0.002
+        let attraction = Float(options.attraction) * 0.12
+        let length = Float(options.spacing)
+        let cooling = min(1,Float(remaining)/42)
+        remaining -= 1
+        for i in 0..<n { force[i] = -positions[i] * gravity }
+        for link in springs where link.a < n && link.b < n {
+            let a = link.a, b = link.b
+            let d = positions[b] - positions[a]
+            let distance = max(0.0001,sqrt((d*d).sum()))
+            let short = link.branchLength > 0
+            let rest = short ? link.branchLength : length
+            let k = short ? (0.08 + attraction) : attraction
+            let pull = d * (k * (1 - rest/distance))
+            force[a] += pull * response[a]
+            force[b] -= pull * response[b]
+        }
+        repel(n,camera:camera,strength:Float(options.spread))
+        var peak: Float = 0
+        for i in 0..<n where i != held && !cloud.points[i].fixed {
+            let v = velocity[i] * 0.74 + force[i] * cooling
+            let q = (v*v).sum()
+            let step = v / max(1,sqrt(q)/0.065)
+            positions[i] += step
+            velocity[i] = step
+            peak = max(peak,q)
+        }
+        if remaining == 0 || peak < 0.00000001 { stop() }
     }
 }

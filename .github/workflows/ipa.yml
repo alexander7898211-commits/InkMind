@@ -186,7 +186,7 @@ jobs:
             sleep 1
           done
           xcrun simctl io "$device" screenshot build/frames/menu-screen.png || true
-          for frame in portrait landscape window map split swapped sand ink; do
+          for frame in portrait landscape window map drag split swapped sand ink; do
             test -s "$folder/menu-$frame.png" || { tail -30 build/stderr.log; exit 1; }
             cp "$folder/menu-$frame.png" build/frames/
           done

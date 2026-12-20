@@ -122,6 +122,7 @@ struct MindHeader: Codable, Identifiable {
         }
         var child = note
         child.branchOf = host
+        if host != nil { child.pin = nil }
         return put(child)
     }
     func setStatus(_ item: MindNote, to value: Int) {
