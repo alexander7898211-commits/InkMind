@@ -7,9 +7,13 @@ import SwiftUI
 struct SimulatorMenuCheck:View {
     let library:Library
     @State private var windowed = false
+    @State private var mind = false
 
     var body:some View {
-        LibraryMenu(library:library)
+        ZStack {
+            LibraryMenu(library:library)
+            if mind { MindHome(library:library).padding(.leading,88) }
+        }
             .environment(\.locale,Locale(identifier:"ru_RU"))
             .padding(.top,windowed ? 36:0)
             .background(PaperStock(paper:.paper).ignoresSafeArea())
@@ -22,10 +26,28 @@ struct SimulatorMenuCheck:View {
             guard let scene = UIApplication.shared.connectedScenes.compactMap({ $0 as? UIWindowScene }).first,
                   let window = scene.windows.first(where:{ $0.isKeyWindow }) else { return }
             let layouts:[(String,UIInterfaceOrientationMask)] = [
-                ("portrait",.portrait),("landscape",.landscapeRight),("window",.landscapeRight)
+                ("portrait",.portrait),("landscape",.landscapeRight),("window",.landscapeRight),("map",.landscapeRight),("ink",.portrait)
             ]
             for (name,mask) in layouts {
                 windowed = name == "window"
+                if name == "map" {
+                    let store = MindStore.shared
+                    var sample = MindSpace()
+                    let titles = ["Северный свет","Фотография","Карта путешествия","Архитектура","Звёздный атлас","Дом у моря","Школа дизайна","Атлас облаков","Физика света","Библиотека","Открытия","Книжный клуб","Космос","Дневник","Астрономия","Эскиз маяка","Океан","Съёмка на рассвете","Весна","Экспедиция","Наблюдения","Спектр","Телескоп","План на лето","Волны","Горизонт","Старинный порт","Поездка","Побережье","Путеводитель","Созвездия","Мастерская","Туман"]
+                    for (i,title) in titles.enumerated() {
+                        let id = UUID(uuidString:String(format:"00000000-0000-0000-0000-%012d",i+1))!
+                        var note = MindNote(id:id,title:title,kind:sample.kinds[i%10].name)
+                        if i > 0 { note.links = [MindArc(target:sample.notes[(i-1)/2].id,label:"Связано")] }
+                        if i > 6 && i%4 == 0 { note.links.append(MindArc(target:sample.notes[i-2].id,label:"Источник")) }
+                        sample.notes.append(note)
+                    }
+                    precondition(store.change { space in space.notes = sample.notes })
+                    store.reload()
+                    precondition(store.index.nodes.count == titles.count)
+                    precondition(store.index.links.count == titles.count-1+7)
+                    mind = true
+                }
+                if name == "ink" && !InkMode.active { InkMode.change() }
                 scene.requestGeometryUpdate(.iOS(interfaceOrientations:mask))
                 try await Task.sleep(for:.seconds(2))
                 let format = UIGraphicsImageRendererFormat()

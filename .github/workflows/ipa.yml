@@ -173,7 +173,7 @@ jobs:
           set -euo pipefail
           xcrun simctl bootstatus "$device" -b
           xcrun simctl install "$device" build/InkMind.app
-      - name: Capture the library toolbar and sidebar
+      - name: Capture the library, spatial graph and paper mode
         if: ${{ inputs.menu }}
         timeout-minutes: 3
         run: |
@@ -182,11 +182,11 @@ jobs:
           xcrun simctl launch --stdout="$PWD/build/stdout.log" --stderr="$PWD/build/stderr.log" "$device" app.inkmind.reader --check-menu
           folder=$(xcrun simctl get_app_container "$device" app.inkmind.reader data)/Documents
           for i in {1..60}; do
-            [ ! -s "$folder/menu-window.png" ] || break
+            [ ! -s "$folder/menu-ink.png" ] || break
             sleep 1
           done
           xcrun simctl io "$device" screenshot build/frames/menu-screen.png || true
-          for frame in portrait landscape window; do
+          for frame in portrait landscape window map ink; do
             test -s "$folder/menu-$frame.png" || { tail -30 build/stderr.log; exit 1; }
             cp "$folder/menu-$frame.png" build/frames/
           done

@@ -15,7 +15,7 @@ struct LibraryMenu: View {
     @AppStorage("shade") private var shade = 0.0
     private let tabs = [("Библиотека","books.vertical"), ("Календарь","calendar"),
                         ("Блокнот","book.closed"), ("Словарь","text.book.closed"),
-                        ("Связи","link"), ("Кабинет","pin"), ("Статистика","chart.bar"),
+                        ("Связи","link"), ("Разум","brain.head.profile"), ("Статистика","chart.bar"),
                         ("Игры","gamecontroller"), ("Параметры","slider.horizontal.3")]
 
     private func tab(_ i:Int) -> some View {
@@ -109,7 +109,7 @@ struct LibraryMenu: View {
                 case 2: PadLibrary()
                 case 3: DictionaryView(embedded:true)
                 case 4: ConnectionsPage(library:library)
-                case 5: Cabinet(library:library).id(eink)
+                case 5: MindHome(library:library).modifier(InkScreen())
                 case 6: StatisticsPage(books:library.books, records:records)
                 case 7: GamesPage()
                 case 8: PreferencesPage(library:library)
@@ -133,6 +133,7 @@ struct LibraryMenu: View {
         }
         .overlay(alignment:.top) { BadgeToast(paper:paper) }
         .onChange(of:phase,initial:true) { _, state in
+            if state == .background { MindStore.shared.secure() }
             if state == .active { ReadingActivity.shared.visit() } else { curtain=nil;switching=false;ReadingActivity.shared.flush() }
         }
         .onReceive(NotificationCenter.default.publisher(for:.NSCalendarDayChanged)) { _ in
