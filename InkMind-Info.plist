@@ -6,6 +6,8 @@
     <string>InkMind находит ваш ПК в домашней сети и синхронизирует книги по Wi-Fi по вашей команде.</string>
     <key>NSBonjourServices</key>
     <array><string>_inkmind._tcp</string></array>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Записывать голосовые заметки в разделе «Разум» по вашей команде.</string>
     <key>NSFaceIDUsageDescription</key>
     <string>InkMind проверяет владельца при включённой защите книг и записей.</string>
     <key>NSCalendarsFullAccessUsageDescription</key>

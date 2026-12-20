@@ -1,0 +1,48 @@
+import Foundation
+
+@main enum MindTests {
+    static func main() throws {
+        let a = MindNote(title:"Город",text:"[[Маяк]] [[Маяк]] @Алиса #поездки ![[Список]] [[План]]")
+        let b = MindNote(title:"Маяк",text:"Берег",pin:SIMD3<Float>(0.12,0.22,0.61))
+        let c = MindNote(title:"Алиса",kind:"Человек")
+        let d = MindNote(title:"Список",links:[MindArc(target:b.id,label:"Источник")])
+        let e = MindNote(title:"План",deleted:true)
+        let f = MindNote(title:"Закупки",parent:d.id)
+        var s = MindSpace(notes:[a,b,c,d,e,f])
+        let idx = MindIndex(s.notes)
+        precondition(idx.nodes.count == 5 && idx.links.count == 5 && idx.degree(b.id) == 2)
+        precondition(idx.missing[a.id] == ["План"] && idx.tags[a.id] == ["#поездки"])
+        precondition(idx.nearby(f.id,depth:2) == Set([a.id,b.id,d.id,f.id]))
+        precondition(!s.permitsParent(f.id,for:d.id))
+        precondition(s.notes.filter{$0.matches("гор Алиса")}.count == 1)
+        var edit = b; edit.text = "Огонь"; s.upsert(edit)
+        let json = try JSONEncoder().encode(s)
+        let round = try JSONDecoder().decode(MindSpace.self,from:json)
+        precondition(round.notes[1].history.first?.text == "Берег")
+        var task = MindNote(title:"Пишу",due:Date().addingTimeInterval(-172800),recurrence:1)
+        task.complete()
+        precondition(task.due! > Date() && task.status == 0)
+        var cam = MindCamera(); cam.yaw = 0.6; cam.pitch = -0.75; cam.zoom = 2.4
+        let p = b.pin!, step = SIMD2<Float>(0.43, -0.12)
+        let moved = cam.project(cam.move(p,by:step)) - cam.project(p)
+        precondition(abs(moved.x-step.x) < 0.00001 && abs(moved.y-step.y) < 0.00001 && abs(moved.z) < 0.00001)
+        let small = MindCloud(s.notes.filter(\.live),index:idx,space:s)
+        precondition(small.points[1].p == p && small.lines.count == 5)
+        for i in 1...5000 {
+            let node = MindNote(title:"Узел \(i)",text:"[[Узел \(i-1)]]",links:[.init(target:s.notes[i/2].id,label:"Пример")])
+            s.notes.append(node)
+        }
+        let start = Date(), big = MindIndex(s.notes)
+        let cloud = MindCloud(s.notes.filter(\.live),index:big,space:s)
+        let duration = Date().timeIntervalSince(start)
+        precondition(cloud.points.count == 5005 && cloud.lines.count > 9900)
+        var checksum: Float = 0
+        let t = Date()
+        for _ in 0..<120 {
+            cam.yaw += 0.014
+            for point in cloud.points { checksum += cam.project(point.p).z }
+        }
+        precondition(checksum.isFinite && checksum > 0)
+        print("Mind: \(cloud.points.count) nodes, \(cloud.lines.count) edges, index + layout \(duration)s, 120 projections \(Date().timeIntervalSince(t))s (no drawing)")
+    }
+}
